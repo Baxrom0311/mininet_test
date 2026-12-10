@@ -43,8 +43,7 @@ void CspfGraph::set_reservable(std::string_view from, std::string_view to, doubl
 bool CspfGraph::admits(const TeLink& l, const ConstraintInfo& c) const {
     if (!l.up) return false;
     if (c.bandwidth > 0 && l.reservable < c.bandwidth) return false;
-    if (!rc_constraint_conformance_check(l.resource_classes, c.include_rc_bit_stream, c.exclude_rc_bit_stream,
-                                         c.include_all)) {
+    if (!rc_constraint_conformance_check(l.resource_classes, c.include_rc_bit_stream, c.exclude_rc_bit_stream)) {
         return false;
     }
     return true;

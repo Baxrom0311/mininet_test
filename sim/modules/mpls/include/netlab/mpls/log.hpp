@@ -50,6 +50,10 @@ inline constexpr std::array<LogHandleSpec, 6> kRsvpLogs{{
 
 // A log a process owns: the handle plus the entries it has written, so a test can read them back
 // and the limit can be asserted. The authoritative sink is op_prg_log_entry_write.
+//
+// It must be a *member* of the process, opened once. A stack-local log would restart its counter
+// on every event, so the configured message limit would never be reached and a flapping LSP
+// would write one full message per retry for the whole run.
 class MplsLog {
 public:
     MplsLog() = default;
@@ -58,6 +62,11 @@ public:
     void open(const LogHandleSpec& spec, std::int32_t limit_override = 0);
     // Writes an entry unless the limit is reached. Returns false when it was dropped.
     bool write(std::string_view text);
+    // False once the limit is reached, so a caller can skip building a body that would be
+    // dropped: every message body is a std::format headline plus two numbered blocks, which is
+    // five to ten allocations for nothing.
+    bool would_write() const { return limit_ <= 0 || written_ < static_cast<std::size_t>(limit_); }
+    bool opened() const { return handle_.has_value(); }
     std::int32_t limit() const { return limit_; }
     std::size_t written() const { return written_; }
     std::size_t dropped() const { return dropped_; }

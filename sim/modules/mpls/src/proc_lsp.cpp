@@ -81,6 +81,19 @@ void MplsLspMgr::bind(process::Binder& b) {
 void MplsLspMgr::init_enter() {
     if (const auto* info = static_cast<const LspManagerInfo*>(argmem())) info_ = *info;
     egress_ = info_.ldp_request == MPLSC_EGRESS_ROUTER_REQUEST;
+    // The head end stamps the start of this setup attempt in its OWN runtime record, which is
+    // what the setup-time sample is measured against when the LSP comes up. A transit hop stamps
+    // nothing and writes no sample: the figure belongs to the node that began the setup, and the
+    // path object it would otherwise have to read the stamp out of is shared by every node of
+    // the scenario (see `LspRuntime`).
+    if (info_.from_core_lsr) return;
+    LdpShared* s = info_.shared;
+    if (s == nullptr || s->nd == nullptr || s->nd->paths == nullptr) return;
+    if (const PathObject* p = s->nd->paths->by_name(info_.lsp_id.lsp_name)) {
+        LspRuntime& rt = s->nd->lsp_rt(p->objid);
+        rt.estab_start_time = module().now();
+        rt.establishing = true;
+    }
 }
 
 void MplsLspMgr::idle_enter() {
@@ -152,11 +165,13 @@ void MplsLspMgr::estab_enter() {
     if (transition_ != LDP_DEFAULT_TRANSITION) {
         // Write the LSP path information and the setup-time statistic.
         if (s->nd->paths != nullptr) {
-            if (PathObject* p = s->nd->paths->by_name(info_.lsp_id.lsp_name)) {
-                p->attrs.lsp_active = true;
+            if (const PathObject* p = s->nd->paths->by_name(info_.lsp_id.lsp_name)) {
+                LspRuntime& rt = s->nd->lsp_rt(p->objid);
+                rt.lsp_active = true;
                 LspStatHandles* h = s->nd->lsp_stats.find(p->objid);
-                if (h != nullptr && op_stat_valid(h->setup_time) && p->attrs.estab_start_time > 0) {
-                    (void)op_stat_write(h->setup_time, module().now().seconds() - p->attrs.estab_start_time);
+                if (h != nullptr && op_stat_valid(h->setup_time) && rt.establishing) {
+                    (void)op_stat_write(h->setup_time, (module().now() - rt.estab_start_time).seconds());
+                    rt.establishing = false;
                 }
             }
         }
@@ -230,7 +245,8 @@ void MplsLspMgr::ldp_request_send() {
     if (!s->nd->mpls_enabled_on(out_iface)) return;
     packet::Packet pk = ldp_packet_create(module().network().packet_ids(module().partition()), module().now(),
                                           s->pdu_fmt, LdpMessageType::MplsC_Ldp_Label_Request,
-                                          MPLSC_LDP_TYPE_CR_LDP, &next->local_ldp_identifier);
+                                          MPLSC_LDP_TYPE_CR_LDP, &next->local_ldp_identifier,
+                                          s->next_message_id());
     LdpPdu pdu;
     pdu.lsp_id = info_.lsp_id;
     pdu.fec = TlvFec{info_.advertised_fecs};
@@ -299,7 +315,8 @@ void MplsLspMgr::ldp_mapping_send() {
         const std::int32_t index = out_ls.nhlfe_add(nhlfe);
         if (nd.paths != nullptr) {
             if (const PathObject* p = nd.paths->by_name(info_.lsp_id.lsp_name)) {
-                ftn_build(nd.spaces, p->binding, index, p->attrs.weight, p->objid, p->lsp_name);
+                ftn_build(nd.spaces, p->binding, index, nd.lsp_weight(p->objid, p->attrs.weight), p->objid,
+                          p->lsp_name);
             }
         }
         return;
@@ -310,7 +327,8 @@ void MplsLspMgr::ldp_mapping_send() {
     if (up == nullptr || s->pdu_fmt == nullptr) return;
     packet::Packet pk = ldp_packet_create(module().network().packet_ids(module().partition()), module().now(),
                                           s->pdu_fmt, LdpMessageType::MplsC_Ldp_Label_Mapping,
-                                          MPLSC_LDP_TYPE_CR_LDP, &up->local_ldp_identifier);
+                                          MPLSC_LDP_TYPE_CR_LDP, &up->local_ldp_identifier,
+                                          s->next_message_id());
     LdpPdu pdu;
     pdu.fec = TlvFec{info_.advertised_fecs};
     pdu.label = incoming_label_;
@@ -331,7 +349,8 @@ void MplsLspMgr::ldp_release_send() {
     if (down == nullptr) return;
     packet::Packet pk = ldp_packet_create(module().network().packet_ids(module().partition()), module().now(),
                                           s->pdu_fmt, LdpMessageType::MplsC_Ldp_Label_Release,
-                                          MPLSC_LDP_TYPE_CR_LDP, &down->local_ldp_identifier);
+                                          MPLSC_LDP_TYPE_CR_LDP, &down->local_ldp_identifier,
+                                          s->next_message_id());
     LdpPdu pdu;
     pdu.fec = TlvFec{info_.advertised_fecs};
     pdu.released_label = info_.downstream_label;
@@ -349,7 +368,8 @@ void MplsLspMgr::notification_send(StatusCode code) {
     if (up == nullptr) return;
     packet::Packet pk = ldp_packet_create(module().network().packet_ids(module().partition()), module().now(),
                                           s->pdu_fmt, LdpMessageType::MplsC_Ldp_Notification,
-                                          MPLSC_LDP_TYPE_CR_LDP, &up->local_ldp_identifier);
+                                          MPLSC_LDP_TYPE_CR_LDP, &up->local_ldp_identifier,
+                                          s->next_message_id());
     LdpPdu pdu;
     TlvStatus status;
     status.U = 0;
@@ -438,6 +458,11 @@ void MplsLdpTopo::bind(process::Binder& b) {
 
 void MplsLdpTopo::init_enter() {
     if (const auto* info = static_cast<const LdpTopoInfo*>(argmem())) info_ = *info;
+    const std::int32_t limit = info_.shared != nullptr && info_.shared->setup != nullptr
+                                   ? info_.shared->setup->mpls_ldp_log_limit
+                                   : 0;
+    config_log_.open(kMplsConfigLog, limit);
+    signaling_log_.open(kMplsSignalingLog, limit);
     // Subscribe to IP route redistribution: every change of the forwarding table is what tells
     // topology LDP about a FEC, which is why it needs no Label Withdraw (spec 11.8).
     ip::RouteApi api = ip::RouteApi::attach(module().node());
@@ -502,9 +527,7 @@ void MplsLdpTopo::act_label_refresh() {
     // Topology-driven LDP only works with a global label space; a per-interface one produces a
     // log message and no bindings at all (spec 11.4, 23 item 16).
     if (!nd.spaces.global()) {
-        MplsLog log;
-        log.open(kMplsConfigLog);
-        (void)per_iface_label_space_not_supported_log_write(log);
+        if (config_log_.would_write()) (void)per_iface_label_space_not_supported_log_write(config_log_);
         ip::Fib::redist_info_destroy(info);
         return;
     }
@@ -516,7 +539,11 @@ void MplsLdpTopo::act_label_refresh() {
 
     switch (info->redist_type) {
         case ip::RedistAction::Withdraw: {
-            if (LabelInfo* e = ls.ftn_entry(fec)) e->nhlfes.clear();
+            // Release what the binding owned: the FEC's own label goes back on the free list and
+            // every NHLFE record it held is marked reusable. Clearing the binding list alone left
+            // the record and its label behind, so one prefix flapping N times left N dead NHLFEs
+            // in the node's label space for the rest of the run (spec 11.8).
+            (void)ls.ftn_entry_release(fec);
             if (api.attached()) (void)api.fib().ldp_bind_clear(info->rte_table_entry.prefix, fec);
             break;
         }
@@ -572,7 +599,7 @@ void MplsLdpTopo::label_request_send(HelloAdjacency& adj, std::int32_t out_iface
     if (!s->nd->mpls_enabled_on(out_iface)) return;
     packet::Packet pk = ldp_packet_create(module().network().packet_ids(module().partition()), module().now(),
                                           s->pdu_fmt, LdpMessageType::MplsC_Ldp_Label_Request, MPLSC_LDP_TYPE_LDP,
-                                          &adj.local_ldp_identifier);
+                                          &adj.local_ldp_identifier, s->next_message_id());
     LdpPdu pdu;
     pdu.fec = TlvFec{fecs};
     // No optional parameters: a Hop Count TLV would go here if loop avoidance were implemented.
@@ -598,7 +625,8 @@ void MplsLdpTopo::label_request_packet_process(packet::Packet& pk, HelloAdjacenc
     }
     packet::Packet reply = ldp_packet_create(module().network().packet_ids(module().partition()), module().now(),
                                              s->pdu_fmt, LdpMessageType::MplsC_Ldp_Label_Mapping,
-                                             MPLSC_LDP_TYPE_LDP, &adj.local_ldp_identifier);
+                                             MPLSC_LDP_TYPE_LDP, &adj.local_ldp_identifier,
+                                             s->next_message_id());
     LdpPdu out;
     out.fec = TlvFec{{fec}};
     out.label = reply_label;
@@ -648,10 +676,25 @@ void MplsLdpTopo::label_mapping_packet_process(packet::Packet& pk, HelloAdjacenc
     if (!api.attached()) return;
     auto prefix = netaddr::Ipv4Prefix::make(netaddr::Ipv4Address::parse(fec).value_or(netaddr::Ipv4Address{}), 32);
     if (!prefix) return;
-    for (const ip::RouteEntry& e : api.routes()) {
-        if (!e.prefix.contains(prefix->network())) continue;
-        (void)api.fib().ldp_bind_set(e.prefix, adj.iface_index, fec);
-        break;
+    // The FEC's address is looked up in the real forwarding table, which means the table's own
+    // longest-prefix match. Walking `routes()` and stopping at the first prefix that CONTAINS the
+    // address picks the least specific one, because that list is in (network, length) order: an
+    // aggregate would swallow the LSP of a more specific prefix, or -- when the aggregate leaves
+    // by another interface -- the bind would silently fail and the right prefix never be tried
+    // (spec 11.7).
+    const ip::RouteEntry* e = api.fib().match(prefix->network());
+    if (e == nullptr) {
+        if (signaling_log_.would_write()) {
+            (void)no_route_found(signaling_log_, s->nd->node_name, fec, "");
+        }
+        return;
+    }
+    if (!api.fib().ldp_bind_set(e->prefix, adj.iface_index, fec)) {
+        // The matched route has no hop leaving by the interface the mapping came back on, so
+        // there is nothing to mark and the FEC stays on plain IP forwarding.
+        if (signaling_log_.would_write()) {
+            (void)no_route_found(signaling_log_, s->nd->node_name, fec, "");
+        }
     }
 }
 

@@ -157,8 +157,12 @@ void MplsLdpMgr::init2_exit() {
     if (in.type == process::IntrptType::Remote && in.ici.has_value()) {
         if (auto encoded = op_ici_attr_get_str(*in.ici, "dynamic_lsps")) {
             for (const auto& [name, weight] : decode_dynamic_lsps(*encoded)) {
-                if (shared_->nd != nullptr && shared_->nd->paths != nullptr) {
-                    if (PathObject* p = shared_->nd->paths->by_name(name)) p->attrs.weight = weight;
+                // Into this node's own runtime record, not back into the shared path object.
+                if (shared_->nd == nullptr || shared_->nd->paths == nullptr) continue;
+                if (const PathObject* p = shared_->nd->paths->by_name(name)) {
+                    LspRuntime& rt = shared_->nd->lsp_rt(p->objid);
+                    rt.weight = weight;
+                    rt.has_weight = true;
                 }
             }
         }
@@ -329,13 +333,17 @@ void MplsLdpMgr::start_lsp(process::ObjId lsp_objid) {
         info.lsp_id.lsp_name = p.lsp_name;
         info.lsp_id.lsp_objid = p.objid;
         info.ldp_request = MPLSC_NON_EGRESS_ROUTER_REQUEST;
-        info.weight = p.attrs.weight;
+        info.weight = shared_->nd->lsp_weight(p.objid, p.attrs.weight);
         info.end_time = p.attrs.end_time;
         info.bandwidth = p.attrs.constraints.bandwidth;
         info.command = LdpMgrCommand::MplsC_LDP_Mgr_Internal_Init;
         // The explicit route: every configured hop after this node.
         const std::vector<StaticHopInfo>& hops =
-            p.routes.empty() ? p.hops : p.routes[std::min(p.attrs.next_attempt_rte, p.routes.size() - 1)].path_details;
+            p.routes.empty()
+                ? p.hops
+                : p.routes[std::min(shared_->nd->lsp_next_rte(p.objid, p.attrs.next_attempt_rte),
+                                    p.routes.size() - 1)]
+                      .path_details;
         bool past_self = false;
         for (const StaticHopInfo& h : hops) {
             if (!past_self) {
@@ -670,8 +678,11 @@ const process::FsmDef& MplsDiscoveryMgr::fsm() const {
         d.model = std::string(model::mpls_discovery_mgr);
         d.initial = "init";
         d.states = {
-            {"init", true, "init", "", "read the parameters and schedule the start"},
-            {"open", false, "open", "open_exit", "open the UDP session at creation time"},
+            // `init` is UNFORCED: the process reads its parameters, schedules the start and then
+            // blocks. The UDP session is therefore opened when the start interrupt arrives, not
+            // at creation time (spec 8.2).
+            {"init", false, "init", "", "read the parameters and schedule the start"},
+            {"open", false, "open", "open_exit", "open the UDP session on the start interrupt"},
             {"wait", false, "", "", "send hellos"},
         };
         d.transitions = {
@@ -698,15 +709,18 @@ void MplsDiscoveryMgr::bind(process::Binder& b) {
 void MplsDiscoveryMgr::init_enter() {
     common_tlv_index_ = -1;
     if (const auto* info = static_cast<const LdpDiscoveryInfo*>(argmem())) info_ = *info;
-    // `init` is forced, so the start interrupt is scheduled at creation time and the process
-    // falls straight through to `open`.
+    // The start interrupt is scheduled here and the process then WAITS in `init` for it, because
+    // `init` is unforced. A negative start time schedules nothing, which is what the default of
+    // -1.0 relies on to send no hello at all.
     (void)op_intrpt_schedule_self(module().now() + SimTime::from_seconds(info_.start_time), Send_Hello_Message);
 }
 
 void MplsDiscoveryMgr::open_enter() {
-    // The UDP session is opened at creation time, independently of the start time: that is the
-    // whole point of the `open` state (spec 8.2).
+    // The active UDP open, on the start interrupt: `init` blocks until then, so the session does
+    // not exist before the discovery start time (spec 8.2). The open completes one event later,
+    // which is what carries the process on into `wait`.
     session_estab_ = true;
+    (void)op_intrpt_schedule_self(module().now(), Send_Hello_Message);
 }
 
 void MplsDiscoveryMgr::open_exit() {
@@ -733,7 +747,7 @@ void MplsDiscoveryMgr::act_hello_send() {
         // leaving it unset would mean relying on uninitialised data.
         packet::Packet pk = ldp_packet_create(module().network().packet_ids(module().partition()), module().now(),
                                               s->pdu_fmt, LdpMessageType::MplsC_Ldp_Hello, MPLSC_LDP_TYPE_CR_LDP,
-                                              &local);
+                                              &local, s->next_message_id());
         LdpPdu pdu;
         TlvHelloMand tlv;
         // T is set to 1 for a link hello as well, although RFC 5036 defines T = 1 as "targeted"
@@ -950,7 +964,7 @@ void MplsSessionMgr::init_msg_send() {
     if (s == nullptr || s->pdu_fmt == nullptr) return;
     packet::Packet pk = ldp_packet_create(module().network().packet_ids(module().partition()), module().now(),
                                           s->pdu_fmt, LdpMessageType::MplsC_Ldp_Initialization,
-                                          MPLSC_LDP_TYPE_CR_LDP, &loc_id_);
+                                          MPLSC_LDP_TYPE_CR_LDP, &loc_id_, s->next_message_id());
     LdpPdu pdu;
     TlvInitMand init;
     // Only two members are assigned: a hard-coded keepalive time of 100 and A = 1, i.e. always
@@ -969,7 +983,7 @@ void MplsSessionMgr::keepalive_msg_send() {
     if (s == nullptr || s->pdu_fmt == nullptr) return;
     packet::Packet pk = ldp_packet_create(module().network().packet_ids(module().partition()), module().now(),
                                           s->pdu_fmt, LdpMessageType::MplsC_Ldp_KeepAlive, MPLSC_LDP_TYPE_CR_LDP,
-                                          &loc_id_);
+                                          &loc_id_, s->next_message_id());
     LdpPdu pdu;  // a KeepAlive carries no TLV at all
     (void)ldp_pdu_set(pk, pdu, LdpMessageType::MplsC_Ldp_KeepAlive, true);
     s->count_sent(LdpMessageType::MplsC_Ldp_KeepAlive);

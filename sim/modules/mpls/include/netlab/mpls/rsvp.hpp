@@ -127,6 +127,18 @@ struct Session {
     unsigned fast_reroute_flags = RSVPC_INITIALIZE_FLAGS;
 };
 
+// Session identity, which is what every state match is keyed on: the destination triple plus,
+// for a tunnel, the LSP it belongs to. The fast-reroute flags are carried in the object but are
+// not part of its identity.
+inline bool same_session(const Session& a, const Session& b) {
+    if (a.dest_address != b.dest_address || a.dest_port != b.dest_port || a.protocol_id != b.protocol_id) {
+        return false;
+    }
+    if (a.lsp_id.has_value() != b.lsp_id.has_value()) return false;
+    if (!a.lsp_id.has_value()) return true;
+    return a.lsp_id->lsp_name == b.lsp_id->lsp_name;
+}
+
 // SENDER_TEMPLATE and FILTER_SPEC are the same object here.
 struct Sender {
     netaddr::Ipv4Address sender_addr{};

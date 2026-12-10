@@ -1,6 +1,7 @@
 #include "netlab/mpls/ldp.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <format>
 
 #include "netlab/mpls/codec.hpp"
@@ -101,15 +102,17 @@ bool status_code_is_forwarded(StatusCode c) {
 
 packet::Packet ldp_packet_create(packet::PacketIdGenerator& ids, SimTime now,
                                  const std::shared_ptr<const packet::Format>& fmt, LdpMessageType type,
-                                 std::int32_t ldp_type, const LdpIdentifier* local_id) {
+                                 std::int32_t ldp_type, const LdpIdentifier* local_id,
+                                 std::uint32_t message_id) {
     packet::Packet pk = packet::Packet::create(ids, now, fmt);
     (void)pk.set_uint(ldp_field::version, static_cast<std::uint64_t>(kLdpVersion));
     if (local_id != nullptr) {
         (void)pk.set_uint(ldp_field::ldp_identifier, static_cast<std::uint64_t>(local_id->label_space_id));
         (void)pk.set_string(ldp_field::ldp_identifier_name, local_id->router_name);
     }
-    // `Message Id` is the packet's own id cast to a double.
-    (void)pk.set_double(ldp_field::message_id, static_cast<double>(pk.id()));
+    // `Message Id` is the sender's own per-run sequence number. The packet id must never reach
+    // a packet field: its high bits are the partition number.
+    (void)pk.set_double(ldp_field::message_id, static_cast<double>(message_id));
     (void)pk.set_uint(ldp_field::message_type, static_cast<std::uint64_t>(static_cast<std::int32_t>(type)) & 0x7Fu);
     (void)pk.set_int(ldp_field::ldp_type, ldp_type);
     (void)pk.set_uint(ldp_field::message_type_code, static_cast<std::uint64_t>(static_cast<std::int32_t>(type)));
@@ -305,16 +308,24 @@ std::size_t AdjacencyTable::add(HelloAdjacency adj) {
     const std::int32_t iface = adj.iface_index;
     const std::string link = adj.link_name;
     adjacencies_.push_back(std::move(adj));
-    index_[{LdpSearchType::MplsC_LDP_Search_By_LDP_ID, rid.key()}] = index;
-    index_[{LdpSearchType::MplsC_LDP_Search_By_Iface, std::format("{}", iface)}] = index;
-    index_[{LdpSearchType::MplsC_LDP_Search_By_Link_Name, link}] = index;
-    index_[{LdpSearchType::MplsC_LDP_Search_By_Address, rid.router_name}] = index;
-    index_[{LdpSearchType::MplsC_LDP_Search_By_Node_And_Iface, node_and_iface_key(rid.router_name, iface)}] = index;
+    index_[AdjKey{LdpSearchType::MplsC_LDP_Search_By_LDP_ID, rid.key()}] = index;
+    by_iface_[iface] = index;
+    index_[AdjKey{LdpSearchType::MplsC_LDP_Search_By_Link_Name, link}] = index;
+    index_[AdjKey{LdpSearchType::MplsC_LDP_Search_By_Address, rid.router_name}] = index;
+    index_[AdjKey{LdpSearchType::MplsC_LDP_Search_By_Node_And_Iface,
+                  node_and_iface_key(rid.router_name, iface)}] = index;
     return index;
 }
 
 HelloAdjacency* AdjacencyTable::find(LdpSearchType type, std::string_view key) {
-    auto it = index_.find({type, std::string(key)});
+    if (type == LdpSearchType::MplsC_LDP_Search_By_Iface) {
+        std::int32_t iface = 0;
+        const char* first = key.data();
+        const char* last = key.data() + key.size();
+        if (std::from_chars(first, last, iface).ec != std::errc{}) return nullptr;
+        return find_by_iface(iface);
+    }
+    auto it = index_.find(AdjKeyLess::View{type, key});
     if (it == index_.end()) return nullptr;
     return &adjacencies_[it->second];
 }
@@ -324,7 +335,9 @@ HelloAdjacency* AdjacencyTable::find_by_ldp_id(const LdpIdentifier& id) {
 }
 
 HelloAdjacency* AdjacencyTable::find_by_iface(std::int32_t iface) {
-    return find(LdpSearchType::MplsC_LDP_Search_By_Iface, std::format("{}", iface));
+    auto it = by_iface_.find(iface);
+    if (it == by_iface_.end()) return nullptr;
+    return &adjacencies_[it->second];
 }
 
 HelloAdjacency* AdjacencyTable::find_by_node_and_iface(std::string_view node, std::int32_t iface) {
@@ -338,15 +351,20 @@ HelloAdjacency* AdjacencyTable::at(std::size_t index) {
 
 std::vector<std::string> AdjacencyTable::keys() const {
     std::vector<std::string> out;
-    out.reserve(index_.size());
+    out.reserve(index_.size() + by_iface_.size());
     for (const auto& [key, index] : index_) {
         (void)index;
-        out.push_back(key.second);
+        out.push_back(key.key);
     }
+    for (const auto& [iface, index] : by_iface_) {
+        (void)index;
+        out.push_back(std::format("{}", iface));
+    }
+    std::sort(out.begin(), out.end());  // one deterministic order whichever map holds a key
     return out;
 }
 
-std::size_t AdjacencyTable::key_count() const { return index_.size(); }
+std::size_t AdjacencyTable::key_count() const { return index_.size() + by_iface_.size(); }
 
 void clamp_session_config(SessionConfig& c) {
     // Only an exact zero is corrected here.

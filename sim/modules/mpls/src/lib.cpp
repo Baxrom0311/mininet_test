@@ -89,9 +89,32 @@ const LabelInfo* LabelSpace::ftn_entry(std::string_view fec) const {
     return it == flm_.end() ? nullptr : &it->second;
 }
 
+void LabelSpace::index_lsp_nhlfe(std::string_view lsp_name, std::int32_t index) {
+    if (lsp_name.empty()) return;
+    std::vector<std::int32_t>& list = lsp_nhlfes_[std::string(lsp_name)];
+    auto at = std::lower_bound(list.begin(), list.end(), index);
+    if (at == list.end() || *at != index) list.insert(at, index);
+}
+
+const std::vector<std::int32_t>* LabelSpace::nhlfes_of_lsp(std::string_view lsp_name) const {
+    auto it = lsp_nhlfes_.find(lsp_name);
+    return it == lsp_nhlfes_.end() ? nullptr : &it->second;
+}
+
 std::int32_t LabelSpace::nhlfe_add(Nhlfe n) {
+    if (!freed_nhlfes_.empty()) {
+        const std::int32_t index = freed_nhlfes_.front();  // FIFO, like the label free list
+        freed_nhlfes_.pop_front();
+        n.nhlfe_table_index = index;
+        n.in_use = true;
+        index_lsp_nhlfe(n.lsp_name, index);
+        nhlfes_[static_cast<std::size_t>(index)] = std::move(n);
+        return index;
+    }
     const auto index = static_cast<std::int32_t>(nhlfes_.size());
     n.nhlfe_table_index = index;
+    n.in_use = true;
+    index_lsp_nhlfe(n.lsp_name, index);
     nhlfes_.push_back(std::move(n));
     return index;
 }
@@ -106,6 +129,85 @@ const Nhlfe* LabelSpace::nhlfe(std::int32_t index) const {
     return &nhlfes_[static_cast<std::size_t>(index)];
 }
 
+void LabelSpace::weights_renormalise(LabelInfo& entry) {
+    // Only the non-backup entries count towards the total, and the divisor is the sum of the
+    // *configured* weights, so a repeated bind cannot compound the division.
+    double total = 0;
+    for (const NhlfeInfo& e : entry.nhlfes) {
+        if (e.weight >= 0) total += e.original_weight;
+    }
+    if (total <= 0) return;
+    for (NhlfeInfo& e : entry.nhlfes) {
+        if (e.weight >= 0) e.weight = e.original_weight / total;
+    }
+}
+
+void LabelSpace::index_lsp_fec(std::string_view lsp_name, std::string_view fec) {
+    if (lsp_name.empty()) return;
+    std::vector<std::string>& list = lsp_fecs_[std::string(lsp_name)];
+    auto at = std::lower_bound(list.begin(), list.end(), fec);
+    if (at == list.end() || *at != fec) list.insert(at, std::string(fec));
+}
+
+const std::vector<std::string>* LabelSpace::fecs_of_lsp(std::string_view lsp_name) const {
+    auto it = lsp_fecs_.find(lsp_name);
+    return it == lsp_fecs_.end() ? nullptr : &it->second;
+}
+
+bool LabelSpace::nhlfe_is_bound(std::int32_t index) const {
+    for (const auto& [name, entry] : flm_) {
+        (void)name;
+        for (const NhlfeInfo& b : entry.nhlfes) {
+            if (b.nhlfe_index == index) return true;
+        }
+    }
+    for (const std::optional<LabelInfo>& slot : ilm_) {
+        if (!slot.has_value()) continue;
+        for (const NhlfeInfo& b : slot->nhlfes) {
+            if (b.nhlfe_index == index) return true;
+        }
+    }
+    return false;
+}
+
+std::size_t LabelSpace::ftn_entry_release(std::string_view fec) {
+    auto it = flm_.find(fec);
+    if (it == flm_.end()) return 0;
+    const std::vector<NhlfeInfo> bindings = it->second.nhlfes;
+    // The FEC's own incoming label, if the binding allocated one, goes back on the free list.
+    // The NHLFE's *outgoing* label does not: it belongs to the downstream node's label space and
+    // was handed to us in a label mapping.
+    const std::int32_t own_label = it->second.label;
+    for (const NhlfeInfo& b : bindings) {
+        auto fi = lsp_fecs_.find(b.lsp_name);
+        if (fi == lsp_fecs_.end()) continue;
+        auto at = std::lower_bound(fi->second.begin(), fi->second.end(), fec);
+        if (at != fi->second.end() && *at == fec) fi->second.erase(at);
+        if (fi->second.empty()) lsp_fecs_.erase(fi);
+    }
+    flm_.erase(it);
+    if (own_label > MPLSC_MAX_RESERVED_LABEL) label_free(own_label);
+
+    std::size_t released = 0;
+    for (const NhlfeInfo& b : bindings) {
+        Nhlfe* n = nhlfe(b.nhlfe_index);
+        if (n == nullptr || !n->in_use) continue;
+        if (nhlfe_is_bound(b.nhlfe_index)) continue;  // another FEC or label still uses it
+        auto ni = lsp_nhlfes_.find(n->lsp_name);
+        if (ni != lsp_nhlfes_.end()) {
+            auto at = std::lower_bound(ni->second.begin(), ni->second.end(), b.nhlfe_index);
+            if (at != ni->second.end() && *at == b.nhlfe_index) ni->second.erase(at);
+            if (ni->second.empty()) lsp_nhlfes_.erase(ni);
+        }
+        *n = Nhlfe{};
+        n->nhlfe_table_index = b.nhlfe_index;
+        n->in_use = false;
+        freed_nhlfes_.push_back(b.nhlfe_index);
+        ++released;
+    }
+    return released;
+}
+
 void LabelSpace::bind_nhlfe_to_label(std::int32_t label, const NhlfeInfo& info,
                                      const std::vector<std::string>& fecs) {
     if (label < 0) return;
@@ -117,6 +219,7 @@ void LabelSpace::bind_nhlfe_to_label(std::int32_t label, const NhlfeInfo& info,
         slot = std::move(e);
     }
     slot->nhlfes.push_back(info);
+    weights_renormalise(*slot);
     if (!fecs.empty()) slot->fec = fecs.front();
     Nhlfe* n = nhlfe(info.nhlfe_index);
     if (n != nullptr) {
@@ -137,6 +240,8 @@ void LabelSpace::bind_nhlfe_to_fec(std::string_view fec, const NhlfeInfo& info, 
         it->second.label = label;
     }
     it->second.nhlfes.push_back(info);
+    weights_renormalise(it->second);
+    index_lsp_fec(info.lsp_name, fec);
     Nhlfe* n = nhlfe(info.nhlfe_index);
     if (n != nullptr && std::find(n->fecs.begin(), n->fecs.end(), fec) == n->fecs.end()) {
         n->fecs.emplace_back(fec);
@@ -219,21 +324,19 @@ void ftn_build(LabelSpaceTable& spaces, const TeBinding& binding, std::int32_t n
     info.lsp_objid = lsp_objid;
     info.lsp_name = std::string(lsp_name);
 
-    // With a global label space exactly one mapping is built for the whole node, with incoming
-    // interface 0 (the incoming interface is irrelevant in that case); otherwise one mapping per
-    // bound interface.
-    std::vector<std::int32_t> ifaces;
-    if (spaces.global()) {
-        ifaces.push_back(0);
-    } else {
-        ifaces = binding.bound_ifaces;
-    }
-    for (std::int32_t iface : ifaces) {
-        LabelSpace& ls = spaces.handle_get(iface);
+    // One mapping per bound interface. The label space is the global one when the node uses
+    // global allocation and the interface's own otherwise, but the FEC name always carries the
+    // bound interface, because the attributes tie an interface to a FEC name while the name the
+    // forwarding path computes carries the interface the packet arrived on.
+    for (std::int32_t iface : binding.bound_ifaces) {
+        LabelSpace& ls = spaces.handle_get(spaces.global() ? 0 : iface);
         for (const FecInfo& f : binding.bound_fecs) {
-            ls.bind_nhlfe_to_fec(f.fec_name, info);
+            FecInfo bound = f;
+            bound.in_iface = iface;
+            bound.fec_name = fec_compute(bound);
+            ls.bind_nhlfe_to_fec(bound.fec_name, info);
             if (trunk.has_value()) {
-                LabelInfo* e = ls.ftn_entry(f.fec_name);
+                LabelInfo* e = ls.ftn_entry(bound.fec_name);
                 if (e != nullptr && !e->trunk.has_value()) e->trunk = traffic_trunk_activate(*trunk, now);
             }
         }
@@ -253,25 +356,45 @@ const TeBinding* RegisteredLsps::find(std::string_view lsp_name) const {
 }
 
 void lsp_weight_set(LabelSpace& ls, std::string_view lsp_name, std::int32_t status) {
-    for (auto& [name, entry] : ls.ftn()) {
-        (void)name;
-        for (NhlfeInfo& info : entry.nhlfes) {
-            if (info.lsp_name != lsp_name) continue;
-            if (status == MPLSC_LSP_FAILURE) {
-                info.weight = Failed_LSP_Weight;
-            } else {
-                info.weight = info.original_weight;
+    // Only the FTN entries that actually carry one of this LSP's NHLFEs, taken from the label
+    // space's own lsp_name index, so a failure notification costs O(rows of this LSP) instead of
+    // a full rescan of every table.
+    const std::vector<std::string>* fecs = ls.fecs_of_lsp(lsp_name);
+    if (fecs == nullptr) return;
+    for (const std::string& fec : *fecs) {
+        LabelInfo* entry = ls.ftn_entry(fec);
+        if (entry == nullptr) continue;
+        // One pass flips the matched entries and sums the surviving weights; the second
+        // renormalises, so the share of a failed LSP goes to the remaining primaries and the
+        // backup is only reached when none is left. The divisor is the *current* weight here,
+        // not the configured one, which is the difference between this path and a fresh bind.
+        double total = 0;
+        for (NhlfeInfo& info : entry->nhlfes) {
+            if (info.lsp_name == lsp_name) {
+                info.weight = status == MPLSC_LSP_FAILURE ? Failed_LSP_Weight : info.original_weight;
             }
+            if (info.weight >= 0) total += info.weight;
+        }
+        if (total <= 0) continue;
+        for (NhlfeInfo& info : entry->nhlfes) {
+            if (info.weight >= 0) info.weight /= total;
         }
     }
 }
 
 void lsp_mappings_reset(LabelSpaceTable& spaces, std::string_view lsp_name, std::int32_t status) {
+    if (lsp_name.empty()) return;  // an orphaned NHLFE record must never be flipped by accident
     for (auto& [index, ls] : spaces.spaces()) {
         (void)index;
-        for (Nhlfe& n : ls.nhlfes()) {
-            if (n.lsp_name != lsp_name) continue;
-            n.lsp_status = (status != MPLSC_LSP_FAILURE);
+        // Only this LSP's own records, from the label space's index, instead of a walk over
+        // every NHLFE of every space: a failure notification is network-wide, so every node pays
+        // for every link or node failure anywhere (spec 22.4).
+        if (const std::vector<std::int32_t>* own = ls.nhlfes_of_lsp(lsp_name)) {
+            for (std::int32_t i : *own) {
+                Nhlfe* n = ls.nhlfe(i);
+                if (n == nullptr || !n->in_use) continue;
+                n->lsp_status = (status != MPLSC_LSP_FAILURE);
+            }
         }
         lsp_weight_set(ls, lsp_name, status);
     }

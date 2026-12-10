@@ -38,6 +38,7 @@
 #include "netlab/process/process.hpp"
 #include "netlab/mpls/forward.hpp"
 #include "netlab/mpls/ldp.hpp"
+#include "netlab/mpls/log.hpp"
 #include "netlab/mpls/node.hpp"
 #include "netlab/mpls/rsvp.hpp"
 
@@ -140,6 +141,10 @@ struct LdpShared {
     std::map<std::string, LspInfo, std::less<>> lsps;  // keyed "<router>:<lsp_id>"
     std::int32_t local_lsp_id = 0;
     std::int32_t lsp_id_counter = 0;
+    // The node's own `Message Id` sequence, shared by every LDP child of this manager. It is a
+    // per-run counter, not the packet id, whose high bits are the partition number (spec 12.1).
+    std::uint32_t message_id_counter = 0;
+    std::uint32_t next_message_id() { return ++message_id_counter; }
     bool node_fail_status = false;
     process::ProHandle ldp_topo_prohandle{};
     // The pending label-request queue of spec 11.5, keyed "<peer>-<iface>" and drained from the
@@ -465,6 +470,10 @@ private:
     LdpTopoInfo info_{};
     LdpTopoEventArg ev_{};
     bool indirect_ = false;
+    // Opened once in `init_enter`: a log built on the stack per event would restart its counter
+    // every time, so the configured message limit would never be reached.
+    MplsLog config_log_;
+    MplsLog signaling_log_;
 };
 
 // ---- rsvp ------------------------------------------------------------------------------------
@@ -481,7 +490,10 @@ struct PathState {
     netaddr::Ipv4Address previous_hop{};
     std::int32_t in_intf = kNoOutgoingInterface;
     std::vector<std::pair<std::int32_t, netaddr::Ipv4Address>> out_intf_list;
-    double exp_time = 0;
+    // SimTime, not double seconds: the expiry is compared against the engine's clock and then
+    // re-derived into a scheduled event, and a double of absolute simulated seconds stops being
+    // exact as the run gets long (CONTRACT.md).
+    SimTime exp_time{};
     bool local_only_flag = false;
     TunnelType mpls_tunnel_type = TunnelType::MplsC_Lsp_Tunnel;
     std::string lsp_name;
@@ -495,9 +507,18 @@ struct ResvState {
     rsvp::Tspec flowspec;
     rsvp::Style style = rsvp::Style::RsvpC_Fixed_Filter;
     netaddr::Ipv4Address next_hop{};
+    // The interface the Resv message arrived on, which is the interface the bandwidth was
+    // reserved on and therefore the interface it has to be released on.
     std::int32_t resv_interface = kNoOutgoingInterface;
+    // The label space `lsp_label` was taken from: the interface the Path arrived on. It is the
+    // same as `resv_interface` only on a node with a global label space.
+    std::int32_t label_iface = kNoOutgoingInterface;
     std::uint32_t lsp_label = 0;
-    double exp_time = 0;
+    SimTime exp_time{};
+    // True when this node's admission control actually took the bandwidth for this state. The
+    // egress answers a session without reserving anything, so a release must not guess from the
+    // flowspec alone or the counter would go negative on a teardown.
+    bool reserved = false;
     std::string lsp_name;
     process::ObjId lsp_objid = process::kInvalidObjId;
 };
@@ -505,7 +526,7 @@ struct ResvState {
 struct BlockadeState {
     rsvp::Session session;
     rsvp::Sender sender;
-    double exp_time = 0;
+    SimTime exp_time{};
 };
 
 class Rsvp final : public process::Process {
@@ -525,6 +546,10 @@ public:
     std::uint64_t setup_attempts() const { return setup_attempts_; }
     std::uint64_t successful_resv() const { return number_success_resv_; }
     std::uint64_t rejected_resv() const { return number_reject_resv_; }
+    std::uint64_t path_tear_sent() const { return path_tear_sent_; }
+    std::uint64_t resv_tear_sent() const { return resv_tear_sent_; }
+    // Path messages dropped because the session named no LSP; see `act_process_path_msg`.
+    std::uint64_t non_te_sessions_ignored() const { return non_te_sessions_ignored_; }
     const std::vector<std::string>& switchover_log() const { return switchover_log_; }
 
 private:
@@ -558,7 +583,30 @@ private:
     bool path_state_build(PathState& ps, const PathObject& lsp);
     void msg_send(rsvp::MessageType type, const rsvp::MessageFields& f, std::int32_t iface,
                   netaddr::Ipv4Address next_hop);
+    // This node's own configured link on one interface, i.e. where its own address comes from.
+    const LdpLink* link_of_iface(std::int32_t iface) const;
     void write_state_counters();
+    // `rsvp_pstate_tear_for_lsp` and the two tear handlers all unwind the same way: drop the
+    // local state, pass the tear on, and give back what the reservation took.
+    // Sends a PathTear for `ps` on every interface of its outgoing list.
+    void path_tear_send(const PathState& ps);
+    // Sends a ResvTear for `rs` upstream, towards `rs.next_hop` on `rs.resv_interface`.
+    void resv_tear_send(const ResvState& rs, std::int32_t iface, netaddr::Ipv4Address next_hop);
+    // Gives back everything one resv state holds: the reserved bandwidth on its reservation
+    // interface, the label it allocated for the upstream hop, and that label's ILM binding.
+    void release_reservation(const ResvState& rs);
+    // Removes every resv state of `lsp_name`, releasing each one. Returns how many went.
+    std::size_t resv_states_release(std::string_view lsp_name);
+    // `rsvp_pstate_tear_for_lsp`: drops this node's state for one LSP, PathTears it downstream so
+    // the rest of the LSP unwinds, and gives back what the reservation held. Used both when the
+    // LSP reaches its configured end time and when a failed setup is abandoned.
+    void lsp_teardown(process::ObjId lsp_objid);
+    // Cancels this LSP's pending setup timer, if it still has one.
+    void retry_timer_cancel(process::ObjId lsp_objid);
+    // `rsvp_tcstate_update` for an expiring state: for an LSP session the reference model's
+    // traffic-control update returns at once and frees nothing, so an expired LSP reservation
+    // only ever goes through a tear. Kept as a named step so the two paths stay distinguishable.
+    void tcstate_update_on_expiry(const ResvState& rs);
 
     MplsSetup* setup_ = nullptr;
     NodeData* nd_ = nullptr;
@@ -572,6 +620,14 @@ private:
     double waiting_time_ = 1.0;
     std::uint64_t number_success_resv_ = 0, number_reject_resv_ = 0;
     std::uint64_t path_sent_ = 0, resv_sent_ = 0, resv_err_sent_ = 0, setup_attempts_ = 0;
+    std::uint64_t path_tear_sent_ = 0, resv_tear_sent_ = 0;
+    std::uint64_t non_te_sessions_ignored_ = 0;
+    // Opened once in `sv_init`, so the configured message limit is actually reached.
+    MplsLog signaling_log_;
+    // The setup (retry) timer of each LSP this node is the head end of, armed when the Path goes
+    // out and cancelled when the Resv comes back: an established LSP must not be torn down and
+    // re-signalled one retry timer after it came up (spec 15.9).
+    std::map<process::ObjId, process::Evhandle> retry_events_;
     std::vector<PathState> path_states_;
     std::vector<ResvState> resv_states_;
     std::vector<BlockadeState> blockade_states_;

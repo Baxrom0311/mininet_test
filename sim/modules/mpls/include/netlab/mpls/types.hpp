@@ -156,9 +156,10 @@ inline constexpr std::string_view kDropNoNhlfe = "Dropped by MPLS (no NHLFE for 
 inline constexpr std::string_view kDropNull0 = "Null0 next hop";
 inline constexpr std::string_view kDropRoutingLoop = "Routing Loop";
 
-// Interface-table index sentinels our port needs on an IP next hop (spec 11.7, 3.5).
-inline constexpr std::int32_t IPC_INTF_TBL_INDEX_NULL0 = -2;
-inline constexpr std::int32_t IPC_INTF_TBL_INDEX_LDP_BIND = -3;
+// The interface-table index sentinels an NHLFE may carry are the ip module's own
+// (`netlab::ip::kIfaceNull0`, `kIfaceLdpBind`): IP is what writes them onto a next hop, so there
+// is exactly one definition of each and the forwarding path tests the value IP really writes
+// (spec 3.5, 11.7).
 // "hand the packet back to IP" on an NHLFE.
 inline constexpr std::int32_t kNoOutgoingInterface = -1;
 

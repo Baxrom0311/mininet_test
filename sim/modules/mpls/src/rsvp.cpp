@@ -270,7 +270,12 @@ MessageFields decode_fields(std::string_view encoded) {
 }  // namespace
 
 bool fields_set(packet::Packet& pk, MessageType type, const MessageFields& f) {
-    const std::uint64_t bytes = RSVP_MSG_HEADER_SIZE + msg_size_bytes(type, f);
+    // `msg_size_bytes` is the whole message INCLUDING the header, which is what goes in the
+    // header's own length field and what the packet's size is set from. Adding the header on top
+    // of it made every Path, Resv, PathTear, ResvErr, ResvTear and ResvConf eight bytes too big
+    // and gave it a message length eight too high -- a 7 % inflation of every Path, and a
+    // contradiction of this module's own spec, which fixes a Path at 112 bytes (spec 14.4).
+    const std::uint64_t bytes = msg_size_bytes(type, f);
     if (!pk.set_string(field::fields, encode_fields(f))) return false;
     if (!pk.set_string(field::header, std::format("{}:{}", static_cast<std::int32_t>(type), bytes))) return false;
     (void)pk.set_int("message type", static_cast<std::int32_t>(type));

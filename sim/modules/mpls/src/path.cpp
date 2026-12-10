@@ -66,9 +66,12 @@ std::int32_t label_from_lsp_hop_get(const PathObject& lsp, std::string_view node
     for (const StaticHopInfo& h : lsp.hops) {
         if (h.node_name != node) continue;
         if (h.recorded_in_label != MPLSC_Label_Invalid) return h.recorded_in_label;
-        return h.label_in;
+        if (h.label_in != MPLSC_Label_Invalid) return h.label_in;
+        break;
     }
-    return MPLSC_Label_Invalid;
+    // Not in the hop list, or the hop recorded nothing: the null label, which is the value the
+    // reference model's result variable keeps when the walk finds no match (spec 22.3).
+    return MPLSC_NULL_LABEL;
 }
 
 ResourceClasses::ResourceClasses() {
@@ -100,11 +103,9 @@ std::uint32_t ResourceClasses::bit_string_get(std::string_view csv) const {
     return mask;
 }
 
-bool rc_constraint_conformance_check(std::uint32_t intf_rc, std::uint32_t include_rc, std::uint32_t exclude_rc,
-                                     bool include_all) {
+bool rc_constraint_conformance_check(std::uint32_t intf_rc, std::uint32_t include_rc, std::uint32_t exclude_rc) {
     if ((intf_rc & exclude_rc) != 0) return false;
     if (include_rc == 0) return true;
-    if (include_all) return (intf_rc & include_rc) == include_rc;
     return (intf_rc & include_rc) != 0;
 }
 

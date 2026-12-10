@@ -116,6 +116,9 @@ void Rsvp::sv_init() {
     write(stat::rsvp_path_states, 0);
     write(stat::rsvp_resv_states, 0);
 
+    // One handle for the whole run, so the configured message limit is actually reached.
+    signaling_log_.open(kMplsSignalingLog, setup_ != nullptr ? setup_->mpls_ldp_log_limit : 0);
+
     lsps_exist_ = setup_->lsp_signaling_protocol == MPLSC_LSP_SIGNALING_PROTOCOL_RSVP && nd_ != nullptr &&
                   nd_->paths != nullptr && nd_->paths->any_dynamic();
     ingress_ler_ = false;
@@ -211,8 +214,14 @@ void Rsvp::idle_exit() {
                 if (in.ici.has_value()) {
                     if (auto encoded = op_ici_attr_get_str(*in.ici, "dynamic_lsps")) {
                         for (const auto& [name, weight] : decode_dynamic_lsps(*encoded)) {
-                            if (nd_ != nullptr && nd_->paths != nullptr) {
-                                if (PathObject* p = nd_->paths->by_name(name)) p->attrs.weight = weight;
+                            // The weight is kept in this node's own runtime record. Writing it
+                            // back into the path object would be a write into configuration that
+                            // every node of the scenario shares (see `LspRuntime`).
+                            if (nd_ == nullptr || nd_->paths == nullptr) continue;
+                            if (const PathObject* p = nd_->paths->by_name(name)) {
+                                LspRuntime& rt = nd_->lsp_rt(p->objid);
+                                rt.weight = weight;
+                                rt.has_weight = true;
                             }
                         }
                     }
@@ -275,10 +284,11 @@ void Rsvp::lsps_sort_and_schedule() {
             (void)op_intrpt_schedule_call(SimTime::from_seconds(p.attrs.end_time),
                                           static_cast<int>(r::IntrptCode::RsvpC_Lsp_End),
                                           [this, objid](void*) {
+                                              // The LSP's own end time: the head end tears it
+                                              // down, which releases the bandwidth and the labels
+                                              // on every hop it reached (spec 15.8, 15.9).
                                               if (nd_ == nullptr || nd_->paths == nullptr) return;
-                                              if (PathObject* lsp = nd_->paths->by_objid(objid)) {
-                                                  lsp->attrs.lsp_active = false;
-                                              }
+                                              if (nd_->paths->by_objid(objid) != nullptr) lsp_teardown(objid);
                                           },
                                           nullptr);
         }
@@ -307,7 +317,9 @@ bool Rsvp::path_state_build(PathState& ps, const PathObject& lsp) {
         for (std::size_t i = 1; i < lsp.routes.size(); ++i) {
             if (lsp.routes[i].priority < lsp.routes[best].priority) best = i;
         }
-        const std::size_t pick = std::min(lsp.attrs.next_attempt_rte, lsp.routes.size() - 1);
+        const std::size_t configured_rte = nd_ != nullptr ? nd_->lsp_next_rte(lsp.objid, lsp.attrs.next_attempt_rte)
+                                                          : lsp.attrs.next_attempt_rte;
+        const std::size_t pick = std::min(configured_rte, lsp.routes.size() - 1);
         (void)best;
         hops = &lsp.routes[pick].path_details;
     } else {
@@ -333,14 +345,19 @@ void Rsvp::send_label_request(process::ObjId lsp_objid, r::IntrptCode code) {
     ++setup_attempts_;
 
     PathState ps;
-    PathAttrs& attrs = lsp->attrs;
-    attrs.lsp_active = false;
-    if (attrs.estab_start_time == 0) attrs.fail_time = 0.0;
-    attrs.estab_start_time = module().now().seconds();
+    const PathAttrs& attrs = lsp->attrs;
+    LspRuntime& rt = nd_->lsp_rt(lsp_objid);
+    rt.lsp_active = false;
+    if (!rt.establishing) {
+        rt.fail_time = SimTime{};
+        rt.failed = false;
+    }
+    rt.estab_start_time = module().now();
+    rt.establishing = true;
     const bool have_route = path_state_build(ps, *lsp);
     // While the LSP is being set up the state's expiry is ONE refresh interval, not
     // refresh * lifetime_multiplier (spec 15.2).
-    ps.exp_time = module().now().seconds() + refresh_timer_;
+    ps.exp_time = module().now() + SimTime::from_seconds(refresh_timer_);
     if (code == r::IntrptCode::RsvpC_Setup_Bypass_Tunnel) ps.mpls_tunnel_type = TunnelType::MplsC_Bypass_Tunnel;
     if (attrs.tunnel_type == TunnelType::MplsC_VPN_Tunnel) ps.mpls_tunnel_type = TunnelType::MplsC_VPN_Tunnel;
 
@@ -355,15 +372,17 @@ void Rsvp::send_label_request(process::ObjId lsp_objid, r::IntrptCode code) {
             if (l.peer_name == hop.node_name || l.peer_addr == hop.hop_address) link = &l;
         }
     }
+    if (link != nullptr) ps.out_intf_list = {{link->iface, link->peer_addr}};
+    // The state goes in at the HEAD of the list, and it goes in whether or not a route was
+    // found: a failed first-hop query leaves the state behind until the next refresh tick
+    // deletes it, which is what the refresh pass then counts and reports (spec 15.2).
+    path_states_.insert(path_states_.begin(), ps);
     if (link == nullptr) {
-        MplsLog log;
-        log.open(kMplsSignalingLog);
-        (void)rsvp_log_route_not_found(log, hop.hop_address.to_string(), "");
+        if (signaling_log_.would_write()) {
+            (void)rsvp_log_route_not_found(signaling_log_, hop.hop_address.to_string(), "");
+        }
         return;
     }
-    ps.out_intf_list = {{link->iface, link->peer_addr}};
-    // The state goes in at the HEAD of the list.
-    path_states_.insert(path_states_.begin(), ps);
 
     // The resource-class check is applied to EVERY first hop, strict or loose.
     std::uint32_t iface_rc = 0;
@@ -372,12 +391,13 @@ void Rsvp::send_label_request(process::ObjId lsp_objid, r::IntrptCode code) {
         if (it != nd_->ifaces.end()) iface_rc = it->second.supported_resource_classes;
     }
     if (!rc_constraint_conformance_check(iface_rc, attrs.constraints.include_rc_bit_stream,
-                                         attrs.constraints.exclude_rc_bit_stream, attrs.constraints.include_all)) {
-        MplsLog log;
-        log.open(kMplsSignalingLog);
-        (void)rsvp_log_route_not_found(log, hop.hop_address.to_string(),
-                                       "the outgoing interface's resource class does not match the LSP's");
-        path_states_.erase(path_states_.begin());
+                                         attrs.constraints.exclude_rc_bit_stream)) {
+        if (signaling_log_.would_write()) {
+            (void)rsvp_log_route_not_found(signaling_log_, hop.hop_address.to_string(),
+                                           "the outgoing interface's resource class does not match the LSP's");
+        }
+        // The state stays: nothing removes it here, and the one-refresh expiry set above is what
+        // cleans it up.
         return;
     }
 
@@ -395,49 +415,164 @@ void Rsvp::send_label_request(process::ObjId lsp_objid, r::IntrptCode code) {
     f.sender_nd_objid = module().node();
     msg_send(r::MessageType::RsvpC_Path, f, link->iface, link->peer_addr);
 
-    (void)op_intrpt_schedule_call(module().now() + SimTime::from_seconds(attrs.retry_timer),
-                                  r::RSVPC_LSP_RETRY_ON_TIMER_EXPIRY,
-                                  [this, lsp_objid](void*) {
-                                      start_lsp_switchover(lsp_objid, r::RSVPC_LSP_RETRY_ON_TIMER_EXPIRY);
-                                  },
-                                  nullptr);
+    // The setup timer: if no Resv has come back one retry timer from now, the attempt is
+    // abandoned and the retry walk takes over. The Resv cancels it (see `act_process_resv_msg`).
+    auto ev = op_intrpt_schedule_call(module().now() + SimTime::from_seconds(attrs.retry_timer),
+                                      r::RSVPC_LSP_RETRY_ON_TIMER_EXPIRY,
+                                      [this, lsp_objid](void*) {
+                                          retry_events_.erase(lsp_objid);
+                                          start_lsp_switchover(lsp_objid, r::RSVPC_LSP_RETRY_ON_TIMER_EXPIRY);
+                                      },
+                                      nullptr);
+    if (ev) retry_events_[lsp_objid] = *ev;
+}
+
+void Rsvp::retry_timer_cancel(process::ObjId lsp_objid) {
+    auto it = retry_events_.find(lsp_objid);
+    if (it == retry_events_.end()) return;
+    if (op_ev_valid(it->second)) {
+        const auto pending = op_ev_pending(it->second);
+        if (pending && *pending) (void)op_ev_cancel(it->second);
+    }
+    retry_events_.erase(it);
+}
+
+// ---- 15.8 the release path --------------------------------------------------------------------
+void Rsvp::path_tear_send(const PathState& ps) {
+    if (ps.local_only_flag) return;  // a non-forwarding state has nothing downstream
+    r::MessageFields f;
+    f.session = ps.session;
+    r::SenderDescr d;
+    d.traff_spec = ps.tspec;
+    d.senders = {ps.sender};
+    f.sender_descrs = {d};
+    f.sender_nd_objid = module().node();
+    for (const auto& [iface, next_hop] : ps.out_intf_list) {
+        f.hop = ps.previous_hop;
+        msg_send(r::MessageType::RsvpC_Path_Tear, f, iface, next_hop);
+    }
+}
+
+void Rsvp::resv_tear_send(const ResvState& rs, std::int32_t iface, netaddr::Ipv4Address next_hop) {
+    r::MessageFields f;
+    f.session = rs.session;
+    f.hop = next_hop;
+    f.style = rs.style;
+    r::SenderDescr d;
+    d.traff_spec = rs.flowspec;
+    d.senders = {rs.sender};
+    f.sender_descrs = {d};
+    f.sender_nd_objid = module().node();
+    msg_send(r::MessageType::RsvpC_Resv_Tear, f, iface, next_hop);
+}
+
+void Rsvp::release_reservation(const ResvState& rs) {
+    if (nd_ == nullptr) return;
+    // 1. The bandwidth, on the interface the Resv arrived on -- which is where it was taken.
+    if (rs.reserved && rs.flowspec.bucket_rate > 0) nd_->te.free(rs.resv_interface, rs.flowspec.bucket_rate);
+    // 2. The label this node handed the upstream hop, and its ILM binding. The egress answers
+    //    with the null label and allocates nothing, so there is nothing to give back there.
+    const auto label = static_cast<std::int32_t>(rs.lsp_label);
+    if (label > MPLSC_MAX_RESERVED_LABEL) {
+        LabelSpace& ls = nd_->spaces.handle_get(rs.label_iface >= 0 ? rs.label_iface : 0);
+        if (LabelInfo* ilm = ls.ilm_entry(label)) {
+            for (const NhlfeInfo& b : ilm->nhlfes) {
+                if (Nhlfe* n = ls.nhlfe(b.nhlfe_index)) n->lsp_status = false;
+            }
+        }
+        ls.label_free(label);
+    }
+}
+
+std::size_t Rsvp::resv_states_release(std::string_view lsp_name) {
+    std::size_t gone = 0;
+    for (auto it = resv_states_.begin(); it != resv_states_.end();) {
+        if (it->lsp_name != lsp_name) {
+            ++it;
+            continue;
+        }
+        release_reservation(*it);
+        it = resv_states_.erase(it);
+        ++gone;
+    }
+    return gone;
+}
+
+void Rsvp::lsp_teardown(process::ObjId lsp_objid) {
+    if (nd_ == nullptr) return;
+    for (const PathState& ps : path_states_) {
+        if (ps.lsp_objid == lsp_objid) path_tear_send(ps);
+    }
+    std::erase_if(path_states_, [&](const PathState& ps) { return ps.lsp_objid == lsp_objid; });
+    for (auto it = resv_states_.begin(); it != resv_states_.end();) {
+        if (it->lsp_objid != lsp_objid) {
+            ++it;
+            continue;
+        }
+        release_reservation(*it);
+        it = resv_states_.erase(it);
+    }
+    nd_->lsp_rt(lsp_objid).lsp_active = false;
+}
+
+void Rsvp::tcstate_update_on_expiry(const ResvState& rs) {
+    // An LSP reservation's traffic-control state does not exist, so the update that the reference
+    // model runs before deleting an expired resv state returns immediately and frees nothing. A
+    // transit node's LSP resv state cannot expire anyway: the refresh pass resets its lifetime
+    // for as long as the matching path state carries a label request.
+    (void)rs;
 }
 
 // ---- 15.9 make before break, retry and reroute ------------------------------------------------
 void Rsvp::start_lsp_switchover(process::ObjId lsp_objid, int reason) {
     if (nd_ == nullptr || nd_->paths == nullptr) return;
-    PathObject* lsp = nd_->paths->by_objid(lsp_objid);
+    const PathObject* lsp = nd_->paths->by_objid(lsp_objid);
     if (lsp == nullptr) return;
-    PathAttrs& attrs = lsp->attrs;
-    // Remove the local state of the FAILED LSP and tear it downstream.
-    std::erase_if(path_states_, [&](const PathState& ps) { return ps.lsp_objid == lsp_objid; });
+    const PathAttrs& attrs = lsp->attrs;
+    // The retry walk is this node's own state, seeded from the configuration at the first
+    // failure: the path object is shared by every node of the scenario and stays read-only.
+    LspRuntime& rt = nd_->lsp_rt(lsp_objid);
+    if (!rt.retry_state_set) {
+        rt.next_attempt_rte = attrs.next_attempt_rte;
+        rt.attempts_left = attrs.max_attempts;
+        rt.retry_state_set = true;
+    }
+    // Remove the local state of the FAILED LSP, tear it downstream and give back the bandwidth:
+    // without this the LSP's share of every hop it reached stays consumed for the whole run and
+    // admission control eventually rejects every further request on those interfaces.
+    lsp_teardown(lsp_objid);
 
-    MplsLog log;
-    log.open(kMplsSignalingLog);
-    const double next_attempt = reason == r::RSVPC_LSP_RETRY_ON_TIMER_EXPIRY || attrs.next_attempt_rte != 0
+    const double next_attempt = reason == r::RSVPC_LSP_RETRY_ON_TIMER_EXPIRY || rt.next_attempt_rte != 0
                                     ? module().now().seconds()
                                     : module().now().seconds() + attrs.retry_timer;
-    (void)lsp_setup_failed(log, nd_->node_name, lsp->lsp_name, next_attempt, attrs.max_attempts);
+    if (signaling_log_.would_write()) {
+        (void)lsp_setup_failed(signaling_log_, nd_->node_name, lsp->lsp_name, next_attempt, rt.attempts_left);
+    }
     switchover_log_.push_back(std::format("{}@{:.6g}", lsp->lsp_name, module().now().seconds()));
 
-    if (attrs.max_attempts <= 0) return;
+    if (rt.attempts_left <= 0) return;
     // Walk the configured routes in priority order, immediately; when the list wraps, wait one
     // retry timer and decrement the remaining attempt count.
     if (!lsp->routes.empty()) {
-        attrs.next_attempt_rte = (attrs.next_attempt_rte + 1) % lsp->routes.size();
+        rt.next_attempt_rte = (rt.next_attempt_rte + 1) % lsp->routes.size();
     }
-    if (attrs.next_attempt_rte != 0 || reason == r::RSVPC_LSP_RETRY_ON_TIMER_EXPIRY) {
-        attrs.start_time = module().now().seconds();
-    } else {
-        attrs.start_time = module().now().seconds() + attrs.retry_timer;
-    }
-    (void)op_intrpt_schedule_call(SimTime::from_seconds(attrs.start_time),
-                                  static_cast<int>(r::IntrptCode::RsvpC_Reroute_LSP),
+    rt.next_attempt_time = rt.next_attempt_rte != 0 || reason == r::RSVPC_LSP_RETRY_ON_TIMER_EXPIRY
+                               ? module().now()
+                               : module().now() + SimTime::from_seconds(attrs.retry_timer);
+    (void)op_intrpt_schedule_call(rt.next_attempt_time, static_cast<int>(r::IntrptCode::RsvpC_Reroute_LSP),
                                   [this, lsp_objid](void*) {
                                       send_label_request(lsp_objid, r::IntrptCode::RsvpC_Reroute_LSP);
                                   },
                                   nullptr);
-    if (attrs.next_attempt_rte == 0) --attrs.max_attempts;
+    if (rt.next_attempt_rte == 0) --rt.attempts_left;
+}
+
+const LdpLink* Rsvp::link_of_iface(std::int32_t iface) const {
+    if (setup_ == nullptr) return nullptr;
+    for (const LdpLink& l : setup_->ldp_links) {
+        if (l.iface == iface) return &l;
+    }
+    return nullptr;
 }
 
 void Rsvp::msg_send(r::MessageType type, const r::MessageFields& f, std::int32_t iface,
@@ -473,6 +608,12 @@ void Rsvp::msg_send(r::MessageType type, const r::MessageFields& f, std::int32_t
         case r::MessageType::RsvpC_Resv_Conf:
             bump(stat::rsvp_resv_conf_sent, 1.0);
             break;
+        case r::MessageType::RsvpC_Path_Tear:
+            ++path_tear_sent_;
+            break;
+        case r::MessageType::RsvpC_Resv_Tear:
+            ++resv_tear_sent_;
+            break;
         default:
             break;
     }
@@ -481,6 +622,15 @@ void Rsvp::msg_send(r::MessageType type, const r::MessageFields& f, std::int32_t
 // ---- 15.3 / the transit and egress path handling ----------------------------------------------
 void Rsvp::act_process_path_msg() {
     if (!fields_.session) return;
+    // Only RSVP-TE sessions are modelled: a session without an LSP identifier would be a plain
+    // RSVP reservation driven by an application, and nothing in this module can start one (the
+    // application interface of spec 13.4 is not implemented, see sim/docs/mpls.md). Such a Path
+    // is dropped at the entry rather than mis-handled: every state here is keyed by the session
+    // and its LSP name, and the Resv and tear handlers below have no path for it.
+    if (!fields_.session->lsp_id) {
+        ++non_te_sessions_ignored_;
+        return;
+    }
     PathState ps;
     ps.session = *fields_.session;
     if (!fields_.sender_descrs.empty()) {
@@ -497,7 +647,7 @@ void Rsvp::act_process_path_msg() {
         ps.lsp_objid = ps.session.lsp_id->lsp_objid;
     }
     // A path state created from a received Path lives for time_values * lifetime_multiplier.
-    ps.exp_time = module().now().seconds() + fields_.time_values * lifetime_multiplier_;
+    ps.exp_time = module().now() + SimTime::from_seconds(fields_.time_values * lifetime_multiplier_);
 
     // Each hop removes itself from the head of the explicit route before forwarding, so the last
     // router receives an empty list and knows it is the egress.
@@ -515,8 +665,9 @@ void Rsvp::act_process_path_msg() {
     // A Path for a session this node already has state for REFRESHES that state; only a new one
     // is forwarded on at once, because the node's own refresh pass is what re-sends it
     // afterwards (spec 15.7). Without that rule a chain would multiply every refresh.
-    auto existing = std::find_if(path_states_.begin(), path_states_.end(),
-                                 [&](const PathState& old) { return old.lsp_name == ps.lsp_name; });
+    auto existing = std::find_if(path_states_.begin(), path_states_.end(), [&](const PathState& old) {
+        return same_session(old.session, ps.session) && old.lsp_name == ps.lsp_name;
+    });
     if (existing != path_states_.end()) {
         ps.out_intf_list = existing->out_intf_list;
         *existing = ps;
@@ -538,9 +689,9 @@ void Rsvp::act_process_path_msg() {
         }
     }
     if (link == nullptr) {
-        MplsLog log;
-        log.open(kMplsSignalingLog);
-        (void)rsvp_log_route_not_found(log, hop.hop_address.to_string(), "");
+        if (signaling_log_.would_write()) {
+            (void)rsvp_log_route_not_found(signaling_log_, hop.hop_address.to_string(), "");
+        }
         return;
     }
     path_states_.front().out_intf_list = {{link->iface, link->peer_addr}};
@@ -561,7 +712,7 @@ void Rsvp::act_send_label() {
     // The egress answers a session once; a refreshed Path only extends the state.
     for (ResvState& rs : resv_states_) {
         if (rs.lsp_name != ps.lsp_name) continue;
-        rs.exp_time = module().now().seconds() + refresh_timer_ * lifetime_multiplier_;
+        rs.exp_time = module().now() + SimTime::from_seconds(refresh_timer_ * lifetime_multiplier_);
         return;
     }
     ResvState rs;
@@ -571,11 +722,13 @@ void Rsvp::act_send_label() {
     rs.resv_interface = ps.in_intf;
     rs.lsp_name = ps.lsp_name;
     rs.lsp_objid = ps.lsp_objid;
-    // The egress builds NO ILM entry: label 3 tells the penultimate hop to pop.
+    // The egress builds NO ILM entry: label 3 tells the penultimate hop to pop. It reserves no
+    // bandwidth either, because no Resv ever arrives here.
     rs.lsp_label = static_cast<std::uint32_t>(MPLSC_NULL_LABEL);
+    rs.reserved = false;
     rs.flowspec = ps.tspec;
     rs.flowspec.lsp_label = rs.lsp_label;
-    rs.exp_time = module().now().seconds() + refresh_timer_ * lifetime_multiplier_;
+    rs.exp_time = module().now() + SimTime::from_seconds(refresh_timer_ * lifetime_multiplier_);
     resv_states_.insert(resv_states_.begin(), rs);
 
     r::MessageFields f;
@@ -600,13 +753,38 @@ void Rsvp::act_process_resv_msg() {
     const std::uint32_t outgoing_label = d.traff_spec ? d.traff_spec->lsp_label : 0;
     // The path state of this session.
     auto it = std::find_if(path_states_.begin(), path_states_.end(), [&](const PathState& ps) {
-        return ps.session.lsp_id.has_value() && fields_.session->lsp_id.has_value() &&
-               ps.session.lsp_id->lsp_name == fields_.session->lsp_id->lsp_name;
+        return same_session(ps.session, *fields_.session);
     });
     if (it == path_states_.end()) return;
     PathState& ps = *it;
     const std::int32_t out_iface = in_interface_;  // the interface the Resv arrived on
     if (nd_ == nullptr) return;
+
+    // A repeated Resv for a session this node already holds a reservation state for is a
+    // REFRESH, and it must be absorbed BEFORE admission control runs: otherwise every
+    // re-signalling event (a retransmitted Resv, a make-before-break reroute back over the same
+    // interface, a peer that re-sends after its own state expired) would take the bandwidth a
+    // second time and count a second success, until the node rejected its own established LSP.
+    // The reference model reserves only when no matching state is found (spec 15.6).
+    auto existing = std::find_if(resv_states_.begin(), resv_states_.end(), [&](const ResvState& rs) {
+        return same_session(rs.session, *fields_.session) && rs.resv_interface == out_iface;
+    });
+    if (existing != resv_states_.end()) {
+        existing->exp_time = module().now() + SimTime::from_seconds(refresh_timer_ * lifetime_multiplier_);
+        if (ps.previous_hop.is_unspecified()) retry_timer_cancel(ps.lsp_objid);
+        // A transit node re-sends the label it already handed upstream; the head end has nothing
+        // to forward on.
+        if (!ps.previous_hop.is_unspecified()) {
+            r::MessageFields f = fields_;
+            f.hop = ps.previous_hop;
+            f.time_values = refresh_timer_;
+            if (!f.sender_descrs.empty() && f.sender_descrs[0].traff_spec) {
+                f.sender_descrs[0].traff_spec->lsp_label = existing->lsp_label;
+            }
+            msg_send(r::MessageType::RsvpC_Resv, f, ps.in_intf, ps.previous_hop);
+        }
+        return;
+    }
 
     // Admission control: a single scalar bandwidth check per interface.
     const double bandwidth = ps.tspec.bucket_rate;
@@ -614,28 +792,29 @@ void Rsvp::act_process_resv_msg() {
         auto st = stats_.find(name);
         if (st != stats_.end()) (void)op_stat_write(st->second, v);
     };
-    if (bandwidth > 0 && !nd_->te.reserve(out_iface, bandwidth)) {
-        ++number_reject_resv_;
-        bump(stat::rsvp_rejected, static_cast<double>(number_reject_resv_));
-        r::MessageFields err = fields_;
-        r::ErrorSpec spec;
-        spec.node_address = ps.previous_hop;
-        spec.error_code = r::ErrorCode::RsvpC_Err_Admis_Cntrl_Fail;
-        spec.in_place_flag = true;
-        err.error_spec = spec;
-        msg_send(r::MessageType::RsvpC_Resv_Error, err, out_iface, ps.previous_hop);
-        return;
+    bool reserved = false;
+    if (bandwidth > 0) {
+        if (!nd_->te.reserve(out_iface, bandwidth)) {
+            ++number_reject_resv_;
+            bump(stat::rsvp_rejected, static_cast<double>(number_reject_resv_));
+            r::MessageFields err = fields_;
+            r::ErrorSpec spec;
+            spec.node_address = ps.previous_hop;
+            spec.error_code = r::ErrorCode::RsvpC_Err_Admis_Cntrl_Fail;
+            spec.in_place_flag = true;
+            err.error_spec = spec;
+            msg_send(r::MessageType::RsvpC_Resv_Error, err, out_iface, ps.previous_hop);
+            return;
+        }
+        reserved = true;
     }
     ++number_success_resv_;
     bump(stat::rsvp_successful, static_cast<double>(number_success_resv_));
 
     const bool ingress = ps.previous_hop.is_unspecified();
     PathObject* lsp = nd_->paths != nullptr ? nd_->paths->by_name(ps.lsp_name) : nullptr;
-    for (ResvState& rs : resv_states_) {
-        if (rs.lsp_name != ps.lsp_name) continue;
-        rs.exp_time = module().now().seconds() + refresh_timer_ * lifetime_multiplier_;
-        if (ingress) return;  // the head end installs its forwarding state exactly once
-    }
+    // The LSP is up, so the setup timer that would abandon this attempt has done its job.
+    if (ingress) retry_timer_cancel(ps.lsp_objid);
 
     if (ingress) {
         // The head end: build the push NHLFE and the FTN entries. The outgoing interface is the
@@ -657,12 +836,14 @@ void Rsvp::act_process_resv_msg() {
                 ftn_build(nd_->spaces, lsp->state.bindings[i], index, weight, lsp->objid, lsp->lsp_name);
             }
             if (lsp->state.bindings.empty()) {
-                ftn_build(nd_->spaces, lsp->binding, index, lsp->attrs.weight, lsp->objid, lsp->lsp_name);
+                ftn_build(nd_->spaces, lsp->binding, index, nd_->lsp_weight(lsp->objid, lsp->attrs.weight),
+                          lsp->objid, lsp->lsp_name);
             }
-            lsp->attrs.lsp_active = true;
+            LspRuntime& rt = nd_->lsp_rt(lsp->objid);
+            rt.lsp_active = true;
             LspStatHandles* h = nd_->lsp_stats.find(lsp->objid);
-            if (h != nullptr && op_stat_valid(h->setup_time)) {
-                (void)op_stat_write(h->setup_time, module().now().seconds() - lsp->attrs.estab_start_time);
+            if (h != nullptr && op_stat_valid(h->setup_time) && rt.establishing) {
+                (void)op_stat_write(h->setup_time, (module().now() - rt.estab_start_time).seconds());
             }
         }
         ResvState rs;
@@ -671,21 +852,20 @@ void Rsvp::act_process_resv_msg() {
         rs.flowspec = ps.tspec;
         rs.lsp_label = outgoing_label;
         rs.resv_interface = out_iface;
+        rs.reserved = reserved;
         rs.lsp_name = ps.lsp_name;
         rs.lsp_objid = ps.lsp_objid;
-        rs.exp_time = module().now().seconds() + refresh_timer_ * lifetime_multiplier_;
+        rs.exp_time = module().now() + SimTime::from_seconds(refresh_timer_ * lifetime_multiplier_);
         resv_states_.insert(resv_states_.begin(), rs);
         return;
     }
 
     // A transit LSR: allocate the label the upstream hop will use, build the NHLFE and the ILM.
+    // A duplicate Resv never reaches this point; it was absorbed above, before the reservation.
     const std::int32_t in_iface = ps.in_intf;
     LabelSpace& ls = nd_->spaces.handle_get(in_iface >= 0 ? in_iface : 0);
-    const bool have_state = std::any_of(resv_states_.begin(), resv_states_.end(),
-                                        [&](const ResvState& rs) { return rs.lsp_name == ps.lsp_name; });
-    std::uint32_t my_label = 0;
-    if (!have_state) {
-        my_label = static_cast<std::uint32_t>(ls.allocate_new_label());
+    const auto my_label = static_cast<std::uint32_t>(ls.allocate_new_label());
+    {
         Nhlfe nhlfe;
         nhlfe.outgoing_label = static_cast<std::int32_t>(outgoing_label);
         nhlfe.outgoing_interface = out_iface;
@@ -713,26 +893,22 @@ void Rsvp::act_process_resv_msg() {
         rs.flowspec.lsp_label = my_label;
         rs.lsp_label = my_label;
         rs.next_hop = ps.previous_hop;
-        rs.resv_interface = in_iface;
+        // The interface the Resv arrived on, which is where the bandwidth was taken and
+        // therefore where it has to be given back. Not the interface the Path came in on.
+        rs.resv_interface = out_iface;
+        rs.label_iface = in_iface;
+        rs.reserved = reserved;
         rs.lsp_name = ps.lsp_name;
         rs.lsp_objid = ps.lsp_objid;
-        rs.exp_time = module().now().seconds() + refresh_timer_ * lifetime_multiplier_;
+        rs.exp_time = module().now() + SimTime::from_seconds(refresh_timer_ * lifetime_multiplier_);
         resv_states_.insert(resv_states_.begin(), rs);
-        if (lsp != nullptr) {
-            if (auto index_of = lsp->hop_index_of(nd_->node_name)) {
-                lsp->hops[*index_of].recorded_in_label = static_cast<std::int32_t>(my_label);
-            }
-        }
-    } else {
-        // The Resv direction of an LSP state is refreshed implicitly by the expiry reset of the
-        // refresh pass, never by a message (spec 15.7, 23 item 28), so a repeated Resv for a
-        // session this node already answered is absorbed here.
-        for (ResvState& rs : resv_states_) {
-            if (rs.lsp_name != ps.lsp_name) continue;
-            my_label = rs.lsp_label;
-            rs.exp_time = module().now().seconds() + refresh_timer_ * lifetime_multiplier_;
-        }
-        return;
+        if (lsp != nullptr) nd_->lsp_rt(lsp->objid).lsp_active = true;
+        // The label this node handed upstream, in this node's own runtime record. It is NOT
+        // written into the shared hop list: every node of the scenario reads that list, so a
+        // write there would race with another node's read in a partitioned run. The consequence
+        // is that a point of local repair sees only the label the configuration records for the
+        // merge node, which is what a hand-configured bypass supplies (sim/docs/mpls.md).
+        if (lsp != nullptr) nd_->lsp_rt(lsp->objid).recorded_in_label = static_cast<std::int32_t>(my_label);
     }
 
     // Forward the Resv upstream with our own label.
@@ -747,36 +923,43 @@ void Rsvp::act_process_resv_msg() {
 
 // ---- 15.7 refresh and cleanup ----------------------------------------------------------------
 void Rsvp::act_send_refresh_msg() {
-    const double now = module().now().seconds();
+    const SimTime now = module().now();
+    const SimTime lifetime = SimTime::from_seconds(refresh_timer_ * lifetime_multiplier_);
 
-    // A. Path states.
-    std::vector<PathState> kept;
-    kept.reserve(path_states_.size());
+    // A. Path states. The expired ones go first, then the survivors are refreshed in place: a
+    //    PathState owns four vectors and three strings, so rebuilding the list every refresh
+    //    interval on every node reallocated all of them for a single expiry-time assignment.
+    std::erase_if(path_states_, [&](const PathState& ps) { return ps.exp_time < now; });
     for (PathState& ps : path_states_) {
-        if (ps.exp_time < now) continue;  // expired: deleted
-        if (!ps.local_only_flag) {
-            if (ps.label_request.has_value()) {
-                // A state created to signal an LSP is kept alive by the refresh itself.
-                ps.exp_time = now + refresh_timer_ * lifetime_multiplier_;
-            }
-            if (!ps.out_intf_list.empty()) {
-                r::MessageFields f;
-                f.session = ps.session;
-                f.hop = ps.previous_hop;
-                f.time_values = refresh_timer_;
-                f.explicit_route = ps.explicit_route;
-                f.label_request = ps.label_request;
-                r::SenderDescr d;
-                d.traff_spec = ps.tspec;
-                d.senders = {ps.sender};
-                f.sender_descrs = {d};
-                msg_send(r::MessageType::RsvpC_Path, f, ps.out_intf_list.front().first,
-                         ps.out_intf_list.front().second);
-            }
+        if (ps.local_only_flag) continue;
+        if (ps.label_request.has_value()) {
+            // A state created to signal an LSP is kept alive by the refresh itself.
+            ps.exp_time = now + lifetime;
         }
-        kept.push_back(ps);
+        if (ps.out_intf_list.empty()) continue;
+        const std::int32_t out_iface = ps.out_intf_list.front().first;
+        r::MessageFields f;
+        f.session = ps.session;
+        // The RSVP hop object carries the address of the node that SENDS the message, on the
+        // interface it leaves by: that is what the receiver stores as its previous hop and what
+        // it sends its Resv back to. Re-sending the state's own previous hop instead told the
+        // next node that its upstream neighbour was the node one further back -- and, on a
+        // refresh from the head end, that it had no previous hop at all, which made a transit
+        // node look like an ingress to the Resv handler (spec 15.7).
+        if (const LdpLink* out = link_of_iface(out_iface)) {
+            f.hop = out->local_addr;
+        } else {
+            f.hop = ps.previous_hop;
+        }
+        f.time_values = refresh_timer_;
+        f.explicit_route = ps.explicit_route;
+        f.label_request = ps.label_request;
+        r::SenderDescr d;
+        d.traff_spec = ps.tspec;
+        d.senders = {ps.sender};
+        f.sender_descrs = {d};
+        msg_send(r::MessageType::RsvpC_Path, f, out_iface, ps.out_intf_list.front().second);
     }
-    path_states_ = std::move(kept);
 
     // B. Blockade states.
     std::erase_if(blockade_states_, [&](const BlockadeState& bs) { return bs.exp_time < now; });
@@ -784,13 +967,22 @@ void Rsvp::act_send_refresh_msg() {
     // C. Resv states. A router deletes the expired ones and extends the LSP ones; the Resv
     //    direction of an LSP state is refreshed implicitly by that reset, never by a message
     //    (spec 15.7, 23 item 28).
-    std::erase_if(resv_states_, [&](const ResvState& rs) { return rs.exp_time < now; });
-    for (ResvState& rs : resv_states_) {
-        for (const PathState& ps : path_states_) {
-            if (ps.lsp_name == rs.lsp_name && ps.label_request.has_value()) {
-                rs.exp_time = now + refresh_timer_ * lifetime_multiplier_;
-            }
+    for (auto it = resv_states_.begin(); it != resv_states_.end();) {
+        if (it->exp_time >= now) {
+            ++it;
+            continue;
         }
+        tcstate_update_on_expiry(*it);
+        it = resv_states_.erase(it);
+    }
+    // Which path states carry a label request, by LSP object id: integer keys and one pass,
+    // instead of |resv| * |path| std::string comparisons on every node every interval.
+    std::map<process::ObjId, bool> signalling;
+    for (const PathState& ps : path_states_) {
+        if (ps.label_request.has_value()) signalling[ps.lsp_objid] = true;
+    }
+    for (ResvState& rs : resv_states_) {
+        if (signalling.find(rs.lsp_objid) != signalling.end()) rs.exp_time = now + lifetime;
     }
 
     // D. Reschedule and write the three counters.
@@ -817,20 +1009,45 @@ void Rsvp::act_process_err_con_msg() {
         if (!fields_.sender_descrs.empty() && !fields_.sender_descrs[0].senders.empty()) {
             bs.sender = fields_.sender_descrs[0].senders[0];
         }
-        bs.exp_time = module().now().seconds() + refresh_timer_ * blockade_multiplier_;
+        bs.exp_time = module().now() + SimTime::from_seconds(refresh_timer_ * blockade_multiplier_);
         blockade_states_.push_back(bs);
     }
 }
 
 void Rsvp::act_process_tear_msg() {
     if (!fields_.session || !fields_.session->lsp_id) return;
-    const std::string& name = fields_.session->lsp_id->lsp_name;
+    const std::string name = fields_.session->lsp_id->lsp_name;
     if (message_type_ == r::MessageType::RsvpC_Path_Tear ||
         event_code_ == static_cast<int>(r::IntrptCode::RsvpC_Path_Release)) {
-        std::erase_if(path_states_, [&](const PathState& ps) { return ps.lsp_name == name; });
+        // Drop the local path state, pass the PathTear on downstream so the whole LSP unwinds,
+        // and release what the matching reservation state holds. Without the forwarding step
+        // every node past the first keeps its state and its share of the bandwidth for the rest
+        // of the run, and its ILM keeps label-switching packets into a dead LSP.
+        const process::ObjId objid = fields_.session->lsp_id->lsp_objid;
+        lsp_teardown(objid);
+        // A state whose object id does not match (a session this node only knows by name) is
+        // torn by name, so nothing of the LSP is left behind either way.
+        for (const PathState& ps : path_states_) {
+            if (same_session(ps.session, *fields_.session)) path_tear_send(ps);
+        }
+        std::erase_if(path_states_,
+                      [&](const PathState& ps) { return same_session(ps.session, *fields_.session); });
+        (void)resv_states_release(name);
+        retry_timer_cancel(objid);
         return;
     }
-    std::erase_if(resv_states_, [&](const ResvState& rs) { return rs.lsp_name == name; });
+    // A ResvTear travels the other way: release here, then pass it upstream towards the sender.
+    for (const ResvState& rs : resv_states_) {
+        if (!same_session(rs.session, *fields_.session)) continue;
+        const PathState* ps = nullptr;
+        for (const PathState& p : path_states_) {
+            if (same_session(p.session, rs.session)) ps = &p;
+        }
+        if (ps != nullptr && !ps->previous_hop.is_unspecified()) {
+            resv_tear_send(rs, ps->in_intf, ps->previous_hop);
+        }
+    }
+    (void)resv_states_release(name);
 }
 
 void Rsvp::act_sender_start_session() {}

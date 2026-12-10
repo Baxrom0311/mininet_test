@@ -67,6 +67,38 @@ struct MplsIfaceInfo {
     bool ldp_status = false;                  // `LDP Parameters.Interface Information.Status`
 };
 
+// ---- per-node LSP runtime state (spec 24.3) --------------------------------------------------
+// The path objects of `PathList` are configuration: every node of the scenario reads the same
+// list, so nothing a node learns during the run may be written into them. The reference model
+// keeps `lsp_active`, `fail_time` and `estab_start_time` in the shared path attributes and gets
+// away with it only because it is single-threaded; here every node of a partitioned run would
+// write the same words at the same instant on a network-wide failure notification, which is a
+// data race and would make the recovery-time sample depend on the interleaving. Each node keeps
+// its own copy instead, keyed by the path object's id so iteration stays ordered.
+struct LspRuntime {
+    bool lsp_active = false;        // this node's view of the LSP's mappings
+    SimTime fail_time{};            // when this node saw the LSP go down; zero = never
+    bool failed = false;            // whether `fail_time` has been set at all
+    SimTime estab_start_time{};     // when the current setup attempt began (head end only)
+    bool establishing = false;      // whether `estab_start_time` has been set at all
+    // The load-balancing weight the signalling protocol was handed for this LSP, which arrives
+    // in the ingress-LER notification rather than being read back out of the shared path object.
+    double weight = 0;
+    bool has_weight = false;
+    // The incoming label this node allocated for the LSP, i.e. the label it told its upstream
+    // hop to use. It is this node's own bookkeeping: the point of local repair needs the label
+    // the MERGE node expects, and that one can only come from configuration or from a
+    // record-route object the signalling does not carry yet (see sim/docs/mpls.md, open items).
+    std::int32_t recorded_in_label = MPLSC_Label_Invalid;
+    // The retry walk of spec 15.9, which only the head end runs: which configured route the next
+    // attempt takes, how many attempts are left and when the next one is due. Seeded from the
+    // LSP's attributes at the first failure; the attributes themselves stay configuration.
+    std::size_t next_attempt_rte = 0;
+    std::int32_t attempts_left = 0;
+    SimTime next_attempt_time{};
+    bool retry_state_set = false;
+};
+
 struct NodeData {
     process::ObjId module = process::kInvalidObjId;
     process::ObjId node = process::kInvalidObjId;
@@ -93,6 +125,30 @@ struct NodeData {
 
     // Statistics, one set per LSP object (spec 19.1).
     LspStatTable lsp_stats;
+
+    // This node's own runtime view of each LSP; see `LspRuntime`.
+    std::map<process::ObjId, LspRuntime> lsp_runtime;
+    LspRuntime& lsp_rt(process::ObjId lsp_objid) { return lsp_runtime[lsp_objid]; }
+    const LspRuntime* lsp_rt_find(process::ObjId lsp_objid) const {
+        auto it = lsp_runtime.find(lsp_objid);
+        return it == lsp_runtime.end() ? nullptr : &it->second;
+    }
+    // The weight to build this LSP's FTN entries with: the one the signalling protocol was
+    // given, and the configured one until it has been.
+    double lsp_weight(process::ObjId lsp_objid, double configured) const {
+        const LspRuntime* r = lsp_rt_find(lsp_objid);
+        return r != nullptr && r->has_weight ? r->weight : configured;
+    }
+    // Which configured route this LSP's next setup attempt takes: the retry walk's own index
+    // once it has started, and the configured one until then.
+    std::size_t lsp_next_rte(process::ObjId lsp_objid, std::size_t configured) const {
+        const LspRuntime* r = lsp_rt_find(lsp_objid);
+        return r != nullptr && r->retry_state_set ? r->next_attempt_rte : configured;
+    }
+    bool lsp_is_active(process::ObjId lsp_objid) const {
+        const LspRuntime* r = lsp_rt_find(lsp_objid);
+        return r != nullptr && r->lsp_active;
+    }
 
     // Diagnostics the tests read; never used for a decision.
     std::uint64_t pushed = 0, popped = 0, swapped = 0;

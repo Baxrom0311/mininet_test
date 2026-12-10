@@ -44,7 +44,10 @@ void Writer::put(std::string_view key, std::string_view value) {
 
 void Writer::put_int(std::string_view key, std::int64_t value) { put(key, std::format("{}", value)); }
 
-void Writer::put_dbl(std::string_view key, double value) { put(key, std::format("{:.12g}", value)); }
+// The shortest form that round-trips: a 12-significant-digit rendering loses up to a few
+// picoseconds of a refresh interval or a bucket rate, and the receiver then arms a timer that is
+// not the one the sender advertised. `get_dbl` parses either with std::from_chars.
+void Writer::put_dbl(std::string_view key, double value) { put(key, std::format("{}", value)); }
 
 void Writer::open(std::string_view key, std::size_t index) { prefix_ = std::format("{}.{}.", key, index); }
 

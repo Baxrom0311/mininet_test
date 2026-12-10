@@ -259,10 +259,16 @@ bool status_code_is_forwarded(StatusCode c);
 
 // ---- building and reading a PDU --------------------------------------------------------------
 // `mpls_support_ldp_packet_create`: creates the PDU, optionally sets the LDP identifier, sets
-// `Message Id` to the packet id cast to a double, the message type and the LDP type.
+// `Message Id`, the message type and the LDP type.
+//
+// `message_id` is the sender's own monotone per-run counter, which the LDP manager owns. It must
+// NOT be derived from the packet id: a packet id's high bits are the partition number, so the
+// field's value would depend on how the scenario was partitioned and CONTRACT.md's "same seed =>
+// bit-identical results for any thread count" would not hold for a packet trace.
 packet::Packet ldp_packet_create(packet::PacketIdGenerator& ids, SimTime now,
                                  const std::shared_ptr<const packet::Format>& fmt, LdpMessageType type,
-                                 std::int32_t ldp_type, const LdpIdentifier* local_id);
+                                 std::int32_t ldp_type, const LdpIdentifier* local_id,
+                                 std::uint32_t message_id = 0);
 // Writes the payload and sets the three declared sizes, i.e. the whole packet size.
 bool ldp_pdu_set(packet::Packet& pk, const LdpPdu& pdu, LdpMessageType type, bool cr_ldp);
 LdpPdu ldp_pdu_get(const packet::Packet& pk);
@@ -323,8 +329,34 @@ public:
     static std::string node_and_iface_key(std::string_view node, std::int32_t iface);
 
 private:
+    // The string-keyed index, with a heterogeneous comparator so a lookup by `string_view` does
+    // not have to materialise a std::string first. The by-interface key space is an integer map
+    // of its own, because `find_by_iface` runs on essentially every LDP control event and used
+    // to format the index into a fresh string before the comparison even started.
+    struct AdjKey {
+        LdpSearchType type = LdpSearchType::MplsC_LDP_Search_By_LDP_ID;
+        std::string key;
+    };
+    struct AdjKeyLess {
+        using is_transparent = void;
+        using View = std::pair<LdpSearchType, std::string_view>;
+        bool operator()(const AdjKey& a, const AdjKey& b) const {
+            if (a.type != b.type) return a.type < b.type;
+            return a.key < b.key;
+        }
+        bool operator()(const AdjKey& a, const View& b) const {
+            if (a.type != b.first) return a.type < b.first;
+            return std::string_view(a.key) < b.second;
+        }
+        bool operator()(const View& a, const AdjKey& b) const {
+            if (a.first != b.type) return a.first < b.type;
+            return a.second < std::string_view(b.key);
+        }
+    };
+
     std::vector<HelloAdjacency> adjacencies_;
-    std::map<std::pair<LdpSearchType, std::string>, std::size_t> index_;
+    std::map<AdjKey, std::size_t, AdjKeyLess> index_;
+    std::map<std::int32_t, std::size_t> by_iface_;
 };
 
 // The LSP table the manager keeps, keyed "<router>:<lsp_id>" (spec 7.4).

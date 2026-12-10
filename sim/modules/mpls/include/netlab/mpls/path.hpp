@@ -105,13 +105,15 @@ struct PathAttrs {
     netaddr::Ipv4Address dest_address{};
     LspType lsp_type = MplsC_Lsp_Type_Unspec;
     double start_time = 0;
-    double estab_start_time = 0;  // when the current setup attempt began
     double end_time = -1.0;       // < 0 = never torn down
     ConstraintInfo constraints{};
     double retry_timer = 120.0;
+    // The configured retry budget and the configured starting route index. Both are read-only
+    // during the run: the walk that consumes them is per node, in `NodeData::lsp_runtime`.
     std::int32_t max_attempts = 0;
-    bool lsp_active = false;
-    double fail_time = 0;
+    // `lsp_active`, `fail_time` and `estab_start_time` are NOT here: they are what a node learns
+    // during the run, and the path object is shared by every node of the scenario. They live in
+    // `NodeData::lsp_runtime` (see `LspRuntime` in node.hpp).
     TunnelType tunnel_type = TunnelType::MplsC_Lsp_Tunnel;
     std::int32_t lsp_metric_type = MPLSC_METRIC_RELATIVE;
     double lsp_metric_value = 0;
@@ -172,6 +174,9 @@ private:
 };
 
 // The label the protected LSP recorded for `node` (`mpls_label_from_lsp_hop_get`, spec 22.3).
+// A node that is not in the LSP's hop list, or whose hop recorded no label, yields the null
+// label, because that is the value the reference model's result variable is initialised to and
+// the point of local repair writes the result into the shim header unconditionally.
 std::int32_t label_from_lsp_hop_get(const PathObject& lsp, std::string_view node);
 
 // ---- 16.2 resource classes -------------------------------------------------------------------
@@ -190,11 +195,12 @@ private:
     std::map<std::string, std::int32_t, std::less<>> m_;
 };
 
-// `cspf_rc_constraint_conformance_check`: the single predicate applied at every hop.
-// An interface conforms when it carries none of the excluded classes and, depending on
-// `include_all`, all or any of the included ones. An empty include mask includes everything.
-bool rc_constraint_conformance_check(std::uint32_t intf_rc, std::uint32_t include_rc, std::uint32_t exclude_rc,
-                                     bool include_all = false);
+// `cspf_rc_constraint_conformance_check`: the single predicate applied at every hop, and it
+// takes exactly these three masks. An interface conforms when it carries none of the excluded
+// classes and at least one of the included ones; an empty include mask includes everything.
+// `ConstraintInfo::include_all` is configured but read by nothing, exactly as in the reference
+// model, whose exported predicate has no such parameter (spec 16.2, 26).
+bool rc_constraint_conformance_check(std::uint32_t intf_rc, std::uint32_t include_rc, std::uint32_t exclude_rc);
 
 // ---- 6.3 which signalling protocol starts ----------------------------------------------------
 struct SignallingChoice {

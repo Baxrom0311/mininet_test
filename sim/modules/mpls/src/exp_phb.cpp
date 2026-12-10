@@ -25,14 +25,19 @@ std::int32_t ExpPhbMap::exp_from_phb(std::int32_t phb) const {
     if (rows_.empty()) return std_exp_from_phb_get(phb);
     auto it = by_phb_.find(phb);
     if (it != by_phb_.end()) return it->second;
-    return std_exp_from_phb_get(phb);
+    // A configured map that does not mention this PHB answers EXP 0; it does not fall back on
+    // the standard projection, or the next hop would recover a class the map never promised.
+    return 0;
 }
 
 std::int32_t ExpPhbMap::phb_from_exp(std::int32_t exp) const {
+    // Valid EXP values are 0..7; anything outside the three-bit range is AF11, decided before
+    // the map is consulted at all.
+    if (exp > 7) return kPhbAf11;
     if (rows_.empty()) return std_phb_from_exp_table_get(exp);
     auto it = by_exp_.find(exp);
     if (it != by_exp_.end()) return it->second;
-    return std_phb_from_exp_table_get(exp);
+    return 0;
 }
 
 }  // namespace netlab::mpls

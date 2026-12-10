@@ -67,6 +67,9 @@ struct Nhlfe {
     std::string bypass_tunnel_name;
     std::int32_t bypass_nhlfe_index = NHLFE_INDEX_NOT_SET;
     std::int32_t ref_count = 0;
+    // False on a record whose last binding was released, which makes its slot in the dense NHLFE
+    // table reusable: a prefix that flaps must not grow the table without bound (spec 11.8).
+    bool in_use = true;
     // Rate-statistic bookkeeping (spec 19.2).
     SimTime last_in_stat_update_time = SimTime::max();
     SimTime last_out_stat_update_time = SimTime::max();
@@ -144,9 +147,30 @@ public:
 
     // Binds an NHLFE to an ILM entry (creating the entry when the label was reused) or to an FTN
     // entry. Both append at the tail of the entry's NHLFE list, which is what makes
-    // `simple_selection_function` return the most recently added one.
+    // `simple_selection_function` return the most recently added one, and both renormalise the
+    // entry's non-backup weights afterwards (see `weights_renormalise`).
     void bind_nhlfe_to_label(std::int32_t label, const NhlfeInfo& info, const std::vector<std::string>& fecs = {});
     void bind_nhlfe_to_fec(std::string_view fec, const NhlfeInfo& info, std::int32_t label = MPLSC_Label_Invalid);
+
+    // Divides every non-backup weight of one entry's NHLFE list by the sum of the list's
+    // `original_weight`s, so that the configured weights are a *ratio* and the weighted selector
+    // sees a probability split that sums to one. Runs on every bind (spec 4.3).
+    static void weights_renormalise(LabelInfo& entry);
+
+    // Releases everything one FEC's FTN entry owns and removes the entry: each bound NHLFE's
+    // label goes back on the free list and the NHLFE records are marked unused, so a prefix that
+    // flaps does not grow the NHLFE table without bound. Returns the number of NHLFE records
+    // released (spec 11.8).
+    std::size_t ftn_entry_release(std::string_view fec);
+
+    // The FEC names whose FTN entry holds an NHLFE of `lsp_name`, in FEC-name order. Maintained
+    // by the two bind methods, so a failure notification touches only the rows of the LSP that
+    // failed instead of rescanning every table (spec 22.4).
+    const std::vector<std::string>* fecs_of_lsp(std::string_view lsp_name) const;
+    // The indices of the NHLFE records that belong to `lsp_name`, ascending. Maintained by
+    // `nhlfe_add`, for the same reason: a network-wide failure notification reaches every node
+    // of the scenario, so flipping one LSP's records must not walk the whole table.
+    const std::vector<std::int32_t>* nhlfes_of_lsp(std::string_view lsp_name) const;
 
     // ---- 4.3 lookups and the two selectors ---------------------------------------------------
     // The FTN lookup runs the *weighted* selector (load balancing happens only at the ingress);
@@ -163,11 +187,21 @@ public:
     const std::map<std::string, std::int32_t, std::less<>>& bypass_tunnels() const { return bypass_; }
 
 private:
+    void index_lsp_fec(std::string_view lsp_name, std::string_view fec);
+    void index_lsp_nhlfe(std::string_view lsp_name, std::int32_t index);
+    // True while any FTN or ILM entry still binds this NHLFE index.
+    bool nhlfe_is_bound(std::int32_t index) const;
+
     std::map<std::string, LabelInfo, std::less<>> flm_;  // FTN, keyed by FEC name
     std::vector<std::optional<LabelInfo>> ilm_;          // dense, indexed by label value
     std::vector<Nhlfe> nhlfes_;
     std::deque<std::int32_t> freed_;
+    std::deque<std::int32_t> freed_nhlfes_;  // FIFO, like the label free list
     std::map<std::string, std::int32_t, std::less<>> bypass_;
+    // lsp_name -> the FEC names of the FTN entries that carry one of its NHLFEs, sorted.
+    std::map<std::string, std::vector<std::string>, std::less<>> lsp_fecs_;
+    // lsp_name -> the indices of its NHLFE records, ascending.
+    std::map<std::string, std::vector<std::int32_t>, std::less<>> lsp_nhlfes_;
     std::int32_t next_label_ = MPLSC_MAX_RESERVED_LABEL + 1;
 };
 
@@ -202,9 +236,12 @@ struct TeBinding {
     std::string bound_trunk_name;
 };
 
-// `mpls_support_ftn_build`: writes the FTN entries of one binding onto one NHLFE. With a global
-// label space exactly one mapping is built for the whole node, with incoming interface 0;
-// otherwise one mapping per bound interface (spec 5.3).
+// `mpls_support_ftn_build`: writes the FTN entries of one binding onto one NHLFE, once per bound
+// interface. The label space is the global one when the node uses global allocation and the
+// bound interface's own otherwise, but the FEC *name* always carries the bound interface in its
+// seventh field, because that is the name the forwarding path computes for a packet arriving
+// there. A binding with no bound interface therefore installs nothing, exactly as the reference
+// model's loop over the bound interfaces does (spec 5.1, 5.3).
 void ftn_build(LabelSpaceTable& spaces, const TeBinding& binding, std::int32_t nhlfe_index, double weight,
                process::ObjId lsp_objid, std::string_view lsp_name,
                const std::optional<TrafficTrunk>& trunk = std::nullopt, SimTime now = SimTime{});

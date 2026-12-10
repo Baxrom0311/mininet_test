@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "netlab/ip/types.hpp"
+
 namespace netlab::mpls {
 
 namespace {
@@ -46,33 +48,36 @@ ForwardResult packet_forward(NodeData& nd, ForwardHost& host, packet::Packet pk,
 
     bool forward_to_iface = false;
     bool dropped = false;
-    std::int32_t bottom_label = MPLSC_Label_Invalid;
+    // The null label, not "invalid": the value only survives initialisation when a POP runs on a
+    // packet whose stack is already empty -- an unlabelled arrival whose NHLFE carries label 3 --
+    // and the VPN lookup must then be asked with the same key the reference model asks with
+    // (spec 3.4).
+    std::int32_t bottom_label = MPLSC_NULL_LABEL;
 
     switch (st.operation) {
         case LabelOperation::Label_Operation_Push: {
-            LabelStack stack;
+            // In place: `st.stack` already holds the arriving stack, so neither the 6PE bottom
+            // entry nor the pushed entry needs a second LabelStack to be built and copied back.
             if (!st.arrival_labelled) {
+                st.stack.clear();
                 if (dg.ipv6_payload) {
                     LabelStackEntry bottom;
                     bottom.label = MPLSC_IPV6_LABEL;
                     bottom.ttl = dg.ttl;
-                    stack.push_back(bottom);
+                    st.stack.push_back(bottom);
                 }
-            } else {
-                stack = st.stack;
             }
             LabelStackEntry e;
             e.label = n->outgoing_label;
             e.exp = map_for(nd, n).exp_from_phb(st.traffic_class);
-            e.ttl = stack.empty() ? dg.ttl : stack.front().ttl;
+            e.ttl = st.stack.empty() ? dg.ttl : st.stack.front().ttl;
             e.ttl -= 1;
             if (e.ttl <= 0) {
                 dropped = true;
                 break;
             }
-            stack.insert(stack.begin(), e);
-            st.stack = stack;
-            shim_set(pk, stack);
+            st.stack.insert(st.stack.begin(), e);
+            shim_set(pk, st.stack);
             mpls_info_set(pk, host.now());
             host.stats_in(*n, pk.size_bits());
             ++nd.pushed;
@@ -162,7 +167,7 @@ ForwardResult packet_forward(NodeData& nd, ForwardHost& host, packet::Packet pk,
         r.outcome = Outcome::None;
         return r;
     }
-    if (n->outgoing_interface == IPC_INTF_TBL_INDEX_NULL0) {
+    if (n->outgoing_interface == ip::kIfaceNull0) {
         ++nd.null0_drops;
         r.outcome = Outcome::Dropped;
         r.drop_reason = kDropNull0;
@@ -182,18 +187,18 @@ std::int32_t nhlfe_for_bypass_tunnel_get(NodeData& nd, const Nhlfe& original, La
     if (original.bypass_tunnel_name.empty() || nd.paths == nullptr) return NHLFE_INDEX_NOT_SET;
     const PathObject* bypass = nd.paths->by_name(original.bypass_tunnel_name);
     if (bypass == nullptr) return NHLFE_INDEX_NOT_SET;
-    if (!bypass->attrs.lsp_active) return NHLFE_INDEX_NOT_SET;  // the bypass itself is down
+    if (!nd.lsp_is_active(bypass->objid)) return NHLFE_INDEX_NOT_SET;  // the bypass itself is down
     const std::int32_t nhlfe_index = original.bypass_nhlfe_index;
     if (!bypass->hops.empty() && !stack.empty() && nd.paths != nullptr) {
         const std::string& merge_node = bypass->hops.back().node_name;
         const PathObject* protected_lsp = nd.paths->by_name(original.lsp_name);
         if (protected_lsp != nullptr) {
-            const std::int32_t label = label_from_lsp_hop_get(*protected_lsp, merge_node);
-            if (label != MPLSC_Label_Invalid) {
-                // The rewrite uses the NODE-wide map, never the NHLFE's own one (spec 22.3).
-                stack.front().label = label;
-                stack.front().exp = nd.exp_to_phb.exp_from_phb(traffic_class);
-            }
+            // Unconditional: a hop list that records no label for the merge node yields the null
+            // label, and that is what goes on the wire -- the reference model writes the result
+            // of the walk and its EXP bits without testing either (spec 22.3).
+            stack.front().label = label_from_lsp_hop_get(*protected_lsp, merge_node);
+            // The rewrite uses the NODE-wide map, never the NHLFE's own one (spec 22.3).
+            stack.front().exp = nd.exp_to_phb.exp_from_phb(traffic_class);
         }
     }
     return nhlfe_index;

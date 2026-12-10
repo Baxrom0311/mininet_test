@@ -4,6 +4,7 @@
 // and the IGPs finish their own initialisation, and `wait` is then an absorbing state re-entered
 // on every invocation. MPLS is *called* by IP, not interrupted, so `wait`'s exit executive reads
 // an argument-memory block rather than a packet off a stream.
+#include <algorithm>
 #include <format>
 
 #include "netlab/ip/routing_api.hpp"
@@ -185,10 +186,13 @@ void MplsMgr::act_lsp_fail_rec() {
     if (nd_ == nullptr) return;
     const auto* info = static_cast<const InvokeInfo*>(argmem());
     std::int32_t iface = kNoOutgoingInterface;
-    bool recovery = false;
-    if (info != nullptr) {
-        recovery = info->recovery;
-    }
+    // Which of the two this is, is first of all what the interrupt says. The invocation's
+    // argument memory and the IP observer's own event only refine it when one is actually there:
+    // deriving it from the observer alone made a Recover interrupt look like a failure on every
+    // node with no ip module attached, which re-failed the LSP, left it down for the rest of the
+    // run and never wrote the recovery-time sample.
+    bool recovery = intrpt().type == process::IntrptType::Recover;
+    if (info != nullptr) recovery = info->recovery;
     ip::RouteApi api = ip::RouteApi::attach(module().node());
     if (api.attached()) {
         const ip::FailRecEvent& ev = api.last_event();
@@ -203,27 +207,36 @@ void MplsMgr::act_lsp_fail_rec() {
     for (auto& [index, ls] : nd_->spaces.spaces()) {
         (void)index;
         for (const Nhlfe& n : ls.nhlfes()) {
-            if (n.lsp_name.empty()) continue;
+            if (n.lsp_name.empty() || !n.in_use) continue;
             if (iface != kNoOutgoingInterface && n.outgoing_interface != iface) continue;
             affected.push_back(n.lsp_name);
         }
     }
+    // One reset per LSP, not one per NHLFE: an LSP with k NHLFEs on this node used to be reset k
+    // times, and each reset rescanned every table. The sort keeps the order deterministic.
+    std::sort(affected.begin(), affected.end());
+    affected.erase(std::unique(affected.begin(), affected.end()), affected.end());
     for (const std::string& name : affected) {
         lsp_mappings_reset(nd_->spaces, name, status);
-        if (nd_->paths != nullptr) {
-            if (PathObject* p = nd_->paths->by_name(name)) {
-                if (!recovery) {
-                    p->attrs.fail_time = module().now().seconds();
-                    p->attrs.lsp_active = false;
-                } else {
-                    p->attrs.lsp_active = true;
-                    LspStatHandles* h = nd_->lsp_stats.find(p->objid);
-                    if (h != nullptr && op_stat_valid(h->recovery_time) && p->attrs.fail_time > 0) {
-                        (void)op_stat_write(h->recovery_time, module().now().seconds() - p->attrs.fail_time);
-                    }
-                }
-            }
+        if (nd_->paths == nullptr) continue;
+        const PathObject* p = nd_->paths->by_name(name);
+        if (p == nullptr) continue;
+        // This node's own view of the LSP. The path object itself is configuration shared by
+        // every node of the scenario, so nothing learned during the run is written into it
+        // (see `LspRuntime`).
+        LspRuntime& rt = nd_->lsp_rt(p->objid);
+        if (!recovery) {
+            rt.fail_time = module().now();
+            rt.failed = true;
+            rt.lsp_active = false;
+            continue;
         }
+        rt.lsp_active = true;
+        LspStatHandles* h = nd_->lsp_stats.find(p->objid);
+        if (h != nullptr && op_stat_valid(h->recovery_time) && rt.failed) {
+            (void)op_stat_write(h->recovery_time, (module().now() - rt.fail_time).seconds());
+        }
+        rt.failed = false;
     }
 }
 
@@ -298,10 +311,9 @@ bool MplsMgr::parse_static_lsps() {
             binding.lsp_objid = path->objid;
 
             if (role == NodeType::MplsC_Node_Type_Ingress) {
-                // Only the head end marks the LSP active: the path object is shared by every node
-                // of the scenario, so a flag that several nodes write would be a data race in a
-                // partitioned run.
-                path->attrs.lsp_active = true;
+                // Only the head end marks the LSP active, and it marks it in its own runtime
+                // record: the path object is shared by every node of the scenario.
+                nd_->lsp_rt(path->objid).lsp_active = true;
                 // The FTN entries come from the LSP's traffic mapping.
                 ftn_build(nd_->spaces, path->binding, index, path->attrs.weight, path->objid, path->lsp_name);
                 nd_->registered_lsps.create(path->lsp_name, path->binding);
@@ -315,7 +327,10 @@ bool MplsMgr::parse_static_lsps() {
                 }
                 ls.bind_nhlfe_to_label(hop.label_in, binding, fecs);
             }
-            path->hops[j].recorded_in_label = hop.label_in;
+            // The hop's incoming label is configuration and is already in the hop list; this
+            // node only notes, in its own runtime record, that the label is now installed. The
+            // hop list itself is shared by every node of the scenario and stays read-only.
+            nd_->lsp_rt(path->objid).recorded_in_label = hop.label_in;
         }
         if (!name_found) {
             // A node that appears in an LSP's hop list but cannot find its own name ends the

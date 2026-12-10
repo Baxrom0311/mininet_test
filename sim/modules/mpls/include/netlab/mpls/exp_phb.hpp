@@ -26,6 +26,10 @@ constexpr std::int32_t phb_to_drop_precedence_convert(std::int32_t phb) { return
 // The standard mappings, which is what both `MPLS_Config` attributes default to. EXP is three
 // bits, so the standard table is the identity on the scheduling class with drop precedence 0 --
 // the DiffServ convention that EXP carries the PSC of a class selector.
+// The PHB a value outside the three-bit EXP range maps onto, which the reference model answers
+// before it looks at any map at all (spec 21.2).
+inline constexpr std::int32_t kPhbAf11 = 40;
+
 std::int32_t std_phb_from_exp_table_get(std::int32_t exp);
 std::int32_t std_drop_class_from_exp_table_get(std::int32_t exp);
 std::int32_t std_exp_from_phb_get(std::int32_t phb);
@@ -37,8 +41,9 @@ struct PhbToExp {
 };
 
 // A configured map is a list of (phb, exp) pairs. An empty map means "Standard Mappings", so the
-// two lookups fall back on the standard tables, which is what a null map pointer does in the
-// reference model.
+// two lookups fall back on the standard tables. A *configured* map that has no row for the value
+// asked about answers 0 and never derives one: the reference model scans the eight EXP slots for
+// the PHB and returns 0 when none of them holds it (spec 21.2).
 class ExpPhbMap {
 public:
     ExpPhbMap() = default;

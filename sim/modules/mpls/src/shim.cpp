@@ -53,9 +53,11 @@ bool shim_present(const packet::Packet& pk) { return shim_depth(pk) > 0; }
 
 std::size_t shim_depth(const packet::Packet& pk) {
     if (!pk.valid()) return 0;
-    auto b = pk.get_bytes(field::shim_header);
-    if (!b) return 0;
-    return b->size() / 4;
+    // The length only. This runs on every forwarded packet (twice on a swap), so it must not
+    // copy the whole byte field to divide its size by four.
+    auto n = pk.bytes_size(field::shim_header);
+    if (!n) return 0;
+    return *n / 4;
 }
 
 LabelStack shim_get(const packet::Packet& pk) {
@@ -83,14 +85,17 @@ bool shim_remove(packet::Packet& pk) {
 
 bool mpls_info_set(packet::Packet& pk, SimTime tx_time) {
     if (!pk.valid()) return false;
-    return pk.set_double(field::mpls_info, tx_time.seconds()).has_value();
+    // Picoseconds, not seconds: a double of absolute simulated seconds resolves to about 20 ps
+    // around 1e5 s, so a delay sample taken from it would carry an error that grows with the
+    // run length rather than depending only on the elapsed interval (CONTRACT.md).
+    return pk.set_int(field::mpls_info, tx_time.ps()).has_value();
 }
 
 std::optional<SimTime> mpls_info_get(const packet::Packet& pk) {
     if (!pk.valid()) return std::nullopt;
-    auto v = pk.get_double(field::mpls_info);
+    auto v = pk.get_int(field::mpls_info);
     if (!v) return std::nullopt;
-    return SimTime::from_seconds(*v);
+    return SimTime::from_ps(*v);
 }
 
 }  // namespace netlab::mpls
