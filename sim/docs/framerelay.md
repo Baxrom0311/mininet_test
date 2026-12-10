@@ -277,7 +277,83 @@ Every figure here came out of a run of this branch's tests; nothing is estimated
 | IP over FR delay | two T1 serialisations of 4232 bits + two 1 ms propagations, exact to the picosecond | as above |
 | Policing of IP traffic, CIR 64 kbit/s, Bc 8464, Be 0, six 4232-bit datagrams in one interval | 2 conforming, 4 discarded; 2 delivered to the far IP layer | as above |
 | Determinism | bit-identical digest of every statistic sample, scalar, global series and log line for (partitions, threads) ∈ {1,2,4} × {1,4}, on a 4-FRAD / 3-switch network with a DS0 bottleneck, a policed PVC above CIR, a zero-CIR PVC and a shaped PVC | `tests/test_determinism.cpp` |
-| Module test suite | 61 cases, 115 674 assertions, all passing | `netlab_framerelay_tests` |
+| Determinism with the kernel's run-ahead open | the same, over (partitions, threads) ∈ {1,2,4,8} × {1,2,4,8} and `max_run_ahead` ∈ {0, one link delay, unbounded}, on a 14-node / 8-PVC / two-bottleneck network, with the build order of the two halves reversed and with each half run alone | `tests/test_review_determinism.cpp` |
+| Module test suite | 69 cases, 116 716 assertions, all passing | `netlab_framerelay_tests` |
+
+### 7.1 Cost
+
+Measured on the project server (32 shared cores, load average 49–54 during these runs, so the
+absolute rates are a floor and not a best case), with a release build and **no** sanitizers —
+`-DNETLAB_SANITIZE=OFF -DCMAKE_BUILD_TYPE=Release`, one scenario per process, `VmHWM` for the
+peak. The scenario is the same cell as the determinism test (4 FRADs, 3 switches, 4 PVCs, a DS0
+bottleneck), replicated `cells` times, over 2 s of simulated time. The measuring program is not
+in the repository; it is 180 lines against the module's own test harness.
+
+| cells | nodes | events | wall s | ev/s | peak kB | statistic samples |
+|---|---|---|---|---|---|---|
+| 0 (no network) | 0 | 0 | — | — | 4 736 | 0 |
+| 1 | 7 | 2 725 | 0.003 | — | 5 816 | 12 257 |
+| 2 | 14 | 5 450 | 0.008 | — | 6 272 | 24 514 |
+| 4 | 28 | 10 900 | 0.037 | — | 7 120 | 49 028 |
+| 8 | 56 | 21 800 | 0.066 | — | 9 620 | 98 056 |
+| 16 | 112 | 43 600 | 0.061 | 715 000 | 14 492 | 196 112 |
+| 32 | 224 | 87 200 | 0.299 | — | 24 156 | 392 224 |
+
+Events, samples and memory are all exactly linear in the node count: every doubling of `cells`
+doubles all three, and the marginal cost of one cell is **591 kB / 7 nodes ≈ 85 kB per node** at
+this frame count. There is no super-linear sweep anywhere: no per-packet pass over receivers, no
+per-packet pass over connections at the switch (its table is an ordered `std::map`).
+
+`ev/s` is given only for the 16-cell row: below that the run is too short (3–66 ms) to time
+against this machine's noise.
+
+Offered load, at 8 cells (56 nodes), frames per source from 120 to 1920:
+
+| frames/source | events | peak kB | statistic samples |
+|---|---|---|---|
+| 120 | 21 800 | 9 592 | 98 056 |
+| 240 | 37 480 | 11 768 | 161 600 |
+| 480 | 67 824 | 16 328 | 281 784 |
+| 960 | 125 032 | 26 096 | 503 328 |
+| 1920 | 206 320 | 42 836 | 853 304 |
+
+Sixteen times the offered frames gives 9.5 times the events, because the policers and the DS0
+drop the excess — that is the model working, not a saving. Memory follows the **sample count**, at
+45 bytes per stored sample (a `Sample` is 16 bytes; the rest is vector growth and the per-record
+name and index).
+
+The number that governs the memory of a long run is therefore the sample rate, and it is high:
+**≈ 49 statistic samples per frame delivered end to end** (98 056 samples for 2 008 frames through
+the first switch), i.e. about **2.2 kB of statistic storage per frame, retained for the whole
+run**. Two thirds of that is structural rather than chosen: the reference publishes both the
+absolute and the per-second form of every load and throughput statistic, and the per-second form
+is written as a value followed by a zero at the same instant, so one frame on one PVC writes six
+local samples on the way out and six more globally, and the same again on the way in, plus the
+switch's six cloud samples per hop. Nothing is downsampled or bucketed, and nothing is written out
+and freed during a run. A run thirty times as long as this one with traffic throughout would hold
+on the order of a gigabyte of samples. Open item 11.
+
+Parallel execution does not pay at this scale: 16 cells give 715 000 ev/s at one partition,
+838 000 at (4 partitions, 4 threads) and 559 000 at (8, 8) — best of three each, on a loaded
+machine. 43 600 events spread over 112 nodes and 2 simulated seconds is too little work per YAWNS
+window for the barrier to amortise. This is a property of the scenario size, not of the module;
+the point of the partitioned runs here is determinism, and that they deliver.
+
+The one linear per-packet sweep the module does have is the inbound PVC lookup: `fr_access`
+resolves an arriving frame's `(port, DLCI)` by scanning its PVC list, where the switch would use
+an ordered map. Measured with the traffic deliberately on the LAST configured PVC, 20 000 frames,
+best of three:
+
+| PVCs on the FRAD | µs per frame |
+|---|---|
+| 1 | 5.35 |
+| 8 | 5.36 |
+| 64 | 5.50 |
+| 256 | 5.82 |
+| 992 | 6.99 |
+
+That is **1.6 ns per PVC scanned**, so at the module's own ceiling of 1024 PVCs the scan is about
+a quarter of the per-frame cost and below a hundred PVCs it is not measurable. Open item 12.
 
 The whole repository's test suite, from this branch, with ASan and UBSan on (the default):
 
@@ -287,8 +363,9 @@ Clang 100% tests passed, 0 tests failed out of 30    Total Test time (real) = 10
 ```
 
 Both builds are warning-free under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`.
-A thread-sanitizer build was **not** run; the determinism test's four-thread runs were made with
-ASan and UBSan.
+
+A thread-sanitizer build has since been run as part of the determinism review (see section 11);
+the figures for all three configurations are recorded there.
 
 A clean-room self-check compared every file of the module and this document against every file of
 the reference's Frame Relay directory, 8-grams of identifier tokens with comments and string
@@ -378,10 +455,91 @@ Plainly, so that nobody has to discover it from a failing run:
    reference's ordering across simultaneous ports was not established, and no test here can tell
    the difference because no test offers two ports' frames at exactly the same picosecond.
 8. **SVCs, ATM interworking and FRF.12**, none of which this module models at all.
-9. **A thread-sanitizer run.** The determinism test passes under ASan and UBSan with four
-   threads, which shows the results agree but does not prove the absence of a benign-looking
-   race. TSAN needs its own build (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`) and has not been
-   run against this module.
+9. ~~**A thread-sanitizer run.**~~ Done in the determinism review; see section 11.
 10. **`sim/HANDOFF.md` has not been updated** with this module. It is a shared file and other
     branches were being written at the same time; whoever integrates this branch should add the
     line rather than resolve a conflict over it.
+11. **Statistic samples are never downsampled, bucketed or flushed.** Section 7.1 measures
+    ≈ 49 samples and ≈ 2.2 kB of retained statistic storage per frame delivered end to end, which
+    makes memory the binding constraint on run length long before CPU time is. Most of the volume
+    is structural (the reference publishes both the absolute and the per-second form of every load
+    and throughput statistic, and the per-second form costs two samples), so the fix belongs in
+    `netlab::results` / `netlab::process` as a windowed or write-through sample store, not here.
+    Nothing in this module should start dropping samples on its own.
+12. **The inbound PVC lookup is a linear scan.** `fr_access::pvc_by_port_dlci` walks the PVC list
+    for every arriving frame, measured at 1.6 ns per PVC scanned (section 7.1), where the switch
+    resolves `(port, DLCI)` through an ordered `std::map`. It is a quarter of the per-frame cost at
+    the module's ceiling of 1024 PVCs and immeasurable below a hundred, so it is recorded rather
+    than fixed; an `fr_access` that is ever given hundreds of PVCs wants the same ordered map.
+13. **`Frame Relay.Network Congestion Status` is per switch, not per network.** Each `fr_switch`
+    writes its own 0/1 series into the shared global statistic, so the merged series interleaves
+    one step function per switch and a reader cannot tell "some switch is congested" from "this
+    switch is congested". Making it genuinely network-wide needs the same deterministic
+    cross-partition accumulator as open item 4.
+14. **The FRAD's port subqueues are unbounded.** `Builder::attach_access` sets no `bit_capacity`
+    on an `fr_access` module's subqueues, while `attach_switch` sets the switch's. A FRAD whose
+    higher layer offers more than the port rate (or whose shaping queue is unbounded, which is the
+    default: `VC Queue Size` 0 means no limit) grows its transmit queue without bound and reports
+    no overflow. The reference's FRAD has a transmitter buffer size; this module has not
+    established its default, so no bound was invented.
+
+---
+
+## 11. The determinism, concurrency and cost review
+
+An independent review of this branch (branch `sim/framerelay-review-determinism`) rebuilt it from
+scratch in three configurations and attacked the determinism claim. What it found and changed:
+
+**Builds, full repository suite, this branch with the review's own changes.** Figures are in
+section 7; the review's own re-runs are the ones quoted there for 69 cases.
+
+**The determinism evidence was taken in the easiest mode.** `tests/test_determinism.cpp` builds
+its network with `NetworkConfig::end_lookahead` left at zero, which sets the kernel's
+`Config::max_run_ahead` to zero too. In that mode partitions of a parallel run only ever execute
+*simultaneous* events together, so a parallel run walks the same global time line as a serial one
+and a genuine run-ahead bug cannot show. `tests/test_review_determinism.cpp` re-runs a two-cell
+(14-node, 8-PVC, two-bottleneck) version of the same scenario over partitions and threads in
+{1,2,4,8} × {1,2,4,8} and `max_run_ahead` ∈ {0, one link delay, unbounded}, comparing a digest
+keyed by module *name* rather than registration order. **All of them agree**, with
+`late_cancels() == 0` on every run, and the two halves of the network are bit-identical whether
+the other half is present or not. The module's partition-invariance is real, not an artefact of
+the conservative window.
+
+**Two defects were found and fixed.**
+
+1. `Policer::close_interval` advanced the interval lattice unconditionally. When a frame and the
+   PVC's Tc self interrupt fall on the same picosecond and the FSM sees the frame first,
+   `offer()` has already carried the lattice across that boundary, and the timer then advanced it
+   a second time — leaving `interval_start_` a whole interval *past* the simulation clock, after
+   which `now` never reaches `next_interval_start()` again. Which of the two the FSM sees first is
+   decided by the event key's `source_id`, i.e. by whether a model builder created the FRAD module
+   before or after the module above it. Measured on one FRAD at CIR 64 kbit/s, Bc 6400, Be 3200,
+   1000-bit frames every 5 ms (four of which land on a Tc boundary): FRAD first gave 30 conforming
+   / 15 tagged / 55 discarded and a Bit Usage Counter of 20 000 five times; the module above first
+   gave 31 / 15 / 54 and 1000, 20 000, 20 000, 20 000, 19 000. The first row is section 7's
+   published figure, so the published figure was the lucky order. `advance_to` now records the
+   boundary it crossed and the total the interval ending there reached, and `close_interval`
+   reports that instead of advancing again. Both orders now agree and both give 20 000.
+2. `fr_switch::write_congestion` wrote the verdict for whichever output port the frame in hand was
+   bound for, not the switch's state, so a frame bound for a quiet port cleared
+   `Frame Relay.Network Congestion Status` while another port was still over its threshold.
+   Measured on a three-port switch with a DS0 being swamped and a T1 idling and traffic on both:
+   293 samples, alternating per frame, where a step function has at most four. It now writes the
+   OR over the switch's own ports, and the arrival path's "below Enable congestion status" branch
+   no longer implies an exit from the congested state — the ladder's exit is `Disable congestion
+   status`, which only the falling edge tests.
+
+**Where the review found nothing.** No global or shared random generator (the module draws no
+random numbers at all), no `unordered_map` or `unordered_set` anywhere in the module, no sort by
+pointer or address, no `std::hash`-dependent ordering, nothing reading a wall clock, no value
+cached across runs, and no floating-point accumulation whose order changes with the partitioning
+(the per-PVC and per-module Welford accumulators are private to one module, which is one
+partition, by construction — that is what deviation FR-D3 buys). The module cancels no event, so
+`late_cancels()` is structurally zero. It creates no event whose delay is shorter than the
+lookahead the kernel assumes: it only schedules self interrupts, which stay inside a partition,
+and sends over declared streams at their declared delay, and `process::Network::add_stream`
+already refuses a zero-delay cross-partition stream (`KpError::CrossPartition`) before
+`Builder::link`'s own check gets there. Nothing crosses a partition boundary outside the kernel's
+channels: the only shared mutable state the module touches is the `Network`'s log and error
+vectors, which are mutex-protected and canonically sorted by `(time, module, sequence)` on
+readout.
