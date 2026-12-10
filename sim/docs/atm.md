@@ -608,7 +608,7 @@ partitions never changes which node is which.
 ## 14. Measured numbers in this document, and what measured them
 
 Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 15 and Clang at
-`-O0` with ASan and UBSan on, and the whole module is 89 test cases and 3641 assertions:
+`-O0` with ASan and UBSan on, and the whole module is 89 test cases and 3643 assertions:
 
 | Figure | Where |
 |---|---|
@@ -633,7 +633,7 @@ an assertion, and nothing a test checks was changed.
 
 **ThreadSanitizer: clean.** `netlab_atm_tests` was built in a separate tree with
 `-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON` (ASan and TSAN cannot share a binary) and run whole:
-`All tests passed (3641 assertions in 89 test cases)`, exit 0, and **zero** `WARNING:
+`All tests passed (3643 assertions in 89 test cases)`, exit 0, and **zero** `WARNING:
 ThreadSanitizer` lines in the output. That build was itself warning-free. The determinism tests
 in the suite run the four-thread, four-partition path, so the race check has real threads to look
 at and not only single-threaded code. This closes open item 18, which the first version of this
