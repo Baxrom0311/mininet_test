@@ -5,11 +5,6 @@ from pathlib import Path
 import threading
 
 from lab.engines import manager
-from lab.engines.adaptive_executor import AdaptiveExecutor
-from lab.engines.resources import ResourceMonitor, positive_integer
-from lab.engines.result_index import ResultIndex
-from lab.engines.run_store import RunStore, TERMINAL
-from lab.engines.run_submission import PreparedRun, submit
 
 
 class RunCancelled(Exception):
@@ -19,12 +14,20 @@ class RunCancelled(Exception):
 class QueuedRunManager(manager.RunManager):
     def start_experiment(self, project, scenario_name, engine, repetitions=10, seed=1):
         from lab.campaigns import prepare_experiment
+        from lab.engines.run_submission import submit
+
         condition, jobs = prepare_experiment(self, project, scenario_name, engine, repetitions, seed)
         submit(self, jobs)
         return {"experiment_id": condition["experiment_id"], "run_ids": condition["run_ids"], "repetitions": repetitions}
 
     def __init__(self, bus, driver, workers=None, database=None, *, resource_monitor=None):
         super().__init__(bus, driver)
+        from lab.engines.adaptive_executor import AdaptiveExecutor
+        from lab.engines.resources import ResourceMonitor, positive_integer
+        from lab.engines.result_index import ResultIndex
+        from lab.engines.run_store import RunStore, TERMINAL
+
+        self._terminal = TERMINAL
         setting = os.environ.get("NETLAB_RUN_WORKERS", "auto") if workers is None else workers
         self.auto_workers = str(setting).strip().lower() == "auto"
         workers = positive_integer(os.environ.get("NETLAB_RUN_MAX_WORKERS", "64") if self.auto_workers else setting,
@@ -48,6 +51,7 @@ class QueuedRunManager(manager.RunManager):
                                          adaptive=self.auto_workers)
 
     def start_study(self, project, scenario_name, engine, param, values, param2=None, values2=None):
+        from lab.engines.run_submission import submit
         from lab.engines.studies import prepare_study
         with self.queue_lock:
             if self.closed:
@@ -76,8 +80,8 @@ class QueuedRunManager(manager.RunManager):
                     return
                 rows = self.store.list(notice["project"], study_id=study_id)
                 states = [row["status"] for row in rows]
-                pending_metadata = any(state not in TERMINAL for state in states)
-                state = ("incomplete" if len(rows) != notice["total"] or any(s not in TERMINAL for s in states)
+                pending_metadata = any(state not in self._terminal for state in states)
+                state = ("incomplete" if len(rows) != notice["total"] or any(s not in self._terminal for s in states)
                          else "done" if all(s == "done" for s in states)
                          else "failed" if "error" in states else "interrupted" if "interrupted" in states else "cancelled")
                 notified = notice.get("notified", False)
@@ -95,6 +99,7 @@ class QueuedRunManager(manager.RunManager):
     def study_parallelism(self, engine):
         if engine != "ns3":
             return 1
+        from lab.engines.resources import positive_integer
         setting = os.environ.get("NETLAB_NS3_PARALLEL", "").strip()
         # Per-study admission bound; the global dispatcher also enforces CPU/RAM limits.
         return min(self.workers, positive_integer(setting, "NETLAB_NS3_PARALLEL")) if setting else self.workers
@@ -111,7 +116,7 @@ class QueuedRunManager(manager.RunManager):
             data = {}
             try:
                 data = self.store.get(project, rid)
-                if data["status"] not in TERMINAL:
+                if data["status"] not in self._terminal:
                     error = future.exception()
                     data.update(status="error", error=f"{type(error).__name__}: {error}")
                     self.store.save(data)
@@ -124,6 +129,8 @@ class QueuedRunManager(manager.RunManager):
                 self._maybe_study_done(data.get("study_id"))
 
     def _enqueue(self, rid, pname, project, name, sc, engine, extra=None):
+        from lab.engines.run_submission import PreparedRun, submit
+
         job = PreparedRun(rid, pname, project, name, sc, engine, extra)
         return submit(self, [job])[rid]
 
@@ -162,7 +169,7 @@ class QueuedRunManager(manager.RunManager):
             if not (self.result_index.root / pname / (rid + ".json")).exists():
                 try:
                     data = self.store.get(pname, rid)
-                    if data["status"] not in TERMINAL:
+                    if data["status"] not in self._terminal:
                         data.update(status="error", error=f"{type(exc).__name__}: {exc}")
                         self.store.save(data)
                 except Exception:
@@ -205,7 +212,7 @@ class QueuedRunManager(manager.RunManager):
                 active = self.active.get(rid)
                 if active and active["project"] == project:
                     active["_label_override"] = data["label"]
-            if data["status"] not in TERMINAL and active and active["project"] == project:
+            if data["status"] not in self._terminal and active and active["project"] == project:
                 self.store.save(data)  # Pending label edits must not create partial result JSON files.
             else:
                 self._save(project, data)
@@ -222,7 +229,7 @@ class QueuedRunManager(manager.RunManager):
             active = {rid: dict(data) for rid, data in self.active.items()}
         for row in rows:
             data = active.get(row["run_id"])
-            if data and data["project"] == row["project"] and row["status"] not in TERMINAL:
+            if data and data["project"] == row["project"] and row["status"] not in self._terminal:
                 # Keep legacy status=running while exposing the actual queue phase.
                 row["queue_state"] = row["status"]
                 row["status"] = "running"
@@ -250,7 +257,7 @@ class QueuedRunManager(manager.RunManager):
     def cancel(self, project, rid):
         with self.queue_lock:
             data = self.store.get(project, rid)
-            if data["status"] in TERMINAL:
+            if data["status"] in self._terminal:
                 return data
             token, future = self.tokens.get(rid), self.futures.get(rid)
             if not token or not future:
@@ -272,7 +279,7 @@ class QueuedRunManager(manager.RunManager):
 
     def delete(self, project, rid):
         with self.queue_lock:
-            if rid in self.futures and self.store.get(project, rid)["status"] not in TERMINAL:
+            if rid in self.futures and self.store.get(project, rid)["status"] not in self._terminal:
                 raise ValueError("cancel an active run before deleting it")
             with self.result_index.lock:
                 super().delete(project, rid)

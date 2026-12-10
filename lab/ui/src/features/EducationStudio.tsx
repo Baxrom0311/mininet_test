@@ -15,7 +15,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { useStore, type Win } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { WindowFrame } from './WindowFrame'
@@ -73,8 +73,8 @@ export function EducationStudio({ win }: { win?: Win }) {
       if (list.length > 0 && !selectedLabId) {
         setSelectedLabId(list[0].lab_id)
       }
-    } catch (e: any) {
-      toast("Laboratoriyalarni yuklab bo'lmadi: " + e.message, 'error')
+    } catch (e: unknown) {
+      toast("Laboratoriyalarni yuklab bo'lmadi: " + formatApiError(e), 'error')
     } finally {
       setLoadingLabs(false)
     }
@@ -124,8 +124,8 @@ export function EducationStudio({ win }: { win?: Win }) {
       } else {
         toast(`Qoniqarsiz: ${res.percentage.toFixed(1)}% to'plandi. Qaytadan urinib ko'ring.`, 'warn')
       }
-    } catch (e: any) {
-      toast('Baholash xatosi: ' + e.message, 'error')
+    } catch (e: unknown) {
+      toast('Baholash xatosi: ' + formatApiError(e), 'error')
     } finally {
       setGrading(false)
     }

@@ -11,6 +11,7 @@ systems powering the global Internet:
 """
 
 import hashlib
+import ipaddress
 import math
 import re
 import unicodedata
@@ -855,7 +856,7 @@ def haversine_distance(coord1: Tuple[float, float], coord2: Tuple[float, float])
 
     a = (math.sin(delta_phi / 2.0) ** 2 +
          math.cos(phi1) * math.cos(phi2) * (math.sin(delta_lambda / 2.0) ** 2))
-    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+    c = 2.0 * math.atan2(math.sqrt(max(0.0, a)), math.sqrt(max(0.0, 1.0 - a)))
     return EARTH_RADIUS_KM * c
 
 
@@ -969,18 +970,20 @@ def trace_dns(domain: str = "uztelecom.uz", qtype: str = "A") -> Dict[str, Any]:
     # 3. Resolve Authoritative Domain
     auth_info = KNOWN_DOMAINS.get(clean_domain)
     if not auth_info:
-        # Dynamic domain generation
-        synth_ip = f"185.{hash(clean_domain) % 200 + 10}.{(hash(clean_domain) >> 8) % 250 + 1}.{(hash(clean_domain) >> 16) % 250 + 1}"
+        # Deterministic dynamic domain generation (independent of PYTHONHASHSEED)
+        digest = hashlib.sha256(clean_domain.encode("utf-8")).digest()
+        dom_hash = int.from_bytes(digest[:4], "big")
+        synth_ip = f"185.{dom_hash % 200 + 10}.{(dom_hash >> 8) % 250 + 1}.{(dom_hash >> 16) % 250 + 1}"
         auth_info = {
             "domain": clean_domain,
             "tld": tld,
             "nameservers": [
-                {"name": f"ns1.{clean_domain}", "ip": f"195.158.{hash(clean_domain) % 50 + 1}.10"},
-                {"name": f"ns2.{clean_domain}", "ip": f"195.158.{hash(clean_domain) % 50 + 1}.11"},
+                {"name": f"ns1.{clean_domain}", "ip": f"195.158.{dom_hash % 50 + 1}.10"},
+                {"name": f"ns2.{clean_domain}", "ip": f"195.158.{dom_hash % 50 + 1}.11"},
             ],
             "records": {
                 "A": [synth_ip],
-                "AAAA": [f"2a03:d9c0::{hash(clean_domain) % 999:03x}"],
+                "AAAA": [f"2a03:d9c0::{dom_hash % 999:03x}"],
                 "MX": [f"10 mail.{clean_domain}."],
                 "TXT": [f"v=spf1 include:_spf.{clean_domain} ~all"],
                 "SOA": f"ns1.{clean_domain}. admin.{clean_domain}. 2026111301 3600 1800 604800 3600",
@@ -989,7 +992,7 @@ def trace_dns(domain: str = "uztelecom.uz", qtype: str = "A") -> Dict[str, Any]:
             "dnssec_details": {
                 "rrsig_valid": True,
                 "algorithm": "RSASHA256 (Alg 8)",
-                "key_tag": abs(hash(clean_domain)) % 60000 + 1000,
+                "key_tag": (dom_hash % 60000) + 1000,
                 "signer": clean_domain,
                 "expiration": "2027-01-01T00:00:00Z",
             },
@@ -999,6 +1002,10 @@ def trace_dns(domain: str = "uztelecom.uz", qtype: str = "A") -> Dict[str, Any]:
     total_latency_ms = round(root_latency + tld_latency + auth_latency, 2)
 
     answers = auth_info.get("records", {}).get(qtype, auth_info.get("records", {}).get("A", ["213.230.96.51"]))
+    if isinstance(answers, str):
+        answers = [answers]
+    elif not isinstance(answers, list):
+        answers = list(answers)
     final_ip = answers[0] if answers else "213.230.96.51"
 
     # Construct step-by-step resolution trace
@@ -1087,8 +1094,19 @@ def validate_rpki(asn: int, prefix: str, max_length: Optional[int] = None) -> Di
     asn = int(asn)
     prefix_clean = (prefix or "").strip()
 
-    # Search for matching ROA
-    matching_roas = [r for r in ROA_DATABASE if r["prefix"] == prefix_clean]
+    # Search for exact or covering ROA via CIDR containment
+    matching_roas: List[Dict[str, Any]] = []
+    announced_net = None
+    try:
+        announced_net = ipaddress.ip_network(prefix_clean, strict=False)
+        for r in ROA_DATABASE:
+            roa_net = ipaddress.ip_network(r["prefix"], strict=False)
+            if announced_net.version == roa_net.version and announced_net.subnet_of(roa_net):
+                matching_roas.append(r)
+        # Most specific ROA first
+        matching_roas.sort(key=lambda r: ipaddress.ip_network(r["prefix"], strict=False).prefixlen, reverse=True)
+    except ValueError:
+        matching_roas = [r for r in ROA_DATABASE if r["prefix"] == prefix_clean]
 
     if not matching_roas:
         # Prefix not in database -> NOT_FOUND
@@ -1101,42 +1119,47 @@ def validate_rpki(asn: int, prefix: str, max_length: Optional[int] = None) -> Di
             "roa": None,
         }
 
-    roa = matching_roas[0]
-    roa_asn = roa["asn"]
-    roa_maxlen = roa["max_length"]
+    current_len = announced_net.prefixlen if announced_net is not None else None
+    if current_len is None:
+        try:
+            current_len = int(prefix_clean.split("/")[1])
+        except Exception:
+            current_len = None
 
-    # Check ASN match
-    if roa_asn != asn:
+    # RFC 6811: VALID if any covering ROA matches ASN and max_length
+    for roa in matching_roas:
+        eff_maxlen = roa["max_length"] if max_length is None else int(max_length)
+        if roa["asn"] == asn and (current_len is None or current_len <= eff_maxlen):
+            return {
+                "status": "VALID",
+                "asn": asn,
+                "prefix": prefix_clean,
+                "valid": True,
+                "reason": f"Announced by authorized AS{asn} ({roa['owner']}) within max_length /{eff_maxlen}",
+                "roa": roa,
+            }
+
+    # Check if ASN matched a covering ROA but prefix length exceeded max_length
+    asn_roas = [r for r in matching_roas if r["asn"] == asn]
+    if asn_roas and current_len is not None:
+        roa = asn_roas[0]
+        eff_maxlen = roa["max_length"] if max_length is None else int(max_length)
         return {
-            "status": "INVALID_ASN",
+            "status": "INVALID_MAX_LENGTH",
             "asn": asn,
             "prefix": prefix_clean,
             "valid": False,
-            "reason": f"BGP Origin Hijack detected! Announced by AS{asn}, but authorized owner is AS{roa_asn} ({roa['owner']})",
+            "reason": f"Prefix length /{current_len} exceeds ROA max_length /{eff_maxlen}",
             "roa": roa,
         }
 
-    # Check Max Length match
-    try:
-        current_len = int(prefix_clean.split("/")[1])
-        if current_len > roa_maxlen:
-            return {
-                "status": "INVALID_MAX_LENGTH",
-                "asn": asn,
-                "prefix": prefix_clean,
-                "valid": False,
-                "reason": f"Prefix length /{current_len} exceeds ROA max_length /{roa_maxlen}",
-                "roa": roa,
-            }
-    except Exception:
-        pass
-
+    roa = matching_roas[0]
     return {
-        "status": "VALID",
+        "status": "INVALID_ASN",
         "asn": asn,
         "prefix": prefix_clean,
-        "valid": True,
-        "reason": f"Announced by authorized AS{asn} ({roa['owner']}) within max_length /{roa_maxlen}",
+        "valid": False,
+        "reason": f"BGP Origin Hijack detected! Announced by AS{asn}, but authorized owner is AS{roa['asn']} ({roa['owner']})",
         "roa": roa,
     }
 
@@ -1243,13 +1266,18 @@ def calculate_bgp_path(
             "decision_note": "Transit provider path with lower LOCAL_PREF (100).",
         })
     else:
-        # General AS path generation
-        # Shortest through Tier-1 Lumen or Cogent
+        # General AS path generation (avoid duplicate ASNs if source/dest is a Tier-1 or identical)
+        if source_as == dest_as:
+            p1_path = [source_as]
+            p2_path = [source_as]
+        else:
+            p1_path = [source_as, 3356, dest_as] if source_as != 3356 and dest_as != 3356 else [source_as, dest_as]
+            p2_path = [source_as, 1299, dest_as] if source_as != 1299 and dest_as != 1299 else [source_as, dest_as]
         candidate_paths.append({
             "path_id": "P1-DIRECT-TRANSIT",
-            "as_path": [source_as, 3356, dest_as] if source_as != 3356 and dest_as != 3356 else [source_as, dest_as],
-            "as_path_names": [f"AS{a}" for a in ([source_as, 3356, dest_as] if source_as != 3356 and dest_as != 3356 else [source_as, dest_as])],
-            "as_path_len": 3 if source_as != 3356 and dest_as != 3356 else 2,
+            "as_path": p1_path,
+            "as_path_names": [f"AS{a}" for a in p1_path],
+            "as_path_len": len(p1_path),
             "relationship": "Primary Transit / Peer",
             "local_pref": 150 if dest_as in (15169, 13335) else 100,
             "origin": "IGP",
@@ -1261,9 +1289,9 @@ def calculate_bgp_path(
         })
         candidate_paths.append({
             "path_id": "P2-SECONDARY-TRANSIT",
-            "as_path": [source_as, 1299, dest_as],
-            "as_path_names": [f"AS{source_as}", "AS1299 Arelion", f"AS{dest_as}"],
-            "as_path_len": 3,
+            "as_path": p2_path,
+            "as_path_names": [f"AS{a}" if a != 1299 else "AS1299 Arelion" for a in p2_path],
+            "as_path_len": len(p2_path),
             "relationship": "Secondary Transit",
             "local_pref": 100,
             "origin": "IGP",
@@ -1403,6 +1431,8 @@ def simulate_anycast(
     evaluated_pops: List[Dict[str, Any]] = []
 
     for pop_id, pop in ANYCAST_POPS.items():
+        if not pop.get("active", True):
+            continue
         dist_km = haversine_distance(client_coords, pop["coords"])
         fiber_km = dist_km * (ROUTING_FACTOR_SUBSEA if dist_km > 3000 else ROUTING_FACTOR_TERRESTRIAL)
         # Latency is one-way optical propagation + base POP processing delay

@@ -1,6 +1,7 @@
 """Explicit simulation inputs and a small, credential-free runtime manifest."""
 
 import copy
+from functools import lru_cache
 import hashlib
 import importlib.metadata
 import json
@@ -8,8 +9,13 @@ import os
 from pathlib import Path
 import platform
 import subprocess
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
+_RUNTIME_CACHE_TTL_S = 2.0
+_RUNTIME_CACHE_LOCK = threading.Lock()
+_RUNTIME_CACHE: dict[str, tuple[float, dict]] = {}
 
 
 def digest(value):
@@ -53,28 +59,52 @@ def _source_digest():
     return h.hexdigest()
 
 
-def capture(project, scenario_name, scenario, effective_scenario, engine):
-    p = copy.deepcopy(project)
-    p.setdefault("scenarios", {})[scenario_name] = copy.deepcopy(scenario)
+@lru_cache(maxsize=1)
+def _package_versions():
     versions = {}
     for name in ("ns3", "cppyy", "fastapi", "numpy"):
         try:
             versions[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             pass
+    return versions
+
+
+def _runtime_base():
+    key = str(ROOT)
+    now = time.monotonic()
+    with _RUNTIME_CACHE_LOCK:
+        cached = _RUNTIME_CACHE.get(key)
+        if cached and now - cached[0] < _RUNTIME_CACHE_TTL_S:
+            return cached[1]
     revision, diff = _git("rev-parse", "HEAD"), _git("diff", "HEAD", "--", ".")
+    base = {
+        "python": platform.python_version(),
+        "system": platform.system(),
+        "machine": platform.machine(),
+        "packages": dict(_package_versions()),
+        "lab_python_sha256": _source_digest(),
+        "git_commit": revision.decode().strip() if revision else None,
+        "tracked_diff_sha256": hashlib.sha256(diff).hexdigest() if diff is not None else None,
+        "tracked_dirty": bool(diff) if diff is not None else None,
+    }
+    with _RUNTIME_CACHE_LOCK:
+        _RUNTIME_CACHE[key] = (time.monotonic(), base)
+    return base
+
+
+def capture(project, scenario_name, scenario, effective_scenario, engine):
+    p = copy.deepcopy(project)
+    p.setdefault("scenarios", {})[scenario_name] = copy.deepcopy(scenario)
     # This engine switch affects results. Capture it explicitly, never dump env.
     switches = {"NETLAB_NS3_FAST": os.environ.get("NETLAB_NS3_FAST") == "1"} if engine == "ns3" else {}
+    runtime = copy.deepcopy(_runtime_base())
+    runtime["switches"] = switches
     return {"schema": 1, "project": p, "scenario_name": scenario_name,
             "project_sha256": digest(p), "effective_scenario": copy.deepcopy(effective_scenario),
             "effective_scenario_sha256": digest(effective_scenario),
             "comparison_key": comparison_key(p, scenario, engine),
-            "runtime": {"python": platform.python_version(), "system": platform.system(),
-                        "machine": platform.machine(), "packages": versions, "switches": switches,
-                        "lab_python_sha256": _source_digest(),
-                        "git_commit": revision.decode().strip() if revision else None,
-                        "tracked_diff_sha256": hashlib.sha256(diff).hexdigest() if diff is not None else None,
-                        "tracked_dirty": bool(diff) if diff is not None else None}}
+            "runtime": runtime}
 
 
 def verify(record):

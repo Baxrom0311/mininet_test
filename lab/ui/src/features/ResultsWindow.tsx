@@ -7,7 +7,7 @@ import { Select } from '@/components/ui/select'
 import { Section } from '@/components/ui/table'
 import { Segmented } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError, readApiError } from '@/lib/api'
 import { engineName, fmtBps, fmtMs, fmtPct, seriesColor, storage } from '@/lib/format'
 import { downloadCsv, filterRuns, isActive, resultsCsv, runState, statusLabel, visibleFlows } from '@/lib/results'
 import { useStore, type Win } from '@/lib/store'
@@ -79,7 +79,7 @@ function ResultsWorkspace({win, embedded}:{win:Win; embedded?: boolean}) {
     const controller=new AbortController()
     setInvalidError('')
     api.get<InvalidResults>(`/api/results/${encodeURIComponent(pname)}/invalid?limit=20&offset=${invalidPage*20}`,controller.signal)
-      .then(setInvalid).catch(error => {if (!controller.signal.aborted) setInvalidError(error.message)})
+      .then(setInvalid).catch(error => {if (!controller.signal.aborted) setInvalidError(formatApiError(error, 'Xatolik'))})
     return () => controller.abort()
   },[showInvalid,invalidPage,pname,epoch])
   useStore(state => state.theme)
@@ -101,7 +101,7 @@ function ResultsWorkspace({win, embedded}:{win:Win; embedded?: boolean}) {
       if (kind === 'delete') {await api.del(`${root}/${encodeURIComponent(id)}`);setSelected(current => current.filter(value => value !== id))}
       else await api.post(kind === 'study' ? `/api/studies/${encodeURIComponent(pname)}/${encodeURIComponent(id)}/cancel` : `${root}/${encodeURIComponent(id)}/cancel`)
       refresh()
-    } catch(error) {setActionError(error instanceof Error ? error.message : 'Amal bajarilmadi')}
+    } catch(error) {setActionError(formatApiError(error, 'Amal bajarilmadi'))}
     finally {setAction('')}
   }
   const exportCsv=() => downloadCsv(resultsCsv(data),`${pname}_natijalar.csv`)
@@ -109,10 +109,10 @@ function ResultsWorkspace({win, embedded}:{win:Win; embedded?: boolean}) {
     setAction('export');setActionError('')
     try {
       const response=await fetch('/api/reports/compare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project:pname,run_ids:selected})})
-      if (!response.ok) {const error=await response.json();throw new Error(error.error || error.detail || 'Hisobot tayyorlanmadi')}
+      if (!response.ok) throw new Error(await readApiError(response, 'Hisobot tayyorlanmadi'))
       const url=URL.createObjectURL(await response.blob()), anchor=document.createElement('a')
       anchor.href=url;anchor.download=pname+'_solishtirish.html';anchor.click();setTimeout(() => URL.revokeObjectURL(url),1000)
-    } catch(error) {setActionError(error instanceof Error ? error.message : 'Eksport bajarilmadi')}
+    } catch(error) {setActionError(formatApiError(error, 'Eksport bajarilmadi'))}
     finally {setAction('')}
   }
   const exportLatex=async () => {
@@ -152,7 +152,7 @@ function ResultsWorkspace({win, embedded}:{win:Win; embedded?: boolean}) {
       anchor.click()
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'LaTeX hisoboti yuklanmadi')
+      setActionError(formatApiError(error, 'LaTeX hisoboti yuklanmadi'))
     } finally {
       setAction('')
     }
@@ -222,7 +222,7 @@ function ResultsWorkspace({win, embedded}:{win:Win; embedded?: boolean}) {
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
           {actionError && <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs">{actionError}</div>}
-          {showInvalid && <Section title="O‘qilmagan natijalar" right={<Button size="xs" variant="ghost" disabled={Boolean(action)} onClick={async () => {setAction('reindex');try {await api.post(root+'/reindex');setInvalidPage(0);refresh()} catch(error) {setActionError(error instanceof Error ? error.message : 'Qayta tekshirilmadi')} finally {setAction('')}}}><RefreshCw /> Qayta tekshirish</Button>}>
+          {showInvalid && <Section title="O‘qilmagan natijalar" right={<Button size="xs" variant="ghost" disabled={Boolean(action)} onClick={async () => {setAction('reindex');try {await api.post(root+'/reindex');setInvalidPage(0);refresh()} catch(error) {setActionError(formatApiError(error, 'Qayta tekshirilmadi'))} finally {setAction('')}}}><RefreshCw /> Qayta tekshirish</Button>}>
             {invalidError ? <p role="alert" className="p-3 text-xs text-destructive">{invalidError}</p> : invalid ? <><DataTable columns={['Run ID','Fayl, bayt','Sabab']} rows={invalid.files.map(file => [file.run_id,file.size,file.error])} empty="Barcha natijalar o‘qildi. Buzilgan fayl topilmadi." />{invalid.total > 20 && <div className="flex items-center justify-between border-t p-2 text-xs"><span>{invalidPage*20+1}–{Math.min((invalidPage+1)*20,invalid.total)} / {invalid.total}</span><div className="flex gap-1"><Button size="xs" variant="ghost" disabled={!invalidPage} onClick={() => setInvalidPage(value => value-1)}>Oldingi</Button><Button size="xs" variant="ghost" disabled={(invalidPage+1)*20 >= invalid.total} onClick={() => setInvalidPage(value => value+1)}>Keyingi</Button></div></div>}</> : <p className="p-3 text-xs text-muted-foreground">Tekshirilmoqda…</p>}
           </Section>}
           {study && <Section title="Tadqiqot holati" right={studyState && <StateBadge status={studyState.status} />}>

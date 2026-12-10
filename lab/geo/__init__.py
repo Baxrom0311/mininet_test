@@ -1,91 +1,97 @@
 """NetLab Geo engine: coordinates, fiber physics, authentic blueprints, and BGP Anycast."""
 
-from lab.geo.coordinates import (
-    CITY_DATABASE,
-    find_city_by_coords,
-    get_city,
-    list_cities,
-    normalize_city_key,
-    search_cities,
-)
-from lab.geo.physics import (
-    DELAY_PER_KM_MS,
-    DELAY_PER_KM_US,
-    EARTH_RADIUS_KM,
-    FIBER_REFRACTIVE_INDEX_N,
-    ROUTING_FACTOR_DIRECT_AIR,
-    ROUTING_FACTOR_SATELLITE,
-    ROUTING_FACTOR_SUBMARINE,
-    ROUTING_FACTOR_TERRESTRIAL,
-    SPEED_OF_LIGHT_FIBER_KM_S,
-    SPEED_OF_LIGHT_VACUUM_KM_S,
-    assign_geo_link_params,
-    calculate_fiber_distance_and_delay,
-    haversine_distance,
-)
-from lab.geo.blueprints import (
-    BLUEPRINTS,
-    get_blueprint,
-    get_city_ftth_gpon_blueprint,
-    get_global_transcontinental_blueprint,
-    get_uzbekistan_backbone_blueprint,
-    list_blueprints,
-)
-from lab.geo.anycast import (
-    AnycastEngine,
-    anycast_manager,
-)
-from lab.geo.city_topologies import (
-    DISTRICT_METADATA,
-    GPON_OLT_SPEC,
-    build_tashkent_metro_topology,
-    get_all_district_stats,
-    get_border_gateway_table,
-    get_district_stats,
-    get_isp_peering_summary,
-    get_isp_peering_table,
-    get_olt_gpon_inventory,
-    get_subscriber_pool_usage,
-    query_topology,
-)
-from lab.geo.continental_topologies import (
-    build_continental_topology,
-    get_cable_systems,
-    get_cable_path,
-    query_cable_path,
-    list_cables_through_hub,
-    calculate_geo_rtt_ms,
-    calculate_geo_rtt_between_hubs,
-    calculate_cable_rtt_ms,
-    simulate_cable_sever,
-    get_hub_info,
-    list_global_hubs,
-    find_tier1_provider,
-    get_tier1_providers,
-    get_tier1_peering_matrix,
-    nearest_hub_to,
-)
-from lab.geo.scale_engine import (
-    Flow,
-    LinkState,
-    ScaleEngine,
-    VirtualCLISession,
-    scale_engine,
-)
-from lab.geo.isp_missions import (
-    ALL_MISSIONS,
-    BaseMission,
-    get_isp_mission,
-    inject_live_attack,
-    inject_ddos,
-    inject_hijack,
-    cut_cable,
-    restore_cable,
-    reset_attacks,
-    list_isp_missions,
-    start_isp_mission,
-    verify_isp_mission,
-)
+from importlib import import_module
+
+_SUBMODULES = {
+    "lab.geo.coordinates": (
+        "CITY_DATABASE",
+        "find_city_by_coords",
+        "get_city",
+        "list_cities",
+        "normalize_city_key",
+        "search_cities",
+    ),
+    "lab.geo.physics": (
+        "DELAY_PER_KM_MS",
+        "DELAY_PER_KM_US",
+        "EARTH_RADIUS_KM",
+        "FIBER_REFRACTIVE_INDEX_N",
+        "ROUTING_FACTOR_DIRECT_AIR",
+        "ROUTING_FACTOR_SATELLITE",
+        "ROUTING_FACTOR_SUBMARINE",
+        "ROUTING_FACTOR_TERRESTRIAL",
+        "SPEED_OF_LIGHT_FIBER_KM_S",
+        "SPEED_OF_LIGHT_VACUUM_KM_S",
+        "assign_geo_link_params",
+        "calculate_fiber_distance_and_delay",
+        "haversine_distance",
+    ),
+    "lab.geo.blueprints": (
+        "BLUEPRINTS",
+        "get_blueprint",
+        "get_city_ftth_gpon_blueprint",
+        "get_global_transcontinental_blueprint",
+        "get_uzbekistan_backbone_blueprint",
+        "list_blueprints",
+    ),
+    "lab.geo.anycast": (
+        "AnycastEngine",
+        "anycast_manager",
+    ),
+    "lab.geo.city_topologies": (
+        "DISTRICT_METADATA",
+        "GPON_OLT_SPEC",
+        "build_tashkent_metro_topology",
+        "get_all_district_stats",
+        "get_border_gateway_table",
+        "get_district_stats",
+        "get_isp_peering_summary",
+        "get_isp_peering_table",
+        "get_olt_gpon_inventory",
+        "get_subscriber_pool_usage",
+        "query_topology",
+    ),
+    "lab.geo.continental_topologies": (
+        "build_continental_topology",
+        "get_cable_systems",
+        "get_cable_path",
+        "query_cable_path",
+        "list_cables_through_hub",
+        "calculate_geo_rtt_ms",
+        "calculate_geo_rtt_between_hubs",
+        "calculate_cable_rtt_ms",
+        "simulate_cable_sever",
+        "get_hub_info",
+        "list_global_hubs",
+        "find_tier1_provider",
+        "get_tier1_providers",
+        "get_tier1_peering_matrix",
+        "nearest_hub_to",
+    ),
+    "lab.geo.scale_engine": (
+        "Flow",
+        "LinkState",
+        "ScaleEngine",
+        "VirtualCLISession",
+        "scale_engine",
+    ),
+    "lab.geo.isp_missions": (
+        "ALL_MISSIONS",
+        "BaseMission",
+        "get_isp_mission",
+        "inject_live_attack",
+        "inject_ddos",
+        "inject_hijack",
+        "cut_cable",
+        "restore_cable",
+        "reset_attacks",
+        "list_isp_missions",
+        "start_isp_mission",
+        "verify_isp_mission",
+    ),
+}
+
+_EXPORTS = {name: mod for mod, names in _SUBMODULES.items() for name in names}
 
 __all__ = [
     "CITY_DATABASE",
@@ -159,3 +165,16 @@ __all__ = [
     "restore_cable",
     "reset_attacks",
 ]
+
+
+def __getattr__(name: str):
+    module_path = _EXPORTS.get(name)
+    if module_path is not None:
+        value = getattr(import_module(module_path), name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

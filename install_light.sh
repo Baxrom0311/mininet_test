@@ -11,6 +11,15 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
+# Resolve before a source-install fallback changes its working directory.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REQ="$SCRIPT_DIR/docker/requirements.txt"
+DATA_USER="${NETLAB_DATA_USER:-${SUDO_USER:-root}}"
+if ! DATA_GROUP="$(id -gn -- "$DATA_USER")"; then
+    echo "Ma'lumotlar egasi topilmadi: $DATA_USER" >&2
+    exit 1
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 
 echo "[1/6] System update..."
@@ -27,12 +36,14 @@ systemctl enable --now openvswitch-switch
 
 echo "[3/6] Mininet..."
 apt-get install -y -qq mininet 2>/dev/null || {
-    cd /tmp
-    [ -d mininet ] && rm -rf mininet
-    git clone --depth 1 https://github.com/mininet/mininet.git
-    cd mininet
-    PYTHON=python3 util/install.sh -n
-    cd /
+    # Isolate source checkout and restore cwd even if installation fails.
+    (
+        build_dir="$(mktemp -d "${TMPDIR:-/tmp}/netlab-mininet.XXXXXX")"
+        trap 'rm -rf -- "$build_dir"' EXIT
+        git clone --depth 1 https://github.com/mininet/mininet.git "$build_dir/mininet"
+        cd "$build_dir/mininet"
+        PYTHON=python3 bash util/install.sh -n
+    )
 }
 
 echo "[4/6] Python paketlari..."
@@ -46,12 +57,12 @@ pip3 install --break-system-packages --quiet \
 # Ilgari bu yerda qo'lda tuzilgan ro'yxat bo'lib, docker/requirements.txt'dan
 # ajralib ketgan edi (matplotlib/scipy yo'q edi -> --visualize ImportError berardi).
 # -r orqali endi drift bo'lmaydi. Manba yo'li skript joylashuviga nisbatan.
-REQ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/docker/requirements.txt"
 pip3 install --break-system-packages -r "$REQ"
 
 echo "[5/6] Kataloglar..."
 mkdir -p /data/{pcap,stats,flows,datasets}
-chown -R ubuntu:ubuntu /data
+# Change only managed directories, never recursively reassign existing datasets.
+chown -- "$DATA_USER:$DATA_GROUP" /data /data/{pcap,stats,flows,datasets}
 
 echo "[6/6] Kernel tuning..."
 cat > /etc/sysctl.d/99-mininet.conf << 'EOF'

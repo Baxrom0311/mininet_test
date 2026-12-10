@@ -214,8 +214,11 @@ class AnycastEngine:
                 })
 
         # Pick best active candidate with lowest RTT
-        active_candidates = [c for c in candidates if c["active"] and c.get("rtt_ms") is not None]
-        if not active_candidates:
+        valid_candidates = [c for c in candidates if c["active"] and "error" not in c and c.get("rtt_ms") is not None]
+        if not valid_candidates:
+            active_errors = [c["error"] for c in candidates if c["active"] and "error" in c]
+            if active_errors:
+                raise ValueError(active_errors[0])
             return {
                 "service": service_ip,
                 "client": str(client_city_or_coords),
@@ -224,8 +227,8 @@ class AnycastEngine:
                 "candidates": candidates,
             }
 
-        active_candidates.sort(key=lambda c: c["rtt_ms"])
-        best = active_candidates[0]
+        valid_candidates.sort(key=lambda c: c["rtt_ms"])
+        best = valid_candidates[0]
         best["selected"] = True
 
         client_name = client_city_or_coords

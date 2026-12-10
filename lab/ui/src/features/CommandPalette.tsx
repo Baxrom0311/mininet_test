@@ -4,16 +4,16 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Activity, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, BarChart3, Cpu, FilePlus2, Flame, FolderOpen, Globe, GraduationCap, LineChart, Maximize2, Moon, Network, Play, Redo2, Save, Search, Shield, Square, StopCircle, Terminal, Undo2 } from 'lucide-react'
 import { DeviceIcon } from '@/components/DeviceIcon'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { addDevice, devLabel, emptyProject, loadProject, openWin, redo, running, saveProject, select, setActiveTab, startNet, stopNet, undo, useStore } from '@/lib/store'
 import type { DeviceType, Project } from '@/lib/types'
 import { canvasApi } from './Canvas'
-import { converterModalState } from './TopologyConverterModal'
+import { converterModalState, paletteState } from '@/lib/modals'
 import { cn } from '@/lib/utils'
 
 type Cmd = { id: string; group: string; label: string; hint?: string; icon?: React.ReactNode; run: () => void }
 
-export const paletteState = { open: (_v: boolean) => {} }
+export { paletteState }
 
 export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void }) {
   const [open, setOpen] = useState(false)
@@ -23,7 +23,7 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
   const listRef = useRef<HTMLDivElement>(null)
   const project = useStore((s) => s.project)
   const isRunning = useStore((s) => s.status.running)
-  paletteState.open = setOpen
+  useEffect(() => paletteState.register(setOpen), [])
   useEffect(() => {
     if (open) { setQ(''); setIdx(0); api.get('/api/projects').then((r) => setExamples(r.examples.map((x: { name: string }) => x.name))).catch(() => {}) }
   }, [open])
@@ -40,7 +40,7 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
       { id: 'ws-education', group: 'Ishchi Fazolar', label: 'Cisco NetAcad Auto-Grader', icon: <GraduationCap />, run: () => setActiveTab('education') },
       { id: 'ws-results', group: 'Ishchi Fazolar', label: 'Natijalar va Tahlil', icon: <BarChart3 />, run: () => setActiveTab('results') },
       { id: 'run', group: 'Buyruqlar', label: isRunning ? "Tarmoqni to'xtatish" : 'Tarmoqni ishga tushirish', icon: isRunning ? <Square /> : <Play />, run: () => (isRunning ? stopNet() : startNet()) },
-      { id: 'save', group: 'Buyruqlar', label: 'Loyihani saqlash', hint: 'Ctrl+S', icon: <Save />, run: () => saveProject().catch((e) => toast(e.message, 'error')) },
+      { id: 'save', group: 'Buyruqlar', label: 'Loyihani saqlash', hint: 'Ctrl+S', icon: <Save />, run: () => saveProject().catch((e) => toast(formatApiError(e, 'Saqlashda xatolik'), 'error')) },
       { id: 'undo', group: 'Buyruqlar', label: 'Bekor qilish', hint: 'Ctrl+Z', icon: <Undo2 />, run: undo },
       { id: 'redo', group: 'Buyruqlar', label: 'Qaytarish', hint: 'Ctrl+Shift+Z', icon: <Redo2 />, run: redo },
       { id: 'fit', group: 'Buyruqlar', label: "Hammasini ko'rsatish", hint: 'F', icon: <Maximize2 />, run: () => canvasApi.fit() },
@@ -58,10 +58,10 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
       { id: 'export_topology', group: 'Buyruqlar', label: 'Topologiyani Eksport qilish (Containerlab .clab, GraphML, DOT)', icon: <ArrowUpFromLine />, run: () => converterModalState.open('export') },
       { id: 'import_topology', group: 'Buyruqlar', label: 'Topologiyani Import qilish (Containerlab .clab, GraphML, DOT, CML)', icon: <ArrowDownToLine />, run: () => converterModalState.open('import') },
       { id: 'chaos-studio', group: 'Buyruqlar', label: 'Chaos Monkey Studio (Fault Injection & Resilience)', icon: <Flame />, run: () => openWin('chaos', 'studio', { w: 1080, h: 700 }) },
-      { id: 'chaos-stop', group: 'Buyruqlar', label: "EMERGENCY STOP (Barcha Xaosni To'xtatish & Tiklash)", icon: <StopCircle />, run: async () => { await api.post('/api/chaos/stop', {}); toast("EMERGENCY STOP: Barcha kabellar tiklandi", 'ok') } },
-      { id: 'chaos-flap', group: 'Buyruqlar', label: 'Chaos: Link Flapping (OSPF/BGP tebranish sinovi)', icon: <Activity />, run: async () => { await api.post('/api/chaos/start', { preset: 'link_flapping', params: { duration_s: 30 } }); toast("Link Flapping ishga tushirildi", 'warn') } },
-      { id: 'chaos-surge', group: 'Buyruqlar', label: 'Chaos: Latency & Jitter Surge (+100ms, 25% loss)', icon: <Flame />, run: async () => { await api.post('/api/chaos/start', { preset: 'latency_jitter_surge', params: { duration_s: 20 } }); toast("Latency Surge boshlandi", 'warn') } },
-      { id: 'chaos-split', group: 'Buyruqlar', label: "Chaos: Split-Brain Partition (Orollarga bo'lish)", icon: <Flame />, run: async () => { await api.post('/api/chaos/start', { preset: 'split_brain_partition', params: { duration_s: 25 } }); toast("Split-Brain boshlandi", 'warn') } },
+      { id: 'chaos-stop', group: 'Buyruqlar', label: "EMERGENCY STOP (Barcha Xaosni To'xtatish & Tiklash)", icon: <StopCircle />, run: async () => { try { await api.post('/api/chaos/stop', {}); toast("EMERGENCY STOP: Barcha kabellar tiklandi", 'ok') } catch (e: unknown) { toast(formatApiError(e), 'error') } } },
+      { id: 'chaos-flap', group: 'Buyruqlar', label: 'Chaos: Link Flapping (OSPF/BGP tebranish sinovi)', icon: <Activity />, run: async () => { try { await api.post('/api/chaos/start', { preset: 'link_flapping', params: { duration_s: 30 } }); toast("Link Flapping ishga tushirildi", 'warn') } catch (e: unknown) { toast(formatApiError(e), 'error') } } },
+      { id: 'chaos-surge', group: 'Buyruqlar', label: 'Chaos: Latency & Jitter Surge (+100ms, 25% loss)', icon: <Flame />, run: async () => { try { await api.post('/api/chaos/start', { preset: 'latency_jitter_surge', params: { duration_s: 20 } }); toast("Latency Surge boshlandi", 'warn') } catch (e: unknown) { toast(formatApiError(e), 'error') } } },
+      { id: 'chaos-split', group: 'Buyruqlar', label: "Chaos: Split-Brain Partition (Orollarga bo'lish)", icon: <Flame />, run: async () => { try { await api.post('/api/chaos/start', { preset: 'split_brain_partition', params: { duration_s: 25 } }); toast("Split-Brain boshlandi", 'warn') } catch (e: unknown) { toast(formatApiError(e), 'error') } } },
       { id: 'theme', group: 'Buyruqlar', label: 'Kun / tun mavzusi', icon: <Moon />, run: onToggleTheme },
       { id: 'new', group: 'Buyruqlar', label: 'Yangi loyiha', icon: <FilePlus2 />, run: () => {
         if (running()) return toast("Avval tarmoqni to'xtating", 'warn')
@@ -81,7 +81,7 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
     for (const n of examples) out.push({ id: 'ex-' + n, group: 'Namunalar', label: n, hint: 'namunani ochish', icon: <FolderOpen />, run: async () => {
       if (running()) return toast("Avval tarmoqni to'xtating", 'warn')
       if (useStore.getState().dirty && !confirm("Saqlanmagan o'zgarishlar bor. Davom etilsinmi?")) return
-      try { loadProject(await api.get<Project>(`/api/projects/${encodeURIComponent(n)}?example=true`), true); setTimeout(canvasApi.fit, 60) } catch (e: any) { toast(e.message, 'error') }
+      try { loadProject(await api.get<Project>(`/api/projects/${encodeURIComponent(n)}?example=true`), true); setTimeout(canvasApi.fit, 60) } catch (e: unknown) { toast(formatApiError(e), 'error') }
     } })
     return out
   }, [project, isRunning, examples, onToggleTheme])

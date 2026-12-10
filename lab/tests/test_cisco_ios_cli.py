@@ -199,9 +199,9 @@ class TestCiscoIOSCLI(unittest.TestCase):
         ios.execute("end")
         res = ios.execute("show ip route")
         out = res["output"]
-        assert "192.168.1.1/24 is directly connected" in out
-        assert "10.0.0.0/255.0.0.0 [1/0] via 192.168.1.254" in out
-        assert "172.16.0.0" in out
+        assert "192.168.1.0/24 is directly connected" in out
+        assert "10.0.0.0/8 [1/0] via 192.168.1.254" in out
+        assert "172.16.0.0/16 [1/0] via 192.168.1.253" in out
 
 
     # ═══════════════════════════════════════════════════════════════════
@@ -230,6 +230,29 @@ class TestCiscoIOSCLI(unittest.TestCase):
         # Prefix filter help
         help_sh = ios.context_help("sh?")
         assert any(h["command"].startswith("show") for h in help_sh)
+
+        # Subcommand prefix filter help: 'show r?' must only match running-config
+        help_show_r = ios.context_help("show r?")
+        cmds_show_r = [h["command"] for h in help_show_r]
+        assert cmds_show_r == ["running-config"]
+
+        # Multi-level subcommand help: 'show ip ?' and 'show ip route ?'
+        help_ip = [h["command"] for h in ios.context_help("show ip ?")]
+        assert "route" in help_ip
+        assert "interface" in help_ip
+        help_ip_route = [h["command"] for h in ios.context_help("show ip route ?")]
+        assert "ospf" in help_ip_route
+        assert "static" in help_ip_route
+
+        # Unrecognized prefix returns empty list, not all commands
+        assert ios.context_help("nonexistentcmd?") == []
+
+        # Config mode 'do ?' and 'int g?'
+        ios.execute("conf t")
+        help_do_sh = [h["command"] for h in ios.context_help("do show ?")]
+        assert "running-config" in help_do_sh
+        help_int = [h["command"] for h in ios.context_help("int g?")]
+        assert "GigabitEthernet0/0" in help_int
 
 
     def test_tab_auto_completion(self):
@@ -454,7 +477,7 @@ class TestCiscoIOSCLI(unittest.TestCase):
         client = TestClient(app)
         cli_manager.reset("R-WS1")
 
-        with client.websocket_connect("/ws/device/R-WS1/cli") as ws:
+        with client.websocket_connect("/ws/device/R-WS1/cli", headers={"origin": "http://testserver"}) as ws:
             # Command execution
             ws.send_json({"command": "enable"})
             msg = ws.receive_json()
@@ -487,7 +510,7 @@ class TestCiscoIOSCLI(unittest.TestCase):
         client = TestClient(app)
         cli_manager.reset("R-WS2")
 
-        with client.websocket_connect("/ws/device/R-WS2/cli") as ws:
+        with client.websocket_connect("/ws/device/R-WS2/cli", headers={"origin": "http://testserver"}) as ws:
             # Send enable with newline
             ws.send_text("enable\r\n")
             reply = ws.receive_text()
@@ -595,7 +618,7 @@ class TestCiscoIOSCLI(unittest.TestCase):
         assert resp.status_code == 401
 
         with self.assertRaises(WebSocketDisconnect) as exc_info:
-            with client_unauth.websocket_connect("/ws/device/R-Sec/cli"):
+            with client_unauth.websocket_connect("/ws/device/R-Sec/cli", headers={"origin": "http://testserver"}):
                 pass
         self.assertEqual(exc_info.exception.code, 4401)
 
@@ -606,7 +629,7 @@ class TestCiscoIOSCLI(unittest.TestCase):
         assert resp_ok.json()["prompt"] == "R-Sec>"
 
         # 3. Authenticated WebSocket with token -> succeeds
-        with client_auth.websocket_connect("/ws/device/R-Sec/cli?token=netlab_secret_pass") as ws:
+        with client_auth.websocket_connect("/ws/device/R-Sec/cli?token=netlab_secret_pass", headers={"origin": "http://testserver"}) as ws:
             ws.send_json({"command": "enable"})
             msg = ws.receive_json()
             assert msg["prompt"] == "R-Sec#"

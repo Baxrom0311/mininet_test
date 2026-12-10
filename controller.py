@@ -26,7 +26,7 @@ _CONTROLLER_APP_HEADER = r'''
 try:
     from os_ken.base import app_manager
     from os_ken.controller import ofp_event
-    from os_ken.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls
+    from os_ken.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, DEAD_DISPATCHER, set_ev_cls
     from os_ken.ofproto import ofproto_v1_3
     from os_ken.lib.packet import packet, ethernet, arp, ipv4, tcp, udp, icmp
     from os_ken.lib import hub
@@ -34,7 +34,7 @@ try:
 except ImportError:
     from ryu.base import app_manager
     from ryu.controller import ofp_event
-    from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls
+    from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, DEAD_DISPATCHER, set_ev_cls
     from ryu.ofproto import ofproto_v1_3
     from ryu.lib.packet import packet, ethernet, arp, ipv4, tcp, udp, icmp
     from ryu.lib import hub
@@ -74,10 +74,20 @@ class TransportMonitor(BaseApp):
                     pass
             hub.sleep(5)
 
+    @set_ev_cls(ofp_event.EventOFPStateChange, DEAD_DISPATCHER)
+    def datapath_disconnected(self, ev):
+        dp = ev.datapath
+        # A reconnect can reuse the DPID before the old session's DEAD event.
+        # Remove only the session that is still registered for this switch.
+        if self._datapaths.get(dp.id) is dp:
+            self._datapaths.pop(dp.id)
+            self.mac_to_port.pop(dp.id, None)
+
     @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)
     def switch_features_handler(self, ev):
         dp = ev.msg.datapath; ofp = dp.ofproto; p = dp.ofproto_parser
         self._datapaths[dp.id] = dp
+        self.mac_to_port[dp.id] = {}
         match = p.OFPMatch()
         actions = [p.OFPActionOutput(ofp.OFPP_CONTROLLER, ofp.OFPCML_NO_BUFFER)]
         inst = [p.OFPInstructionActions(ofp.OFPIT_APPLY_ACTIONS, actions)]
@@ -90,7 +100,7 @@ class TransportMonitor(BaseApp):
         in_port = msg.match['in_port']; dpid = dp.id
         pkt = packet.Packet(msg.data)
         eth = pkt.get_protocol(ethernet.ethernet)
-        if not eth:
+        if not eth or eth.ethertype == 0x88cc:  # LLDP belongs to topology discovery
             return
         dst = eth.dst; src = eth.src
         self.mac_to_port.setdefault(dpid, {})
@@ -124,13 +134,21 @@ class TransportMonitor(BaseApp):
             self.logger.warning("EVENTS_LOG write failed: %s", e)
 
         out_port = self.mac_to_port[dpid].get(dst, ofp.OFPP_FLOOD)
+        if out_port == in_port:
+            return
         actions = [p.OFPActionOutput(out_port)]
         if out_port != ofp.OFPP_FLOOD and ip_pkt:
-            match = p.OFPMatch(eth_type=0x0800, ipv4_src=ip_pkt.src, ipv4_dst=ip_pkt.dst)
+            match = p.OFPMatch(in_port=in_port, eth_src=src, eth_dst=dst,
+                               eth_type=0x0800, ipv4_src=ip_pkt.src, ipv4_dst=ip_pkt.dst)
             inst = [p.OFPInstructionActions(ofp.OFPIT_APPLY_ACTIONS, actions)]
             dp.send_msg(p.OFPFlowMod(datapath=dp, priority=10, match=match,
                                       instructions=inst, idle_timeout=30, hard_timeout=120,
                                       buffer_id=msg.buffer_id if msg.buffer_id != ofp.OFP_NO_BUFFER else ofp.OFP_NO_BUFFER))
+            if msg.buffer_id != ofp.OFP_NO_BUFFER:
+                # FlowMod applies the actions to the buffered packet already.
+                # Reusing that buffer in PacketOut can duplicate it or trigger
+                # OFPBRC_BUFFER_UNKNOWN after the switch consumes the buffer.
+                return
         data = msg.data if msg.buffer_id == ofp.OFP_NO_BUFFER else None
         dp.send_msg(p.OFPPacketOut(datapath=dp, buffer_id=msg.buffer_id,
                                     in_port=in_port, actions=actions, data=data))
@@ -365,19 +383,30 @@ def _drain_proc(proc, port, name="Controller", ip="127.0.0.1"):
     drain_thread = threading.Thread(target=_drain_stdout, daemon=True)
     drain_thread.start()
 
-    deadline = time.time() + 30
-    while time.time() < deadline:
-        if check_controller_health(ip, port, timeout=1.0):
-            print(f"[{name}] Tayyor ({ip}:{port})!")
-            return proc
-        time.sleep(1)
-        if proc.poll() is not None:
-            out = b"".join(tail).decode(errors="replace")
-            print(f"XATO: {name} o'chdi!\n{out[-500:]}")
-            sys.exit(1)
-    print(f"XATO: {name} 30s ichida tayyor bo'lmadi")
-    proc.terminate()
-    sys.exit(1)
+    deadline = time.monotonic() + 30
+    try:
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                drain_thread.join(timeout=1)
+                out = b"".join(tail).decode(errors="replace")
+                raise RuntimeError(f"{name} o'chdi (exit={proc.returncode})!\n{out[-500:]}")
+            if check_controller_health(ip, port, timeout=1.0) and proc.poll() is None:
+                print(f"[{name}] Tayyor ({ip}:{port})!")
+                return proc
+            time.sleep(1)
+        raise RuntimeError(f"{name} 30s ichida tayyor bo'lmadi")
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        drain_thread.join(timeout=1)
+        if not drain_thread.is_alive():
+            proc.stdout.close()
+        raise
 
 
 def start_controller(controller_type="ryu", ip="127.0.0.1", port=None):
@@ -432,33 +461,13 @@ def start_controller(controller_type="ryu", ip="127.0.0.1", port=None):
     # uni root sifatida bajartirishi mumkin edi.
     ctrl_dir = tempfile.mkdtemp(prefix="netsim-controller-")
     atexit.register(shutil.rmtree, ctrl_dir, True)
-    with open(os.path.join(ctrl_dir, "transport_monitor.py"), "w") as f:
+    monitor = os.path.join(ctrl_dir, "transport_monitor.py")
+    with open(monitor, "w") as f:
         f.write(_render_controller_app())
-    run_script = os.path.join(ctrl_dir, "run_controller.py")
-    with open(run_script, "w") as f:
-        f.write(f'''#!/usr/bin/env python3
-import sys
-import tempfile
-sys.path.insert(0, {ctrl_dir!r})
-try:
-    from os_ken import cfg
-    from os_ken.base.app_manager import AppManager
-    from os_ken.lib import hub
-except ImportError:
-    from ryu import cfg
-    from ryu.base.app_manager import AppManager
-    from ryu.lib import hub
-cfg.CONF(["--ofp-listen-host", "{ip}", "--ofp-tcp-listen-port", "{port}"])
-app_mgr = AppManager.get_instance()
-app_mgr.load_apps(["transport_monitor"])
-contexts = app_mgr.create_contexts()
-services = app_mgr.instantiate_apps(**contexts)
-hub.joinall(services)
-''')
     print(f"[Controller] Ryu/os-ken ishga tushirilmoqda (port={port})...")
-    # find_ryu() os-ken/ryu import bo'ladigan interpreter'ni topgan bo'lsa o'shani ishlatamiz.
-    py = ryu_cmd[0] if len(ryu_cmd) == 3 and ryu_cmd[1] == "-m" else "python3"
-    proc = subprocess.Popen([py, run_script],
+    # find_ryu() tekshirgan manager/interpreter'ning o'zi ishlatiladi
+    # (ryu-manager binari yoki `python -m os_ken.cmd.manager`).
+    proc = subprocess.Popen([*ryu_cmd, "--ofp-listen-host", ip, "--ofp-tcp-listen-port", str(port), monitor],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     _drain_proc(proc, port, "Ryu/os-ken", ip=ip)
     return proc

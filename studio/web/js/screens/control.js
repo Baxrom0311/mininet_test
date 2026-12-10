@@ -1,4 +1,4 @@
-/* Simulyatsiya (control) — masofaviy WSL serverda simulyatsiyani ishga tushirish
+/* Simulyatsiya (control) — masofaviy Linux yoki WSL serverda simulyatsiyani ishga tushirish
  * va jonli kuzatish (mission-control). Backend: run_simulation / run_status /
  * stop_simulation / list_runs / import_results (studio/api.py).
  * IIFE-siz oddiy skript: barcha holat/yordamchilar bitta CTRL nom-fazosida
@@ -67,7 +67,7 @@ var CTRL = {
           '<div class="card ctrl-config">' +
             '<div class="ctrl-eyebrow">Mission control</div>' +
             '<div class="card-title">Simulyatsiyani sozlash</div>' +
-            '<div class="card-sub">Parametrlarni tanlang va masofaviy WSL serverda ishga tushiring.</div>' +
+            '<div class="card-sub">Parametrlarni tanlang va masofaviy Linux yoki WSL serverda ishga tushiring.</div>' +
             '<div class="grid cols-2 ctrl-fields">' +
               '<div class="field"><label>Topologiya</label><select class="select" data-f="topology"></select></div>' +
               '<div class="field"><label>Routing rejimi</label><select class="select" data-f="routing"></select></div>' +

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { isActive } from '@/lib/results'
 import type { RunListItem, RunPage, RunResult, StudyState } from '@/lib/types'
 
@@ -28,7 +28,7 @@ export function useRunSelection(project:string, selected:string[], study:string|
         setStudyRuns(rows.runs); setStudyState(state); setStudyError('')
         delay = isActive(state.status) ? 3000 : 15000
       } catch (failure) {
-        if (!controller.signal.aborted) setStudyError(failure instanceof Error ? failure.message : 'Tadqiqotni yuklab bo‘lmadi')
+        if (!controller.signal.aborted) setStudyError(formatApiError(failure, 'Tadqiqotni yuklab bo‘lmadi'))
       } finally { if (!controller.signal.aborted) timer=setTimeout(read,delay) }
     }
     read()
@@ -58,7 +58,7 @@ export function useRunSelection(project:string, selected:string[], study:string|
           active ||= isActive(record.status)
           setCache(current => ({...current,[id]:{epoch,record}}))
         } catch (failure) {
-          if (!controller.signal.aborted) setErrors(current => ({...current,[id]:failure instanceof Error ? failure.message : 'Natijani yuklab bo‘lmadi'}))
+          if (!controller.signal.aborted) setErrors(current => ({...current,[id]:formatApiError(failure, 'Natijani yuklab bo‘lmadi')}))
         } finally {if (!controller.signal.aborted) setLoading(current => current.filter(value => value !== id))}
       }
     }

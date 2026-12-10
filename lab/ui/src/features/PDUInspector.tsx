@@ -21,7 +21,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Segmented } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError, readApiError } from '@/lib/api'
 import { PROTO_COLORS, clock } from '@/lib/format'
 import { type Win } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -103,8 +103,8 @@ export function PDUInspectorWindow({ win }: { win: Win }) {
         setIntReport(res.report)
         toast(burst ? "P4 INT mikro-portlash simulyatsiya qilindi" : "P4 INT oqimi o'lchandi", 'ok')
       }
-    } catch (e: any) {
-      toast(`P4 INT xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`P4 INT xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setIntLoading(false)
     }
@@ -338,7 +338,7 @@ export function PDUInspectorWindow({ win }: { win: Win }) {
           filename: `pdu_${proto.toLowerCase()}_${Date.now()}.pcap`,
         }),
       })
-      if (!res.ok) throw new Error('PCAP yaratishda xatolik')
+      if (!res.ok) throw new Error(await readApiError(res, 'PCAP yaratishda xatolik'))
       const blob = await res.blob()
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -346,8 +346,8 @@ export function PDUInspectorWindow({ win }: { win: Win }) {
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 2000)
       toast('Wireshark PCAP yuklab olindi', 'ok')
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e, 'PCAP yaratishda xatolik')}`, 'error')
     }
   }
 

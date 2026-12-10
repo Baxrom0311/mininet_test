@@ -27,8 +27,8 @@ class Ns3ProcessTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.addCleanup(self.reap_children)
-        for name, value in (("TERM_TIMEOUT", .1), ("EXIT_TIMEOUT", .4), ("PIPE_TIMEOUT", .2),
-                            ("POLL_INTERVAL", .01), ("MAX_LINE_BYTES", 1024)):
+        for name, value in (("TERM_TIMEOUT", .05), ("EXIT_TIMEOUT", .1), ("PIPE_TIMEOUT", .1),
+                            ("POLL_INTERVAL", .005), ("MAX_LINE_BYTES", 1024)):
             patched = patch.object(ns3_process, name, value)
             patched.start()
             self.addCleanup(patched.stop)

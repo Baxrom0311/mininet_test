@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { isActive } from '@/lib/results'
 
@@ -40,7 +40,7 @@ export function useScenarioJob(project:string,job:ScenarioJob|null) {
         // Keep status only; completed archives may contain large series.
         const state:JobState={status:result.status,progress:result.progress,error:result.error,complete:result.complete,planned_runs:result.planned_runs,observed_runs:result.observed_runs,runs:result.runs,orphaned_run_ids:result.orphaned_run_ids}
         write(value=>({...value,state,error:''}));again=jobActive(result)
-      } catch(failure) {if(!controller.signal.aborted) write(value=>({...value,error:failure instanceof Error?failure.message:'Holat olinmadi'}));delay=5000}
+      } catch(failure) {if(!controller.signal.aborted) write(value=>({...value,error:formatApiError(failure,'Holat olinmadi')}));delay=5000}
       finally {if(again && !controller.signal.aborted) timer=setTimeout(read,delay)}
     }
     read()

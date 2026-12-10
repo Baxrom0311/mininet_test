@@ -45,9 +45,14 @@ def rebuild(run):
 
 
 class PairedComparisonTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._base_baseline = cohort("baseline", [10, 20, 30, 40, 50])
+        cls._base_candidate = cohort("candidate", [11, 22, 33, 44, 55], bandwidth=20)
+
     def setUp(self):
-        self.baseline = cohort("baseline", [10, 20, 30, 40, 50])
-        self.candidate = cohort("candidate", [11, 22, 33, 44, 55], bandwidth=20)
+        self.baseline = copy.deepcopy(self._base_baseline)
+        self.candidate = copy.deepcopy(self._base_candidate)
 
     def test_paired_reference_seed_matching_and_input_isolation(self):
         before = copy.deepcopy((self.baseline, self.candidate))

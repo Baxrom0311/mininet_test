@@ -37,3 +37,7 @@ lab/ui/.test-build/
 .claude/worktrees/
 build/
 sim/build*/
+
+# macOS AppleDouble / coverage artifacts
+._*
+.coverage

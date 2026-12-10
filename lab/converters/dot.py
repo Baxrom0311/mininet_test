@@ -44,8 +44,10 @@ def export_graphviz_dot(project: Dict[str, Any]) -> str:
         "host": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
         "laptop": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
         "workstation": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
+        "tablet": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
         "ipphone": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
         "smartphone": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
+        "iot": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
         "server": {"shape": "cylinder", "fill": "#fef3c7", "color": "#d97706"},
         "p4switch": {"shape": "diamond", "fill": "#f3e8ff", "color": "#9333ea"},
         "wifiap": {"shape": "hexagon", "fill": "#ffedd5", "color": "#ea580c"},
@@ -156,7 +158,7 @@ def import_graphviz_dot(dot_str: str) -> Dict[str, Any]:
             dev_type = "switch"
         elif raw_shape == "cylinder" or "server" in raw_label.lower():
             dev_type = "server"
-        elif raw_shape == "diamond" or "p4" in raw_label.lower():
+        elif raw_shape == "diamond" or re.search(r"\bp4\b|p4switch", raw_label.lower()):
             dev_type = "p4switch"
         elif raw_shape == "hexagon" or "wifi" in raw_label.lower():
             dev_type = "wifiap"

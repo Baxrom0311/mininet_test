@@ -252,90 +252,114 @@ class SLAViolation:
     measured_value: float
     threshold_value: float
     severity: str  # "warning", "critical"
+    source: str = "unspecified"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
 
 class SLAMonitor:
-    """Xizmat sifati kelishuvi (SLA) monitoring tizimi."""
+    """Evaluate observed metrics; missing values never count as passing checks."""
+
+    METRICS = ("rtt_ms", "jitter_ms", "loss_pct", "throughput_bps", "mos")
+    REQUIRED = METRICS[:4]
 
     def __init__(self, default_rule: Optional[SLARule] = None):
         self.rule = default_rule or SLARule("Standard Corporate SLA")
+        self.reset()
+
+    def reset(self) -> None:
         self.violations: List[SLAViolation] = []
-        self.total_evaluations = 0
-        self.compliant_evaluations = 0
+        self.total_evaluations = self.compliant_evaluations = 0
+        self.complete_evaluations = self.complete_compliant_evaluations = 0
+        self.skipped_evaluations = self.total_violations = 0
+        self.metric_coverage = {name: {"evaluations": 0, "violations": 0} for name in self.METRICS}
+        self.source_evaluations = {name: 0 for name in ("kernel", "model", "manual", "unspecified")}
+
+    @staticmethod
+    def _measurement(value: Any, maximum: Optional[float] = None) -> Optional[float]:
+        if isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(number) or number < 0 or (maximum is not None and number > maximum):
+            return None
+        return number
 
     def evaluate_stream(
         self,
         stream_id: str,
-        rtt_ms: float,
-        jitter_ms: float,
-        loss_pct: float,
-        throughput_bps: float,
+        rtt_ms: Optional[float] = None,
+        jitter_ms: Optional[float] = None,
+        loss_pct: Optional[float] = None,
+        throughput_bps: Optional[float] = None,
         mos: Optional[float] = None,
+        *, source: str = "unspecified",
     ) -> List[SLAViolation]:
-        now = time.time()
+        values = {"rtt_ms": self._measurement(rtt_ms), "jitter_ms": self._measurement(jitter_ms),
+                  "loss_pct": self._measurement(loss_pct, 100),
+                  "throughput_bps": self._measurement(throughput_bps), "mos": self._measurement(mos, 5)}
+        if all(value is None for value in values.values()):
+            self.skipped_evaluations += 1
+            return []
         self.total_evaluations += 1
+        source = source if isinstance(source, str) and source in self.source_evaluations else "unspecified"
+        self.source_evaluations[source] += 1
+        complete = all(values[name] is not None for name in self.REQUIRED)
+        if complete:
+            self.complete_evaluations += 1
+        rules = {"rtt_ms": self.rule.max_rtt_ms, "jitter_ms": self.rule.max_jitter_ms,
+                 "loss_pct": self.rule.max_loss_pct, "throughput_bps": self.rule.min_throughput_bps,
+                 "mos": self.rule.min_mos}
         stream_violations = []
-
-        # 1. RTT tekshiruvi
-        if rtt_ms > self.rule.max_rtt_ms:
-            sev = "critical" if rtt_ms > self.rule.max_rtt_ms * 2 else "warning"
-            stream_violations.append(
-                SLAViolation(now, stream_id, self.rule.name, "rtt_ms", round(rtt_ms, 2), self.rule.max_rtt_ms, sev)
-            )
-
-        # 2. Jitter tekshiruvi
-        if jitter_ms > self.rule.max_jitter_ms:
-            sev = "critical" if jitter_ms > self.rule.max_jitter_ms * 2 else "warning"
-            stream_violations.append(
-                SLAViolation(now, stream_id, self.rule.name, "jitter_ms", round(jitter_ms, 2), self.rule.max_jitter_ms, sev)
-            )
-
-        # 3. Loss tekshiruvi
-        if loss_pct > self.rule.max_loss_pct:
-            sev = "critical" if loss_pct > self.rule.max_loss_pct * 3 else "warning"
-            stream_violations.append(
-                SLAViolation(now, stream_id, self.rule.name, "loss_pct", round(loss_pct, 2), self.rule.max_loss_pct, sev)
-            )
-
-        # 4. Throughput tekshiruvi
-        if throughput_bps > 0 and throughput_bps < self.rule.min_throughput_bps:
-            stream_violations.append(
-                SLAViolation(
-                    now, stream_id, self.rule.name, "throughput_bps", round(throughput_bps, 2), self.rule.min_throughput_bps, "warning"
-                )
-            )
-
-        # 5. MOS tekshiruvi
-        if mos is not None and mos < self.rule.min_mos:
-            sev = "critical" if mos < 3.0 else "warning"
-            stream_violations.append(
-                SLAViolation(now, stream_id, self.rule.name, "mos", round(mos, 2), self.rule.min_mos, sev)
-            )
-
+        now = time.time()
+        for name, value in values.items():
+            if value is None:
+                continue
+            coverage = self.metric_coverage[name]
+            coverage["evaluations"] += 1
+            threshold = rules[name]
+            failed = value < threshold if name in ("throughput_bps", "mos") else value > threshold
+            if not failed:
+                continue
+            coverage["violations"] += 1
+            critical = ((name in ("rtt_ms", "jitter_ms") and value > threshold * 2)
+                        or (name == "loss_pct" and value > threshold * 3)
+                        or (name == "mos" and value < 3))
+            stream_violations.append(SLAViolation(now, stream_id, self.rule.name, name,
+                                                 round(value, 2), threshold,
+                                                 "critical" if critical else "warning", source))
         if not stream_violations:
             self.compliant_evaluations += 1
+            if complete:
+                self.complete_compliant_evaluations += 1
         else:
+            self.total_violations += len(stream_violations)
             self.violations.extend(stream_violations)
-            if len(self.violations) > 100:
-                self.violations = self.violations[-100:]
-
+            self.violations = self.violations[-100:]
         return stream_violations
 
     def get_summary(self) -> Dict[str, Any]:
-        compliance_pct = (
-            round((self.compliant_evaluations / self.total_evaluations) * 100.0, 2)
-            if self.total_evaluations > 0
-            else 100.0
-        )
+        partial = self.total_evaluations - self.complete_evaluations
+        status = "no_data" if not self.total_evaluations else "partial" if partial else "complete"
         return {
             "rule_name": self.rule.name,
             "thresholds": asdict(self.rule),
-            "compliance_pct": compliance_pct,
+            "coverage_status": status,
+            "compliance_pct": (round(self.complete_compliant_evaluations / self.complete_evaluations * 100, 2)
+                               if self.complete_evaluations else None),
+            "observed_compliance_pct": (round(self.compliant_evaluations / self.total_evaluations * 100, 2)
+                                        if self.total_evaluations else None),
             "total_evaluations": self.total_evaluations,
-            "total_violations": len(self.violations),
+            "complete_evaluations": self.complete_evaluations,
+            "partial_evaluations": partial,
+            "skipped_evaluations": self.skipped_evaluations,
+            "metric_coverage": {name: dict(counts) for name, counts in self.metric_coverage.items()},
+            "source_evaluations": dict(self.source_evaluations),
+            "total_violations": self.total_violations,
+            "retained_violations": len(self.violations),
             "recent_violations": [v.to_dict() for v in self.violations[-15:]],
         }
 
@@ -383,7 +407,7 @@ def generate_latex_report(
         "total_retransmits": 2,
         "recent_drops_count": 0,
     }
-    sla_s = sla_summary or {"compliance_pct": 99.8, "total_evaluations": 120, "total_violations": 1}
+    sla_s = sla_summary or {"compliance_pct": None, "total_evaluations": 0, "total_violations": 0}
     voip_s = voip_summary or {"codec": "G.711", "r_factor": 91.4, "mos": 4.38, "rating": "A'lo (Best / Transparent)"}
     vid_s = video_summary or {"current_quality": "1080p", "resolution": "1920x1080", "bitrate_bps": 5_000_000, "qoe_score": 4.65}
 
@@ -402,7 +426,8 @@ def generate_latex_report(
     deliv_rate_mbps = round(float(tel_s.get("total_delivery_rate_bps", 0.0)) / 1e6, 2)
     retrans_cnt = tel_s.get("total_retransmits", 0)
     drops_cnt = tel_s.get("recent_drops_count", 0)
-    sla_comp = sla_s.get("compliance_pct", 100.0)
+    sla_value = SLAMonitor._measurement(sla_s.get("compliance_pct"), 100)
+    sla_comp = str(sla_value) + r"\%" if sla_value is not None else "Not assessed (insufficient measurements)"
     sla_viols = sla_s.get("total_violations", 0)
 
     latex = rf"""\documentclass[conference]{{IEEEtran}}
@@ -470,7 +495,7 @@ The measured R-Factor achieved \textbf{{{voip_s.get('r_factor', 0)}}}, which dir
 Adaptive Video Streaming (DASH/HLS) was simulated under dynamic bandwidth constraints. The client maintained \textbf{{{esc_video_q}}} ({esc_video_res}) resolution with an ITU-T P.1203 QoE score of \textbf{{{vid_s.get('qoe_score', 4.5)}}}/5.0.
 
 \section{{SLA Compliance}}
-The corporate SLA rules were continuously monitored. The network achieved an overall SLA compliance rating of \textbf{{{sla_comp}\%}} with {sla_viols} total recorded violations across the test duration.
+SLA compliance for complete metric observations: \textbf{{{sla_comp}}}. There were {sla_viols} recorded metric violations. Missing measurements are not counted as passing checks.
 
 \section{{Conclusion}}
 The integration of real-time eBPF drop tracking, struct \texttt{{tcp\_info}} socket introspection, and FRRouting FIB validation confirms that the platform provides deterministic, reproducible network measurements suitable for production benchmarking and academic research.

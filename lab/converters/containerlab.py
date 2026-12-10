@@ -162,9 +162,9 @@ def import_containerlab(yaml_str: str) -> Dict[str, Any]:
             labels = {}
 
         # 1. Device Type Classification
-        if labels.get("netlab.type") in ("router", "switch", "host", "server", "p4switch", "wifiap", "sdnrouter"):
+        if labels.get("netlab.type") in ("router", "switch", "host", "server", "p4switch", "wifiap", "sdnrouter", "laptop", "workstation", "tablet", "ipphone", "smartphone", "iot"):
             dev_type = str(labels["netlab.type"])
-        elif "server" in image or "nginx" in image or "http" in image or raw_str.lower().startswith("srv"):
+        elif "server" in image or "nginx" in image or "http" in image or raw_str.lower().startswith(("srv", "server")):
             dev_type = "server"
         elif kind in ("frr", "crpd", "ceos", "sros", "vr-sros", "xrv", "csr1000v") or "frr" in image or "router" in kind or raw_str.lower().startswith("r"):
             dev_type = "router"

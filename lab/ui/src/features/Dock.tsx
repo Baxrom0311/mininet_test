@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Download, Flame, Pause, Play, StopCircle, Trash, Zap, Activity, Scissors, ExternalLink } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -8,12 +8,15 @@ import { emit, on } from '@/lib/bus'
 import { PROTO_COLORS, clock, storage } from '@/lib/format'
 import { openWin, useStore } from '@/lib/store'
 import { setHiddenProtos } from './Canvas'
-import { ClusterCliDrawer } from './ClusterCliDrawer'
 import { LivePacketDrawer } from './LivePacketDrawer'
-import { FailureReRoutePane } from './FailureReRoutePane'
-import { OPNETDESTelemetryPane } from './OPNETDESTelemetryPane'
-import { api } from '@/lib/api'
+import { api, formatApiError, readApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
+
+const ClusterCliDrawer = lazy(() => import('./ClusterCliDrawer').then((m) => ({ default: m.ClusterCliDrawer })))
+const FailureReRoutePane = lazy(() => import('./FailureReRoutePane').then((m) => ({ default: m.FailureReRoutePane })))
+const OPNETDESTelemetryPane = lazy(() => import('./OPNETDESTelemetryPane').then((m) => ({ default: m.OPNETDESTelemetryPane })))
+
+const DockFallback = () => <div className="grid flex-1 place-items-center text-xs text-muted-foreground">Yuklanmoqda…</div>
 
 type Pkt = { ts: number; link: string; dir: string; proto: string; summary: string }
 type Log = { ts: number; level: string; msg: string; device?: string }
@@ -68,7 +71,7 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ packets: payload, filename: `capture_${Date.now()}.pcap` }),
       })
-      if (!res.ok) throw new Error('PCAP yaratishda xatolik')
+      if (!res.ok) throw new Error(await readApiError(res, 'PCAP yaratishda xatolik'))
       const blob = await res.blob()
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -76,8 +79,8 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 2000)
       toast("Wireshark PCAP fayli yuklab olindi", 'ok')
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e, 'PCAP yaratishda xatolik')}`, 'error')
     }
   }
 
@@ -119,7 +122,7 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
             {collapsed ? <ChevronUp /> : <ChevronDown />}
           </Button>
         </div>
-        {!collapsed && <OPNETDESTelemetryPane />}
+        {!collapsed && <Suspense fallback={<DockFallback />}><OPNETDESTelemetryPane /></Suspense>}
       </div>
     )
   }
@@ -137,7 +140,7 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
             {collapsed ? <ChevronUp /> : <ChevronDown />}
           </Button>
         </div>
-        {!collapsed && <FailureReRoutePane />}
+        {!collapsed && <Suspense fallback={<DockFallback />}><FailureReRoutePane /></Suspense>}
       </div>
     )
   }
@@ -152,7 +155,9 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
             items={DOCK_TABS}
           />
         </div>
-        <ClusterCliDrawer collapsed={collapsed} onToggle={onToggle} className="flex-1 rounded-t-none border-t-0" />
+        <Suspense fallback={<DockFallback />}>
+          <ClusterCliDrawer collapsed={collapsed} onToggle={onToggle} className="flex-1 rounded-t-none border-t-0" />
+        </Suspense>
       </div>
     )
   }
@@ -262,8 +267,8 @@ function ChaosMiniDock() {
       await api.post('/api/chaos/stop', {})
       toast("EMERGENCY STOP: Barcha xaos to'xtatildi, kabellar UP holatiga qaytarildi", 'ok')
       fetchStatus()
-    } catch (e: any) {
-      toast(`Xato: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xato: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }
@@ -274,8 +279,8 @@ function ChaosMiniDock() {
       await api.post('/api/chaos/start', { preset, params: { duration_s: 20 } })
       toast(`Xaos (${preset}) ishga tushirildi`, 'warn')
       fetchStatus()
-    } catch (e: any) {
-      toast(`Xato: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xato: ${formatApiError(e)}`, 'error')
     }
   }
 

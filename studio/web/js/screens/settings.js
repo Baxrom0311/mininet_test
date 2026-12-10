@@ -1,6 +1,6 @@
 /* Sozlamalar ekrani — ilova va server konfiguratsiyasi.
  * Kontrakt: get_config() / save_config(cfg) / test_ssh(cfg).
- * Konfiguratsiya kalitlari: ssh_host, ssh_user, ssh_pass, wsl_distro,
+ * Konfiguratsiya kalitlari: ssh_host, ssh_user, ssh_pass, ssh_transport, wsl_distro,
  * remote_repo, default_duration, default_seed, results_dir, theme. */
 Studio.screen('settings', {
   title: 'Sozlamalar',
@@ -17,6 +17,7 @@ Studio.screen('settings', {
       { key: 'ssh_host',   label: 'Server manzili (host / IP)', ph: '192.168.1.50', span: 1 },
       { key: 'ssh_user',   label: 'Foydalanuvchi',             ph: 'incubation',   span: 1 },
       { key: 'ssh_pass',   label: 'Parol',                     ph: '••••••••', type: 'password', span: 1 },
+      { key: 'ssh_transport', label: 'Server turi', span: 1, options: [['linux', 'Ubuntu / Linux (SSH)'], ['wsl', 'Windows + WSL']] },
       { key: 'wsl_distro', label: 'WSL distributivi',          ph: 'Ubuntu-24.04', span: 1 },
       { key: 'remote_repo',label: 'Serverdagi repo yoʻli',     ph: '/root/mininet', span: 2, mono: true },
     ];
@@ -27,6 +28,12 @@ Studio.screen('settings', {
     ];
 
     const fieldHTML = (f) => {
+      if (f.options) {
+        return `<div class="field"><label for="set-${f.key}">${f.label}</label>
+          <select id="set-${f.key}" class="input" data-key="${f.key}">
+            ${f.options.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}
+          </select></div>`;
+      }
       const cls = 'input' + (f.mono ? ' mono' : '');
       const type = f.type || 'text';
       const auto = type === 'password' ? 'autocomplete="new-password"' : 'autocomplete="off"';
@@ -54,7 +61,7 @@ Studio.screen('settings', {
                 </div>
                 <div>
                   <div class="card-title">Server (SSH)</div>
-                  <div class="card-sub">Simulyatsiyalar shu masofaviy WSL/Ubuntu serverida bajariladi</div>
+                  <div class="card-sub">Simulyatsiyalar shu masofaviy Linux yoki WSL serverida bajariladi</div>
                 </div>
               </div>
               <div class="grid cols-2 set-fields">
@@ -149,7 +156,7 @@ Studio.screen('settings', {
               </ul>
               <div class="set-about-note hint">
                 Mininet haqiqiy Linux yadrosini talab qilgani uchun simulyatsiyalar
-                masofaviy WSL/Ubuntu serverida bajariladi.
+                masofaviy Linux yoki WSL serverida bajariladi.
               </div>
             </div>
           </div>
@@ -158,7 +165,7 @@ Studio.screen('settings', {
 
     // ---------- Yordamchilar ----------
     const $ = (s) => root.querySelector(s);
-    const inputs = () => Array.from(root.querySelectorAll('input[data-key]'));
+    const inputs = () => Array.from(root.querySelectorAll('input[data-key], select[data-key]'));
 
     // Barcha maydonlardan konfiguratsiya obyektini yigʻish
     const collect = () => {
@@ -175,6 +182,12 @@ Studio.screen('settings', {
       return out;
     };
 
+    const syncTransport = () => {
+      const linux = $('#set-ssh_transport').value === 'linux';
+      $('#set-wsl_distro').closest('.field').hidden = linux;
+    };
+    $('#set-ssh_transport').addEventListener('change', syncTransport);
+
     // Konfiguratsiyani maydonlarga joylash
     const fill = (cfg) => {
       cfg = cfg || {};
@@ -182,6 +195,8 @@ Studio.screen('settings', {
         const v = cfg[el.dataset.key];
         el.value = (v === undefined || v === null) ? '' : v;
       });
+      $('#set-ssh_transport').value = cfg.ssh_transport || 'wsl';
+      syncTransport();
       if (cfg.theme) syncThemeUI(cfg.theme);
     };
 
@@ -264,7 +279,7 @@ Studio.screen('settings', {
     $('#set-save-defaults').addEventListener('click', (e) => doSave(e.currentTarget, mkCtx()));
 
     // Enter -> saqlash (matn maydonlarida)
-    root.querySelectorAll('input[data-key]').forEach((el) => {
+    root.querySelectorAll('input[data-key], select[data-key]').forEach((el) => {
       el.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') { ev.preventDefault(); doSave($('#set-save-server'), mkCtx()); }
       });

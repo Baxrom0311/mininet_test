@@ -20,7 +20,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import {
   calculateVlsmClient,
   generateCiscoConfig,
@@ -217,8 +217,8 @@ export function SubnetPlannerStudio({ win }: { win?: Win }) {
       })
 
       toast(`IP reja muvaffaqiyatli qo'llandi! (${appliedCount} ta sozlama yangilandi)`, 'info')
-    } catch (err: any) {
-      toast(`Qo'llashda xatolik: ${err.message}`, 'error')
+    } catch (err: unknown) {
+      toast(`Qo'llashda xatolik: ${formatApiError(err)}`, 'error')
     } finally {
       setApplying(false)
     }

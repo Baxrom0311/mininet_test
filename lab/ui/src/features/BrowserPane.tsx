@@ -10,7 +10,7 @@ import {
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { useStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 
@@ -195,9 +195,9 @@ export function BrowserPane({ name }: { name: string }) {
           </div>
         `)
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
       setStatusInfo({ status: 0, text: 'ERROR', timeMs: 0, ip: '' })
-      setContent(`<p style="color:red;padding:2rem;">Xato: ${e.message}</p>`)
+      setContent(`<p style="color:red;padding:2rem;">Xato: ${formatApiError(e)}</p>`)
     } finally {
       setLoading(false)
     }

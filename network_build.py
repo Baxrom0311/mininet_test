@@ -218,9 +218,10 @@ def generate_frr_conf(router_name, config=None):
       - Custom startup komandalar
     """
     cfg = config or {}
+    startup = (cfg.get("startup") or "").strip()
     lines = [
         f"! FRRouting configuration for {router_name}",
-        "frr version 8.4",
+        "frr version 10.5",
         "frr defaults traditional",
         f"hostname {router_name}",
         "log syslog informational",
@@ -234,10 +235,16 @@ def generate_frr_conf(router_name, config=None):
     # Interfeyslar
     interfaces = cfg.get("interfaces") or {}
     for ifn, ic in sorted(interfaces.items()):
+        ic = ic or {}
         if_lines = [f"interface {ifn}"]
-        ip_val = (ic or {}).get("ip")
+        ip_val = ic.get("ip")
+        ip_ver = 4
         if ip_val and str(ip_val).lower() != "dhcp":
-            if_lines.append(f" ip address {ip_val}")
+            try:
+                ip_ver = ipaddress.ip_interface(str(ip_val)).version
+            except ValueError:
+                ip_ver = 4
+            if_lines.append(f" {'ipv6' if ip_ver == 6 else 'ip'} address {ip_val}")
 
         # OSPF interfeys parametrlari
         if ic.get("ospf_p2p") or ic.get("ospf_network") == "point-to-point":
@@ -255,12 +262,14 @@ def generate_frr_conf(router_name, config=None):
         if ic.get("ospf_priority") is not None:
             if_lines.append(f" ip ospf priority {ic['ospf_priority']}")
         if ic.get("ospf_area") is not None:
+            from lab.ospf import _area
+            _area(ic["ospf_area"])
             if_lines.append(f" ip ospf area {ic['ospf_area']}")
 
         # IS-IS interfeys parametrlari
         isis_tag = ic.get("isis_tag") or (cfg.get("isis") or {}).get("tag")
         if isis_tag:
-            if_lines.append(f" ip router isis {isis_tag}")
+            if_lines.append(f" {'ipv6' if ip_ver == 6 else 'ip'} router isis {isis_tag}")
             if ic.get("isis_p2p", True):
                 if_lines.append(" isis network point-to-point")
             if ic.get("isis_metric"):
@@ -275,125 +284,75 @@ def generate_frr_conf(router_name, config=None):
             lines += if_lines
 
     # Statik marshrutlar
-    for r in cfg.get("routes") or []:
-        lines.append(f"ip route {r['prefix']} {r['via']}")
-    if cfg.get("routes"):
+    from lab.drivers.mininet_driver import rip_frr_config, static_frr_config
+    static_conf = static_frr_config({"config": cfg})
+    if static_conf:
+        lines.extend(static_conf.strip().splitlines())
         lines.append("!")
 
     # OSPF jarayoni
     ospf_cfg = cfg.get("ospf")
     daemons = cfg.get("daemons") or []
-    if ospf_cfg or "ospfd" in daemons:
-        o = ospf_cfg or {}
+    if (ospf_cfg or "ospfd" in daemons) and ("router ospf" not in startup or ospf_cfg):
+        from lab.ospf import frr_config as ospf_frr_config
+        o = dict(ospf_cfg or {})
         rid = o.get("router_id") or cfg.get("router_id")
-        lines.append("router ospf")
-        if rid:
-            lines.append(f" ospf router-id {rid}")
-        for red in o.get("redistribute") or []:
-            lines.append(f" redistribute {red}")
-        if o.get("passive_default"):
-            lines.append(" passive-interface default")
-        for pif in o.get("passive_interfaces") or []:
-            lines.append(f" passive-interface {pif}")
-
-        nets = o.get("networks")
-        if nets:
-            for n in nets:
-                if isinstance(n, dict):
-                    lines.append(f" network {n.get('network') or n.get('prefix')} area {n.get('area', 0)}")
-                elif isinstance(n, (list, tuple)) and len(n) >= 2:
-                    lines.append(f" network {n[0]} area {n[1]}")
-                elif isinstance(n, str):
-                    if "area" in n:
-                        lines.append(f" network {n}")
-                    else:
-                        lines.append(f" network {n} area 0")
-        else:
-            # Interfeyslardan avtomatik aniqlash
-            for ifn, ic in sorted(interfaces.items()):
-                ip_val = (ic or {}).get("ip")
-                if ip_val and str(ip_val).lower() != "dhcp":
-                    try:
-                        net_obj = ipaddress.ip_interface(ip_val).network
-                        lines.append(f" network {net_obj} area 0")
-                    except ValueError:
-                        pass
-        lines.append("!")
+        if rid and not o.get("router_id"):
+            o["router_id"] = rid
+        ospf_text = ospf_frr_config({"id": 1, "config": {"interfaces": interfaces, "ospf": o, "startup": startup}})
+        # Faqat `router ospf` blokini olish (interfeys bloklari yuqorida yozilgan)
+        router_block = []
+        for ln in ospf_text.splitlines():
+            router_block.append(ln)
+            if ln == "!":
+                break
+        if not rid and len(router_block) > 1 and router_block[1].startswith(" ospf router-id "):
+            router_block.pop(1)
+        lines.extend(router_block)
 
     # BGP jarayoni
     bgp_cfg = cfg.get("bgp")
-    if bgp_cfg or "bgpd" in daemons:
-        b = bgp_cfg or {}
-        asn = b.get("asn", 65000)
-        lines.append(f"router bgp {int(asn)}")
-        rid = b.get("router_id") or cfg.get("router_id")
-        if rid:
-            lines.append(f" bgp router-id {rid}")
-        lines.append(" no bgp ebgp-requires-policy")
-        lines.append(" no bgp default ipv4-unicast")
-        for nb in b.get("neighbors") or []:
-            nb_ip = nb.get("ip")
-            remote_as = nb.get("remote_as") or asn
-            lines.append(f" neighbor {nb_ip} remote-as {int(remote_as)}")
-            lines.append(f" neighbor {nb_ip} timers connect 5")
-        lines.append(" address-family ipv4 unicast")
-        for n in b.get("networks") or []:
-            lines.append(f"  network {n}")
-        for red in b.get("redistribute") or []:
-            lines.append(f"  redistribute {red}")
-        for nb in b.get("neighbors") or []:
-            nb_ip = nb.get("ip")
-            lines.append(f"  neighbor {nb_ip} activate")
-            if nb.get("next_hop_self"):
-                lines.append(f"  neighbor {nb_ip} next-hop-self")
-        lines.append(" exit-address-family")
-        lines.append("!")
+    if (bgp_cfg or "bgpd" in daemons) and ("router bgp" not in startup or bgp_cfg):
+        from lab.bgp import frr_config as bgp_frr_config
+        b = dict(bgp_cfg or {})
+        if not b.get("router_id") and cfg.get("router_id"):
+            b["router_id"] = cfg["router_id"]
+        if not bgp_cfg and "asn" not in b:
+            b["asn"] = 65000
+        if "neighbors" in b and b["neighbors"] is not None:
+            b["neighbors"] = [
+                {**nb, "remote_as": b["asn"]} if isinstance(nb, dict) and "remote_as" not in nb and "asn" in b else nb
+                for nb in b["neighbors"]
+            ]
+        bgp_lines = bgp_frr_config(b).strip().splitlines()
+        if bgp_lines and bgp_lines[-1] == "exit":
+            bgp_lines[-1] = "!"
+        lines.extend(bgp_lines)
 
     # IS-IS jarayoni
     isis_cfg = cfg.get("isis")
-    if isis_cfg or "isisd" in daemons:
-        isc = isis_cfg or {}
-        tag = isc.get("tag", "CORE")
-        net_addr = isc.get("net", "49.0001.0000.0000.0001.00")
-        level = isc.get("level", "level-2-only")
-        lines.append(f"router isis {tag}")
-        lines.append(f" net {net_addr}")
-        lines.append(f" is-type {level}")
-        lines.append(f" metric-style {isc.get('metric_style', 'wide')}")
-        lines.append(f" lsp-gen-interval {isc.get('lsp_gen_interval', 1)}")
-        lines.append(f" spf-interval {isc.get('spf_interval', 1)}")
-        lines.append("!")
+    if (isis_cfg or "isisd" in daemons) and ("router isis" not in startup or isis_cfg):
+        from lab.isis import frr_config as isis_frr_config
+        isc = dict(isis_cfg or {})
+        isis_text = isis_frr_config({"devices": {router_name: {
+            "type": "router", "id": 1,
+            "config": {"daemons": ["isisd"], "isis": isc, "interfaces": {}},
+        }}}, router_name)
+        isis_lines = [ln for ln in isis_text.strip().splitlines() if ln != "exit"]
+        if isis_lines:
+            lines.extend(isis_lines)
+            lines.append("!")
 
     # RIP jarayoni
     rip_cfg = cfg.get("rip")
-    if (rip_cfg or "ripd" in daemons) and "router rip" not in (cfg.get("startup") or ""):
-        from lab.model import rip_timers
-        lines.append("router rip")
-        lines.append(" version 2")
-        lines.append(" no validate-source")
-        if cfg.get("rip_timers"):
-            tm = rip_timers({"config": cfg})
-            lines.append(f" timers basic {tm['update']} {tm['timeout']} {tm['garbage']}")
-        nets = (rip_cfg or {}).get("networks")
-        if nets:
-            for n in nets:
-                lines.append(f" network {n}")
-        else:
-            for ifn, ic in sorted(interfaces.items()):
-                ip_val = (ic or {}).get("ip")
-                if ip_val and str(ip_val).lower() != "dhcp":
-                    try:
-                        net_obj = ipaddress.ip_interface(ip_val).network
-                        if net_obj.version == 4:
-                            lines.append(f" network {net_obj}")
-                    except ValueError:
-                        pass
-        for red in (rip_cfg or {}).get("redistribute") or []:
-            lines.append(f" redistribute {red}")
-        lines.append("!")
+    if (rip_cfg or "ripd" in daemons) and ("router rip" not in startup or rip_cfg):
+        rip_conf = rip_frr_config({"config": {**cfg, "daemons": daemons}})
+        if rip_conf:
+            rip_lines = [ln for ln in rip_conf.strip().splitlines() if ln != "exit"]
+            lines.extend(rip_lines)
+            lines.append("!")
 
     # Custom startup
-    startup = (cfg.get("startup") or "").strip()
     if startup:
         lines.append("! Startup configuration")
         lines.append(startup)

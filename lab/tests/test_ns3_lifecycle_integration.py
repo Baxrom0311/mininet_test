@@ -41,6 +41,8 @@ class ManagerLifecycleTests(unittest.TestCase):
             child.stdout.close()
 
     def spawn(self, command, **kwargs):
+        if "lab.engines.ns3_runner" not in command:
+            return REAL_POPEN(command, **kwargs)
         script = 'import time; print(\'{"progress":0.25}\', flush=True); time.sleep(30)'
         child = REAL_POPEN([sys.executable, "-u", "-c", script], **kwargs)
         self.children.append(child)
@@ -69,6 +71,8 @@ class ManagerLifecycleTests(unittest.TestCase):
                 raise PermissionError("injected group TERM failure")
             return real_killpg(pid, signum)
         def bad_progress(command, **kwargs):
+            if "lab.engines.ns3_runner" not in command:
+                return REAL_POPEN(command, **kwargs)
             child = REAL_POPEN([sys.executable, "-u", "-c",
                                'import time; print(\'{"progress":2}\', flush=True); time.sleep(30)'], **kwargs)
             self.children.append(child)

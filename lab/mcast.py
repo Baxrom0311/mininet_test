@@ -186,12 +186,28 @@ def demo_section(net, name):
 
 
 def frr_config_lines(name, cfg, iface_names):
-    """config.pim -> vtysh buyruqlari (FRR 8.x)."""
+    """config.pim -> vtysh buyruqlari (FRR 8.x va 10.x: global 'ip pim rp' ikkalasida ishlaydi)."""
+    import ipaddress
+    cfg = cfg or {}
     pim = cfg.get("pim") or {}
-    ifs = pim.get("interfaces") or iface_names
+    if not isinstance(pim, dict):
+        raise ValueError(f"PIM config dict bo'lishi kerak: {pim!r}")
+    ifs = pim.get("interfaces") or (iface_names or [])
     lines = ["conf t"]
     if pim.get("rp"):
-        lines.append(f"ip pim rp {pim['rp']} 224.0.0.0/4")
+        try:
+            rp_ip = ipaddress.IPv4Address(str(pim["rp"]).strip())
+            if rp_ip == ipaddress.IPv4Address("0.0.0.0"):
+                raise ValueError("0.0.0.0 mumkin emas")
+        except ValueError as exc:
+            raise ValueError(f"PIM rp noto'g'ri IPv4: {pim['rp']!r} ({exc})") from exc
+        lines.append(f"ip pim rp {rp_ip} 224.0.0.0/4")
+    seen_ifs = set()
     for ifn in ifs:
-        lines += [f"interface {ifn}", "ip pim", "ip igmp", "exit"]
+        if not isinstance(ifn, str) or not ifn.strip():
+            raise ValueError(f"PIM interfeys nomi bo'sh yoki noto'g'ri: {ifn!r}")
+        ifn_clean = ifn.strip()
+        if ifn_clean not in seen_ifs:
+            seen_ifs.add(ifn_clean)
+            lines += [f"interface {ifn_clean}", "ip pim", "ip igmp", "exit"]
     return lines

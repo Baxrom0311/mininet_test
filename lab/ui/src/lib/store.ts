@@ -1,7 +1,7 @@
 /** NetLab holati (zustand). Frontend loyiha modelining asosiy manbai; tarmoq ishlayotganda
  *  har bir o'zgarish backendga ham yuboriladi (qurilma/kabel qo'shish, sozlama, ...). */
 import { create } from 'zustand'
-import { api } from './api'
+import { api, formatApiError } from './api'
 import { on } from './bus'
 import { storage } from './format'
 import { renameScenarioDevice } from './scenario'
@@ -138,8 +138,8 @@ export const running = () => !!S().status.running
 
 async function live(fn: () => Promise<unknown>, okMsg?: string, before?: Project) {
   if (!running()) return true
-  try { await fn(); if (okMsg) toast(okMsg, 'ok'); return true } catch (e: any) {
-    toast(e.message, 'error')
+  try { await fn(); if (okMsg) toast(okMsg, 'ok'); return true } catch (e: unknown) {
+    toast(formatApiError(e, 'Amal bajarilmadi'), 'error')
     try {
       const state = await api.get<{ project: Project | null; running: boolean }>('/api/net/project')
       if (state.project && state.running) {
@@ -566,15 +566,17 @@ export async function updateLink(lid: string, params?: Partial<LinkParams> | nul
 
 // ---------------- tarmoq / saqlash ----------------
 export async function startNet() {
-  const v = await api.post<{ errors: string[] }>('/api/validate', S().project)
+  let v: { errors: string[] }
+  try { v = await api.post<{ errors: string[] }>('/api/validate', S().project) }
+  catch (e: unknown) { toast(formatApiError(e, 'Tekshiruvda xatolik'), 'error'); return }
   if (v.errors.length) { toast('Loyiha xatolari:\n• ' + v.errors.slice(0, 6).join('\n• '), 'error'); return }
   set({ busy: 'Tarmoq ishga tushirilmoqda...' })
   try { set({ status: await api.post('/api/net/start', { project: S().project }) }); toast('Tarmoq ishga tushdi', 'ok') }
-  catch (e: any) { toast(e.message, 'error') } finally { set({ busy: null }) }
+  catch (e: unknown) { toast(formatApiError(e, 'Tarmoq ishga tushmadi'), 'error') } finally { set({ busy: null }) }
 }
 export async function stopNet() {
   set({ busy: "To'xtatilmoqda..." })
-  try { set({ status: await api.post('/api/net/stop') }) } catch (e: any) { toast(e.message, 'error') } finally { set({ busy: null, stats: {} }) }
+  try { set({ status: await api.post('/api/net/stop') }) } catch (e: unknown) { toast(formatApiError(e, "To'xtatishda xatolik"), 'error') } finally { set({ busy: null, stats: {} }) }
 }
 export async function saveProject(name?: string) {
   const n = name || S().project.name

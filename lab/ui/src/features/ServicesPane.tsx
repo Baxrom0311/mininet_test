@@ -28,7 +28,7 @@ import { Field, Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { DataTable } from '@/components/ui/table'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import {
   running,
   saveDeviceConfig,
@@ -111,8 +111,8 @@ export function ServicesPane({ name }: { name: string }) {
       }
       await saveDeviceConfig(name, nextCfg)
       toast(`${name}: Xizmatlar sozlamalari saqlandi`, 'ok')
-    } catch (e: any) {
-      toast(`Xato: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xato: ${formatApiError(e)}`, 'error')
     } finally {
       setSaving(false)
     }

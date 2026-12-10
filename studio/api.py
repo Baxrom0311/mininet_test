@@ -7,19 +7,18 @@ Metod nomlari studio/web/js/bridge.js dagi KONTRAKT bilan aynan mos bo'lishi
 shart. Barcha qaytish qiymatlari JSON-serializable (dict/list/son/matn).
 """
 
-import base64
 import json
 import os
 import re
 import shlex
-import subprocess
 import uuid
 import threading
 import time
+import tempfile
 
 import routing
 import topologies
-from studio.remote import RemoteJob
+from studio.remote import RemoteJob, ssh_command, ssh_transport, wsl_command
 try:
     from studio.config import load_config, save_config
 except ModuleNotFoundError:
@@ -61,12 +60,11 @@ class _StoreCache:
 #  SSH orqali masofaviy simulyatsiya boshqaruvi
 # ─────────────────────────────────────────────────────────
 class RunManager:
-    """WSL serverda light_simulation.py ni ishga tushirib, progressni kuzatadi.
+    """Run isolated simulations over native Linux SSH or Windows OpenSSH/WSL.
 
-    Barcha masofaviy buyruqlar base64-encode qilib `wsl -d <distro> -- bash -lc
-    "echo <b64> | base64 --decode | bash"` orqali yuboriladi — shu tufayli
-    cmd.exe -> wsl -> bash zanjiridagi tirnoq/qochish muammolari bo'lmaydi.
-    Server o'chiq bo'lsa, holat 'error' ga o'tadi (ilova yiqilmaydi)."""
+    Base64 payloads preserve shell quoting in both transports. The endpoint type
+    is explicit; legacy configurations continue to use WSL.
+    """
 
     def __init__(self, cfg_provider):
         self._cfg = cfg_provider
@@ -77,21 +75,24 @@ class RunManager:
     def _new_id(self, params):
         return "run_" + uuid.uuid4().hex
 
+    @staticmethod
+    def _exec_client_script(client, cfg, script, timeout=30):
+        command = ssh_command(cfg, script)
+        _, stdout, stderr = client.exec_command(command, timeout=timeout)
+        return stdout.read().decode(errors="replace"), stderr.read().decode(errors="replace")
+
     def _exec_script(self, cfg, script, timeout=30):
+        # Validate before opening a connection.
+        ssh_transport(cfg)
         client = self._ssh(cfg)
         try:
-            # The configured SSH endpoint is Windows OpenSSH launching WSL.
-            command = subprocess.list2cmdline(self._b64cmd(cfg["wsl_distro"], script))
-            _, stdout, stderr = client.exec_command(command, timeout=timeout)
-            return stdout.read().decode(errors="replace"), stderr.read().decode(errors="replace")
+            return self._exec_client_script(client, cfg, script, timeout)
         finally:
             client.close()
 
     @staticmethod
     def _b64cmd(distro, script):
-        b = base64.b64encode(script.encode()).decode()
-        return ["wsl", "-d", distro, "--", "bash", "-lc",
-                f"echo {b} | base64 --decode | bash"]
+        return wsl_command(distro, script)
 
     def _ssh(self, cfg):
         import paramiko
@@ -218,38 +219,57 @@ class RunManager:
         dest = os.path.join(repo_root, cfg["results_dir"],
                             f"{st['topology']}_{st['routing']}_seed{st['seed']}_{run_id}", "datasets")
         os.makedirs(dest, exist_ok=True)
-        remote_tar = f"/tmp/studio_ds_{run_id}.tar.gz"
+        # Independent archives prevent simultaneous imports of one run colliding.
+        archive = f"studio_ds_{run_id}_{uuid.uuid4().hex}.tar.gz"
+        remote_tar = "/tmp/" + archive
+        client = sftp = None
+        cleanup_paths = [remote_tar]
         try:
-            c = self._ssh(cfg)
-            argv = self._b64cmd(cfg["wsl_distro"],
-                                f"tar czf {shlex.quote(remote_tar)} -C {RemoteJob(run_id).data} datasets 2>/dev/null && echo TAR_OK")
-            stdin, stdout, stderr = c.exec_command(subprocess.list2cmdline(argv), timeout=120)
-            if "TAR_OK" not in stdout.read().decode(errors="replace"):
-                c.close(); return {"ok": False, "error": "Serverda datasets topilmadi"}
-            # WSL fayl tizimi -> Windows -> sftp. Oddiylik uchun WSL ichidan
-            # Windows-ko'rinadigan /mnt/c ga ko'chirib, sftp bilan olamiz.
-            win_tmp = f"/mnt/c/Users/{cfg['ssh_user']}/studio_ds_{run_id}.tar.gz"
-            argv2 = self._b64cmd(cfg["wsl_distro"], f"cp {shlex.quote(remote_tar)} {shlex.quote(win_tmp)} && echo CP_OK")
-            stdin, stdout, stderr = c.exec_command(subprocess.list2cmdline(argv2), timeout=120)
-            if "CP_OK" not in stdout.read().decode(errors="replace"):
-                c.close()
-                return {"ok": False, "error": "Dataset arxivini ko'chirish bajarilmadi"}
-            sftp = c.open_sftp()
-            local_tar = os.path.join(dest, "_import.tar.gz")
-            sftp.get(f"C:/Users/{cfg['ssh_user']}/studio_ds_{run_id}.tar.gz", local_tar)
-            sftp.close(); c.close()
-            import tarfile
-            with tarfile.open(local_tar) as tf:
-                from pathlib import PurePosixPath
-                for member in tf.getmembers():
-                    parts = PurePosixPath(member.name).parts
-                    if not parts or parts[0] != "datasets" or ".." in parts or not (member.isfile() or member.isdir()):
-                        raise ValueError("Dataset arxivida xavfli yo'l yoki fayl turi")
-                tf.extractall(os.path.dirname(dest), filter="data")
-            os.remove(local_tar)
+            mode = ssh_transport(cfg)
+            client = self._ssh(cfg)
+            out, err = self._exec_client_script(client, cfg,
+                f"tar czf {shlex.quote(remote_tar)} -C {shlex.quote(RemoteJob(run_id).data)} datasets && echo TAR_OK", 120)
+            if "TAR_OK" not in out.splitlines():
+                raise RuntimeError("Serverda datasets topilmadi: " + (err or out)[:200])
+            download_path = remote_tar
+            if mode == "wsl":
+                win_tmp = f"/mnt/c/Users/{cfg['ssh_user']}/{archive}"
+                cleanup_paths.append(win_tmp)
+                out, err = self._exec_client_script(client, cfg,
+                    f"cp {shlex.quote(remote_tar)} {shlex.quote(win_tmp)} && echo CP_OK", 120)
+                if "CP_OK" not in out.splitlines():
+                    raise RuntimeError("Dataset arxivini ko'chirish bajarilmadi: " + (err or out)[:200])
+                download_path = f"C:/Users/{cfg['ssh_user']}/{archive}"
+            sftp = client.open_sftp()
+            with tempfile.TemporaryDirectory(prefix=".studio-import-", dir=os.path.dirname(dest)) as staging:
+                local_tar = os.path.join(staging, "datasets.tar.gz")
+                sftp.get(download_path, local_tar)
+                import tarfile
+                with tarfile.open(local_tar) as tf:
+                    from pathlib import PurePosixPath
+                    for member in tf.getmembers():
+                        parts = PurePosixPath(member.name).parts
+                        if not parts or parts[0] != "datasets" or ".." in parts or not (member.isfile() or member.isdir()):
+                            raise ValueError("Dataset arxivida xavfli yo'l yoki fayl turi")
+                    tf.extractall(os.path.dirname(dest), filter="data")
             return {"ok": True, "folder": os.path.relpath(dest, repo_root)}
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        finally:
+            if sftp is not None:
+                try:
+                    sftp.close()
+                except Exception:
+                    pass
+            if client is not None:
+                try:
+                    self._exec_client_script(client, cfg,
+                        "rm -f -- " + " ".join(shlex.quote(path) for path in cleanup_paths))
+                except Exception:
+                    pass  # Cleanup must not replace the actual import error.
+                finally:
+                    client.close()
+
 
 
 # ─────────────────────────────────────────────────────────

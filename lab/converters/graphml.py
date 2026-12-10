@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
 
 from lab.converters.utils import (
     classify_device_type,
@@ -20,6 +21,10 @@ from lab.model import empty_project, validate_project
 GRAPHML_NS = "http://graphml.graphdrawing.org/xmlns"
 YFILES_NS = "http://www.yworks.com/xml/yfilescommon/1.0/graphml"
 YED_NS = "http://www.yworks.com/xml/yed/3"
+
+
+def _xml_attr(val: Any) -> str:
+    return escape(str(val), {'"': "&quot;", "'": "&apos;"})
 
 
 def export_graphml(project: Dict[str, Any]) -> str:
@@ -49,7 +54,7 @@ def export_graphml(project: Dict[str, Any]) -> str:
         '  <key id="d_port_b" for="edge" attr.name="port_b" attr.type="int"/>',
         '  <key id="d_bw" for="edge" attr.name="bw" attr.type="double"/>',
         '  <key id="d_delay" for="edge" attr.name="delay" attr.type="string"/>',
-        f'  <graph id="{clean_name}" edgedefault="undirected">',
+        f'  <graph id="{_xml_attr(clean_name)}" edgedefault="undirected">',
     ]
 
     # Node styling map (for yEd visual editor)
@@ -59,8 +64,10 @@ def export_graphml(project: Dict[str, Any]) -> str:
         "host": ("#DCFCE7", "#16A34A", "ellipse"),
         "laptop": ("#DCFCE7", "#16A34A", "ellipse"),
         "workstation": ("#DCFCE7", "#16A34A", "ellipse"),
+        "tablet": ("#DCFCE7", "#16A34A", "ellipse"),
         "ipphone": ("#DCFCE7", "#16A34A", "ellipse"),
         "smartphone": ("#DCFCE7", "#16A34A", "ellipse"),
+        "iot": ("#DCFCE7", "#16A34A", "ellipse"),
         "server": ("#FEF3C7", "#D97706", "rectangle3d"),
         "wifiap": ("#FFEDD5", "#EA580C", "hexagon"),
         "p4switch": ("#F3E8FF", "#9333EA", "diamond"),
@@ -82,18 +89,18 @@ def export_graphml(project: Dict[str, Any]) -> str:
         )
 
         lines.extend([
-            f'    <node id="{dev_name}">',
-            f'      <data key="d_label">{dev_name}</data>',
-            f'      <data key="d_type">{dev_type}</data>',
+            f'    <node id="{_xml_attr(dev_name)}">',
+            f'      <data key="d_label">{escape(str(dev_name))}</data>',
+            f'      <data key="d_type">{escape(str(dev_type))}</data>',
             f'      <data key="d_x">{x_val:.1f}</data>',
             f'      <data key="d_y">{y_val:.1f}</data>',
-            f'      <data key="d_ips">{ips_str}</data>',
+            f'      <data key="d_ips">{escape(ips_str)}</data>',
             '      <data key="d_graphics">',
             '        <y:ShapeNode>',
             f'          <y:Geometry x="{x_val:.1f}" y="{y_val:.1f}" width="65.0" height="42.0"/>',
             f'          <y:Fill color="{fill_color}" transparent="false"/>',
             f'          <y:BorderStyle color="{border_color}" type="line" width="1.5"/>',
-            f'          <y:NodeLabel alignment="center" fontFamily="Helvetica" fontSize="11" textColor="#1E293B">{dev_name}</y:NodeLabel>',
+            f'          <y:NodeLabel alignment="center" fontFamily="Helvetica" fontSize="11" textColor="#1E293B">{escape(str(dev_name))}</y:NodeLabel>',
             f'          <y:Shape type="{shape_type}"/>',
             '        </y:ShapeNode>',
             '      </data>',
@@ -115,11 +122,11 @@ def export_graphml(project: Dict[str, Any]) -> str:
         delay_val = params.get("delay", "2ms")
 
         lines.extend([
-            f'    <edge id="{lid}" source="{dev_a}" target="{dev_b}">',
+            f'    <edge id="{_xml_attr(lid)}" source="{_xml_attr(dev_a)}" target="{_xml_attr(dev_b)}">',
             f'      <data key="d_port_a">{port_a}</data>',
             f'      <data key="d_port_b">{port_b}</data>',
             f'      <data key="d_bw">{bw_val}</data>',
-            f'      <data key="d_delay">{delay_val}</data>',
+            f'      <data key="d_delay">{escape(str(delay_val))}</data>',
             '    </edge>',
         ])
 
@@ -198,21 +205,21 @@ def import_graphml(xml_str: str) -> Dict[str, Any]:
                 mapped = key_map.get(k_ref, k_ref.lower())
                 text_content = (child.text or "").strip()
 
-                if "label" in mapped or mapped == "d_label":
+                if mapped in ("label", "d_label", "name", "node_label"):
                     label_val = text_content
-                elif "type" in mapped or mapped == "d_type":
+                elif mapped in ("type", "d_type", "device_type", "node_type"):
                     type_val = text_content
-                elif "x" in mapped or mapped == "d_x":
+                elif mapped in ("x", "d_x", "pos_x"):
                     try:
                         x_val = float(text_content)
                     except ValueError:
                         pass
-                elif "y" in mapped or mapped == "d_y":
+                elif mapped in ("y", "d_y", "pos_y"):
                     try:
                         y_val = float(text_content)
                     except ValueError:
                         pass
-                elif "ips" in mapped or mapped == "d_ips":
+                elif mapped in ("ips", "d_ips", "ip"):
                     ips_val = text_content
 
                 # Check for yEd ShapeNode geometry inside data
@@ -302,22 +309,22 @@ def import_graphml(xml_str: str) -> Dict[str, Any]:
                 mapped = key_map.get(k_ref, k_ref.lower())
                 txt = (child.text or "").strip()
 
-                if "port_a" in mapped or mapped == "d_port_a":
+                if mapped in ("port_a", "d_port_a"):
                     try:
                         port_a = int(txt)
                     except ValueError:
                         pass
-                elif "port_b" in mapped or mapped == "d_port_b":
+                elif mapped in ("port_b", "d_port_b"):
                     try:
                         port_b = int(txt)
                     except ValueError:
                         pass
-                elif "bw" in mapped or mapped == "d_bw":
+                elif mapped in ("bw", "d_bw", "bandwidth"):
                     try:
                         bw_val = float(txt)
                     except ValueError:
                         pass
-                elif "delay" in mapped or mapped == "d_delay":
+                elif mapped in ("delay", "d_delay", "latency"):
                     delay_val = txt or "2ms"
 
         if port_a is None:

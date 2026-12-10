@@ -9,6 +9,7 @@ ip a, ping, traceroute va h.k.) qo'llab-quvvatlash uchun xizmat qiladi.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import shlex
 import shutil
 import subprocess
 import time
@@ -459,31 +460,59 @@ def exec_single_device(driver: Any, dev_name: str, command: str, timeout: float 
     if is_real and hasattr(driver, "net"):
         node = driver.net.get(dev_name)
         if node:
-            # Mininet routerda vtysh
-            cmd_to_run = line
+            # Mininet routerda vtysh / boshqa qurilmalar uchun argv ro'yxati (shell=False, bash -c yo'q)
+            fallback_argv = None
             if dev_type == "router" and line.startswith(("show ", "vtysh")):
-                clean_vtysh = line.replace('"', '\\"')
-                cmd_to_run = f"vtysh -N {dev_name} -c \"{clean_vtysh}\""
+                cmd_argv = ["vtysh", "-N", dev_name, "-c", line]
             elif dev_type in ("host", "server") and line in ("show ip route", "show ip routes"):
-                cmd_to_run = "ip route show"
+                cmd_argv = ["ip", "route", "show"]
             elif dev_type in ("host", "server") and line in ("show ip int brief", "show int brief"):
-                cmd_to_run = "ip -br addr show 2>/dev/null || ip addr show"
+                cmd_argv = ["ip", "-br", "addr", "show"]
+                fallback_argv = ["ip", "addr", "show"]
             elif dev_type in ("switch", "wifiap") and line == "flows":
-                cmd_to_run = f"ovs-ofctl -O OpenFlow13 dump-flows {dev_name}"
+                cmd_argv = ["ovs-ofctl", "-O", "OpenFlow13", "dump-flows", dev_name]
             elif dev_type in ("switch", "wifiap") and line == "fdb":
-                cmd_to_run = f"ovs-appctl fdb/show {dev_name}"
+                cmd_argv = ["ovs-appctl", "fdb/show", dev_name]
+            else:
+                try:
+                    cmd_argv = shlex.split(line)
+                except ValueError as e:
+                    elapsed = round((time.perf_counter() - start_t) * 1000.0, 2)
+                    return {
+                        "output": "",
+                        "error": f"Buyruq sintaksisi noto'g'ri: {e}",
+                        "returncode": 1,
+                        "elapsed_ms": elapsed,
+                        "ok": False,
+                    }
+                if not cmd_argv:
+                    elapsed = round((time.perf_counter() - start_t) * 1000.0, 2)
+                    return {
+                        "output": "",
+                        "error": "Bo'sh buyruq",
+                        "returncode": 1,
+                        "elapsed_ms": elapsed,
+                        "ok": False,
+                    }
 
-            # mnexec orqali bajarish (xavfsiz va alohida threadlar uchun mustaqil)
+            # mnexec orqali bevosita argv bilan bajarish (bash -c siz, xavfsiz)
             mnexec_path = shutil.which("mnexec")
             pid = getattr(node, "pid", None)
             if mnexec_path and pid:
                 try:
                     proc = subprocess.run(
-                        [mnexec_path, "-a", str(pid), "bash", "-c", cmd_to_run],
+                        [mnexec_path, "-a", str(pid), *cmd_argv],
                         capture_output=True,
                         text=True,
                         timeout=timeout,
                     )
+                    if proc.returncode != 0 and fallback_argv is not None:
+                        proc = subprocess.run(
+                            [mnexec_path, "-a", str(pid), *fallback_argv],
+                            capture_output=True,
+                            text=True,
+                            timeout=timeout,
+                        )
                     elapsed = round((time.perf_counter() - start_t) * 1000.0, 2)
                     return {
                         "output": proc.stdout,
@@ -507,7 +536,7 @@ def exec_single_device(driver: Any, dev_name: str, command: str, timeout: float 
 
             if hasattr(node, "cmd"):
                 try:
-                    out = node.cmd(cmd_to_run)
+                    out = node.cmd(shlex.join(cmd_argv))
                     elapsed = round((time.perf_counter() - start_t) * 1000.0, 2)
                     return {
                         "output": out or "",

@@ -146,7 +146,7 @@ def parse_cml_yaml(yaml_text: str) -> Dict[str, Any]:
 
         # 5. Default Gateway
         gw = parsed_ios.get("gateway") or node.get("gateway")
-        if gw and dev_type in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
+        if gw and dev_type in ("host", "server", "laptop", "workstation", "tablet", "ipphone", "smartphone", "iot"):
             dev_dict["config"]["gateway"] = gw
 
         # 6. Static routes
@@ -249,8 +249,10 @@ def export_cml_yaml(project: Dict[str, Any]) -> str:
         "host": "desktop",
         "laptop": "desktop",
         "workstation": "desktop",
+        "tablet": "desktop",
         "ipphone": "desktop",
         "smartphone": "desktop",
+        "iot": "desktop",
         "server": "server",
         "wifiap": "external",
         "p4switch": "external",

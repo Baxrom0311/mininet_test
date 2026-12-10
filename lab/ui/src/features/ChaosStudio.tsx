@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { type Win, useStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -111,8 +111,8 @@ export function ChaosStudio({ win }: { win?: Win }) {
         toast('Barcha xaos toxtatildi', 'ok')
       }
       await fetchStatus()
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setActionLoading(null)
     }
@@ -125,8 +125,8 @@ export function ChaosStudio({ win }: { win?: Win }) {
       await api.post<any>('/api/chaos/stop', { job_id: jobId })
       toast(`Jarayon (${jobId}) to'xtatildi`, 'info')
       await fetchStatus()
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setActionLoading(null)
     }
@@ -150,8 +150,8 @@ export function ChaosStudio({ win }: { win?: Win }) {
       })
       toast(`Link Flapping ishga tushdi: ${targetLinks.join(', ')}`, 'warn')
       await fetchStatus()
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setActionLoading(null)
     }
@@ -175,8 +175,8 @@ export function ChaosStudio({ win }: { win?: Win }) {
       })
       toast(`Latency Surge boshlandi: +${surgeDelay}ms, ${surgeLoss}% loss`, 'warn')
       await fetchStatus()
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setActionLoading(null)
     }
@@ -197,8 +197,8 @@ export function ChaosStudio({ win }: { win?: Win }) {
       })
       toast('Split-Brain bo\'linishi boshlandi! VRRP/BGP ajratildi', 'warn')
       await fetchStatus()
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setActionLoading(null)
     }
@@ -221,8 +221,8 @@ export function ChaosStudio({ win }: { win?: Win }) {
       })
       toast('Chaos Monkey bo\'roni ishga tushdi!', 'warn')
       await fetchStatus()
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setActionLoading(null)
     }

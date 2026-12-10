@@ -234,14 +234,47 @@ def validate(project):
     return errors
 
 
+def _vrrp_int(raw, field, lo, hi):
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)) or (isinstance(raw, str) and not raw.strip().lstrip("+-").isdigit()):
+        raise ValueError(f"VRRP {field} butun son bo'lishi kerak: {raw!r}")
+    iv = int(raw)
+    if not lo <= iv <= hi:
+        raise ValueError(f"VRRP {field} {lo}..{hi} oralig'ida bo'lishi kerak: {iv}")
+    return iv
+
+
 def frr_config(dev):
     """FRR vtysh konfiguratsiyasi (VRRPv3)."""
     lines = []
-    for e in (dev.get("config") or {}).get("vrrp") or []:
-        v = int(e["vrid"])
-        lines += [f"interface {e['iface']}", f" vrrp {v} version 3", f" vrrp {v} priority {_prio(e)}",
-                  f" vrrp {v} advertisement-interval {int(e.get('advert_ms', 1000))}",
-                  f" vrrp {v} ip {ipaddress.ip_interface(e['vip']).ip}"]
+    seen = set()
+    for e in ((dev or {}).get("config") or {}).get("vrrp") or []:
+        if not isinstance(e, dict):
+            raise ValueError(f"VRRP yozuvi dict bo'lishi kerak: {e!r}")
+        ifn = e.get("iface")
+        if not isinstance(ifn, str) or not ifn.strip():
+            raise ValueError(f"VRRP iface bo'sh yoki noto'g'ri: {ifn!r}")
+        ifn = ifn.strip()
+        if "vrid" not in e:
+            raise ValueError("VRRP vrid talab qilinadi")
+        v = _vrrp_int(e["vrid"], "vrid", 1, 255)
+        if (ifn, v) in seen:
+            raise ValueError(f"VRRP {ifn} vrid {v} takrorlangan")
+        seen.add((ifn, v))
+        prio = _vrrp_int(e.get("priority", 100), "priority", 1, 254)
+        advert = _vrrp_int(e.get("advert_ms", 1000), "advert_ms", 10, 40950)
+        raw_vip = e.get("vip")
+        if not raw_vip or isinstance(raw_vip, bool):
+            raise ValueError(f"VRRP vip noto'g'ri: {raw_vip!r}")
+        try:
+            vip_ip = ipaddress.ip_interface(str(raw_vip).strip()).ip
+            if vip_ip.is_unspecified:
+                raise ValueError("unspecified IP mumkin emas")
+        except ValueError as exc:
+            raise ValueError(f"VRRP vip noto'g'ri: {raw_vip!r} ({exc})") from exc
+        ip_kw = "ipv6" if vip_ip.version == 6 else "ip"
+        lines += [f"interface {ifn}", f" vrrp {v} version 3", f" vrrp {v} priority {prio}",
+                  f" vrrp {v} advertisement-interval {advert}",
+                  f" vrrp {v} {ip_kw} {vip_ip}"]
         lines.append(f" {'no ' if e.get('preempt', True) is False else ''}vrrp {v} preempt")
         lines.append("exit")
     return "\n".join(lines) + "\n"

@@ -124,3 +124,8 @@
   color: color-mix(in srgb, var(--warn) 82%, var(--text));
   line-height: 1.5;
 }
+
+/* Author layout rules must not override hidden transport-specific fields. */
+.settings-wrap .field[hidden] {
+  display: none;
+}

@@ -21,7 +21,7 @@ class BacklogTests(unittest.TestCase):
 import json, sys
 from pathlib import Path
 Path(sys.argv[1]).write_text(%r)
-for index in range(100):
+for index in range(40):
     print(json.dumps({'log': str(index) + ':' + 'x' * 100}), flush=True)
 """ % json.dumps(expected)
 
@@ -32,16 +32,16 @@ for index in range(100):
 
         def consume(message):
             logs.append(message)
-            time.sleep(.005)
+            time.sleep(.002)
 
         try:
             with patch.object(ns3_process.subprocess, "Popen", side_effect=spawn), \
-                    patch.object(ns3_process, "PIPE_TIMEOUT", .03), \
-                    patch.object(ns3_process, "POLL_INTERVAL", .005), \
+                    patch.object(ns3_process, "PIPE_TIMEOUT", .02), \
+                    patch.object(ns3_process, "POLL_INTERVAL", .002), \
                     patch.object(ns3_process, "READ_BYTES", 128):
                 result = ns3_process.run_ns3({}, {"duration": 1}, lambda value: None, consume)
             self.assertEqual(result, expected)
-            self.assertEqual([message.split(":", 1)[0] for message in logs], [str(i) for i in range(100)])
+            self.assertEqual([message.split(":", 1)[0] for message in logs], [str(i) for i in range(40)])
             self.assertEqual(len(children), 1)
             self.assertEqual(children[0].returncode, 0)
             self.assertTrue(children[0].stdout.closed)

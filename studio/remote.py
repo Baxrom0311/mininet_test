@@ -1,7 +1,32 @@
 """Shell protocol for isolated remote runs; all user paths are shell-quoted."""
 
+import base64
 import re
+import subprocess
 import shlex
+
+
+def ssh_transport(cfg):
+    # Configurations written before transport selection always targeted WSL.
+    mode = cfg.get("ssh_transport", "wsl")
+    if mode not in ("linux", "wsl"):
+        raise ValueError("SSH server turi: linux yoki wsl")
+    return mode
+
+
+def wsl_command(distro, script):
+    if not isinstance(distro, str) or not distro.strip():
+        raise ValueError("WSL distributivi kiritilmagan")
+    encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    return ["wsl", "-d", distro, "--", "bash", "-lc",
+            f"printf %s {encoded} | base64 --decode | bash"]
+
+
+def ssh_command(cfg, script):
+    if ssh_transport(cfg) == "wsl":
+        return subprocess.list2cmdline(wsl_command(cfg.get("wsl_distro"), script))
+    encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    return "bash -lc " + shlex.quote(f"printf %s {encoded} | base64 --decode | bash")
 
 
 class RemoteJob:

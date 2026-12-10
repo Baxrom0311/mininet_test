@@ -38,7 +38,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import {
   loadProject,
   type Win,
@@ -201,8 +201,8 @@ export function InternetObservatoryStudio({ win }: InternetObservatoryStudioProp
       loadProject(projectData, true)
       setTimeout(canvasApi.fit, 80)
       toast('⚡ Mini-Internet topologiyasi muvaffaqiyatli yuklandi!', 'ok')
-    } catch (e: any) {
-      toast(`Yuklashda xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Yuklashda xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setLoadingTemplate(false)
     }

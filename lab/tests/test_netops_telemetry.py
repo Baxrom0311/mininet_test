@@ -138,6 +138,37 @@ class TestPrometheusExporter(unittest.TestCase):
         self.assertIn('netlab_tcp_cwnd_packets{dst="10.0.2.20",src="10.0.1.10",stream="10.0.1.10:5000->10.0.2.20:80"} 42', out)
         self.assertIn('netlab_tcp_rtt_seconds{dst="10.0.2.20",src="10.0.1.10",stream="10.0.1.10:5000->10.0.2.20:80"} 0.0155', out)
 
+    def test_metrics_with_custom_telemetry_manager_and_live_queues(self):
+        from lab.telemetry.manager import TelemetryManager
+
+        mgr = TelemetryManager()
+        mgr.queue_tracker.simulate_sample(
+            dev="pc1-eth1",
+            node="pc1",
+            kind="fq_codel",
+            backlog_packets=14,
+            backlog_bytes=21000,
+            dropped=5,
+        )
+        mgr.ingest_tcp_sample(
+            TCPInfoSample(
+                src_ip="10.0.1.11",
+                src_port=5050,
+                dst_ip="10.0.2.21",
+                dst_port=443,
+                snd_cwnd=24,
+                rtt_ms=12.0,
+                bytes_acked=65536,
+                total_retrans=1,
+                timestamp=200.0,
+            )
+        )
+        out = generate_metrics(self.ospf_proj, telemetry_manager=mgr)
+        self.assertIn('netlab_queue_depth_packets{dst="s1",link="l1",qdisc="fifo",src="pc1"} 14', out)
+        self.assertIn('netlab_queue_depth_bytes{dst="s1",link="l1",src="pc1"} 21000', out)
+        self.assertIn('netlab_queue_drops_total{dst="s1",link="l1",src="pc1"} 5', out)
+        self.assertIn('netlab_tcp_cwnd_packets{dst="10.0.2.21",src="10.0.1.11",stream="10.0.1.11:5050->10.0.2.21:443"} 24', out)
+
 
 class TestAnsibleExporter(unittest.TestCase):
     """Tests for Ansible playbooks and roles bundle generator."""

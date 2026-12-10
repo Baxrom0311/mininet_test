@@ -287,7 +287,7 @@ class TestScaleEngineRestApi(unittest.TestCase):
 
             # Missing node error
             r_err1 = client.post("/api/geo/scale/cli", json={"command": "show ip route"})
-            self.assertEqual(r_err1.status_code, 400)
+            self.assertEqual(r_err1.status_code, 422)  # pydantic: majburiy maydon yo'q
 
             # Nonexistent node error
             r_err2 = client.post("/api/geo/scale/cli", json={"node": "nonexistent_node", "command": "show ip route"})

@@ -257,6 +257,10 @@ class ChaosManager:
         duration_s: float = 30.0,
     ) -> Dict[str, Any]:
         """Tanlangan kabellarni har interval_s soniyada uzib/ulab turadi."""
+        if not 0.01 <= float(interval_s) <= 3600:
+            raise ValueError("interval_s 0.01..3600 soniya oralig'ida bo'lishi kerak")
+        if not 0 <= float(duration_s) <= 86400:
+            raise ValueError("duration_s 0..86400 soniya oralig'ida bo'lishi kerak")
         all_links = self._get_project_links()
         if not all_links:
             raise ValueError("Loyihada kabellar mavjud emas! Avval topologiyani yarating yoki ishga tushiring.")
