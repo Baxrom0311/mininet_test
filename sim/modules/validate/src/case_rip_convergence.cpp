@@ -497,6 +497,13 @@ ValidationCase rip_convergence_case() {
     c.opnet_scenario = "NLRIP5";
     c.opnet_probe = "NLRIP5";
     c.opnet_record_gstats = false;
+    // Two preferences the reference run cannot do without. MEASURED 2026-12-10: an unknown
+    // `-name value` pair on the batch runner's command line becomes a model preference, which is
+    // where op_ima_sim_attr_get looks, so a simulation attribute really is settable from a batch
+    // run. Without the first the reference's RIP stops scheduling updates at 65 s and never ages
+    // a route, which is its shipped default and would make the whole measurement window silent;
+    // without the second no router writes its forwarding table anywhere a batch run can read.
+    c.opnet_sim_attrs = {{"RIP Sim Efficiency", "0"}, {"IP Routing Table Export/Import", "1"}};
     c.opnet_note =
         "The reference scenario is built by an EMA program, not in the GUI: `nlrip.em.c` under "
         "~/netlab-oracles/opnet/ema/ writes NLRIP5.nt.m and NLRIP5.pb.m into the model directory. "

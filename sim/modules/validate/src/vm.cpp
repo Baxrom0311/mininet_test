@@ -208,6 +208,18 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
                     "global statistic, otherwise it records no vectors and there is nothing to export");
     if (!req.probe_file.empty() && req.record_gstats)
         return fail(Errc::InvalidArgument, "a probe file and record-every-global-statistic are mutually exclusive");
+    for (const auto& [name, value] : req.sim_attrs) {
+        if (name.empty())
+            return fail(Errc::InvalidArgument, "a simulation attribute with no name");
+        // The pair is handed to cmd.exe as -"<name>" <value>, so neither half may carry a quote
+        // of its own and the value may not be empty (the runner would read the next flag as the
+        // value and the whole command line would shift by one).
+        if (name.find('"') != std::string::npos || value.find('"') != std::string::npos)
+            return fail(Errc::InvalidArgument,
+                        "simulation attribute '" + name + "' or its value contains a double quote");
+        if (value.empty())
+            return fail(Errc::InvalidArgument, "simulation attribute '" + name + "' has no value");
+    }
     for (const auto& p : req.patterns)
         if (p.find(',') != std::string::npos)
             return fail(Errc::InvalidArgument,
@@ -229,6 +241,11 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
     const std::string selection = req.probe_file.empty() ? std::string("gstats") : ("probe=" + req.probe_file);
     char window[80];
     std::snprintf(window, sizeof window, "%.17g:%.17g", req.warmup_s, req.duration_s);
+    std::string sim_attrs;
+    for (const auto& [name, value] : req.sim_attrs) {
+        if (!sim_attrs.empty()) sim_attrs += ' ';
+        sim_attrs += "-\"" + name + "\" " + value;
+    }
     std::vector<fs::path> out;
     for (std::uint64_t seed : req.seeds) {
         const fs::path file = req.staging_dir / ("seed-" + std::to_string(seed) + ".txt");
@@ -241,7 +258,8 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
                                             file.string(),
                                             std::to_string(opt.run_timeout_s),
                                             selection,
-                                            window};
+                                            window,
+                                            sim_attrs};
         auto r = run_command(argv, opt.run_timeout_s + 60);
         if (!r) return std::unexpected(r.error());
         if (r->timed_out)
@@ -301,6 +319,7 @@ Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& refe
     req.warmup_s = c.warmup_s;
     req.probe_file = c.opnet_probe;
     req.record_gstats = c.opnet_record_gstats;
+    req.sim_attrs = c.opnet_sim_attrs;
     req.mode = ExportMode::VectorData;
     req.staging_dir = reference_root / c.id / "staging";
     for (const auto& m : mappings) req.patterns.push_back(m.opnet_pattern);
@@ -318,6 +337,14 @@ Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& refe
     ref->meta.emplace_back("captured-by", "netlab-validate capture-reference");
     ref->meta.emplace_back("statistic-selection", selection_of(c));
     ref->meta.emplace_back("case-duration", std::to_string(c.duration_s) + " s");
+    if (!c.opnet_sim_attrs.empty()) {
+        std::string attrs;
+        for (const auto& [name, value] : c.opnet_sim_attrs) {
+            if (!attrs.empty()) attrs += ", ";
+            attrs += name + " = " + value;
+        }
+        ref->meta.emplace_back("simulation-attributes", attrs);
+    }
     const fs::path file = reference_file(reference_root, c.id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, file); !r) return std::unexpected(r.error());
     return file;

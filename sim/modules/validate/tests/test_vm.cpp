@@ -262,6 +262,25 @@ TEST_CASE("a fetch request is checked before anything is started", "[validate][v
     auto r2 = fetch_opnet_exports(no_selection, o);
     REQUIRE_FALSE(r2.has_value());
     CHECK(r2.error().message.find("statistic selection") != std::string::npos);
+
+    // A simulation attribute becomes -"<name>" <value> on the batch runner's command line, so a
+    // quote in either half or an empty value would shift the whole command line by one argument
+    // and the run would be a different run than the one the case declares.
+    FetchRequest quoted = ok;
+    quoted.sim_attrs = {{"RIP \"Sim\" Efficiency", "0"}};
+    auto r3 = fetch_opnet_exports(quoted, o);
+    REQUIRE_FALSE(r3.has_value());
+    CHECK(r3.error().message.find("double quote") != std::string::npos);
+
+    FetchRequest no_value = ok;
+    no_value.sim_attrs = {{"RIP Sim Efficiency", ""}};
+    auto r4 = fetch_opnet_exports(no_value, o);
+    REQUIRE_FALSE(r4.has_value());
+    CHECK(r4.error().message.find("no value") != std::string::npos);
+
+    FetchRequest no_name = ok;
+    no_name.sim_attrs = {{"", "0"}};
+    CHECK_FALSE(fetch_opnet_exports(no_name, o).has_value());
 }
 
 TEST_CASE("the whole capture path works against a test double of the scripts", "[validate][vm]") {
@@ -396,6 +415,38 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     INFO(probe->output);
     CHECK(probe->output.find("op_runsim.exe") != std::string::npos);
 
+    // A case's simulation attributes reach the batch runner and are recorded in the staging
+    // header. MEASURED 2026-12-10: an unknown -name value pair on this runner's command line
+    // becomes a model preference, which is where op_ima_sim_attr_get finds a simulation
+    // attribute, so this is how a scenario configured by one can be captured at all. The two in
+    // this check are rip-convergence's own: without the first the reference's RIP goes silent at
+    // 65 s, and without the second no router writes its forwarding table anywhere a batch run
+    // can read it.
+    {
+        auto with_attrs = run_command({(tools / "fetch_reference.sh").string(), "NLRIP5", "1", "330.005",
+                                       "vector_data", "RIP.Traffic Sent (bits/sec)", "/dev/null", "900",
+                                       "probe=NLRIP5", "150.005:330.005",
+                                       "-\"RIP Sim Efficiency\" 0 -\"IP Routing Table Export/Import\" 1"},
+                                      30);
+        REQUIRE(with_attrs.has_value());
+        INFO(with_attrs->output);
+        CHECK(with_attrs->exit_code == 0);
+        // On the command line, after everything the harness itself sets...
+        const auto run_at = with_attrs->output.find("op_runsim.exe");
+        const auto attr_at = with_attrs->output.find("-\"RIP Sim Efficiency\" 0");
+        const auto export_at = with_attrs->output.find("-\"IP Routing Table Export/Import\" 1");
+        const auto probe_at = with_attrs->output.find("-probe \"NLRIP5\"");
+        REQUIRE(run_at != std::string::npos);
+        REQUIRE(attr_at != std::string::npos);
+        REQUIRE(export_at != std::string::npos);
+        REQUIRE(probe_at != std::string::npos);
+        CHECK(probe_at < attr_at);
+        CHECK(attr_at < export_at);
+        // ... and in the staging header, so a capture can be audited for them.
+        CHECK(with_attrs->output.find("#@sim_attrs -\"RIP Sim Efficiency\" 0 "
+                                      "-\"IP Routing Table Export/Import\" 1") != std::string::npos);
+    }
+    // Without them the line carries no stray preference and the header no stray key.
     const std::string fetch_sh = (tools / "fetch_reference.sh").string();
     auto fetch = run_command({fetch_sh, "proj-mm1", "1001", "2000", "vector_data",
                               "...sink.Traffic Sink.End-to-End Delay (seconds);...sink.Traffic Sink.Traffic Received "
@@ -419,6 +470,7 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     // runner collects no vectors at all and the export would be empty.
     CHECK(fetch->output.find("-record_gstats TRUE") != std::string::npos);
     CHECK(fetch->output.find("#@selection gstats") != std::string::npos);
+    CHECK(fetch->output.find("#@sim_attrs") == std::string::npos);
     // MEASURED 2026-12-09: both `-ov_file` and the converter's `m` preference are result-set
     // *names* resolved against the model directory, not paths. Given a path the run completes and
     // writes no container at all, so the conversion fails after the simulation has been paid for.

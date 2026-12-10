@@ -3,7 +3,7 @@
 # text, into a staging file our parser understands.
 #
 # usage: fetch_reference.sh <net_name> <seed> <duration_s> <mode> <patterns> <out_file> \
-#                           [timeout_s] [selection] [window]
+#                           [timeout_s] [selection] [window] [sim_attrs]
 #
 #   net_name    the scenario identifier the batch runner takes (<project>-<scenario>)
 #   seed        the seed to run
@@ -30,6 +30,14 @@
 #               header. The series export is deliberately *not* clipped: the harness reduces it
 #               over the window itself and needs the sample before the window start for a
 #               time average.
+#   sim_attrs   simulation attributes for the run, already in command-line form:
+#               -"<name>" <value>, space separated. They are appended to the batch runner's
+#               command line verbatim and recorded in the staging header as #@sim_attrs, because
+#               a scenario configured by a simulation attribute is a different scenario without
+#               it: `RIP Sim Efficiency` 0 is the difference between a RIP run whose update chain
+#               lasts the whole simulation and one that goes silent at 65 s. MEASURED 2026-12-10:
+#               an unknown -name value pair on this runner's command line becomes a model
+#               preference, which is where op_ima_sim_attr_get finds it.
 #
 # NETLAB_DRY_RUN=1 prints the batch commands instead of running them, which is how the command
 # construction is tested without a VM.
@@ -56,6 +64,7 @@ out_file="$6"
 timeout="${7:-1800}"
 selection="${8:-}"
 window="${9:-}"
+sim_attrs="${10:-}"
 
 case "$selection" in
   probe=?*)
@@ -157,6 +166,8 @@ if [ -n "$probe_file" ]; then
 else
   run_cmd="$run_cmd -record_gstats TRUE"
 fi
+# The case's own simulation attributes, last so that nothing above can be overridden by accident.
+[ -n "$sim_attrs" ] && run_cmd="$run_cmd $sim_attrs"
 
 # --- step 2: the conversion ----------------------------------------------------------------------
 # MEASURED 2026-12-10: `-vector_patterns` takes exactly ONE pattern per invocation of the
@@ -256,7 +267,7 @@ if [ "$NETLAB_DRY_RUN" = "1" ]; then
   nl_vm "$clean_cmd" 60
   printf 'OUT> %s\n' "$out_file"
   printf 'HEADER>\n'
-  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window"
+  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window" "$sim_attrs"
   exit 0
 fi
 
@@ -301,7 +312,7 @@ done
 
 mkdir -p "$(dirname -- "$out_file")" || nl_die "cannot create the output directory for $out_file"
 {
-  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window"
+  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window" "$sim_attrs"
   # Strip the carriage returns the VM adds; keep everything else byte for byte. Several
   # single-statistic exports concatenate into exactly the layout of one multi-statistic export.
   i=1

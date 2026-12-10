@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "netlab/validate/reduction.hpp"
@@ -105,6 +106,15 @@ struct ValidationCase {
     // module matches nothing.
     std::string opnet_probe;
     bool opnet_record_gstats = false;
+    // Simulation attributes the reference run has to be given, as (name, value) pairs; each one
+    // becomes a `-"<name>" <value>` preference on the batch runner's command line. A case whose
+    // model is configured by a simulation attribute cannot be captured without them, and the
+    // difference is not subtle: `RIP Sim Efficiency` 0 is what separates a RIP scenario whose
+    // update chain runs for the whole simulation from one that goes silent at 65 s, and
+    // `IP Routing Table Export/Import` 1 is what makes every router write its forwarding table
+    // into the run's OT report at all. They are part of the case definition because they are part
+    // of the scenario, and the staging file records them so that a capture can be audited.
+    std::vector<std::pair<std::string, std::string>> opnet_sim_attrs;
     std::string opnet_note;
 
     Window window() const;
