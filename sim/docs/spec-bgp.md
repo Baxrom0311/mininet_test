@@ -622,9 +622,10 @@ if conn is none:
     if dup is not none:
         conn = new connection record (remote_addr, dup.neighbor_as_number,
                                       the passive TCP handle)
+        conn.peer_id = ++next_avail_peer_id      # the speaker's counter, never reused
         copy dup's policy, send-community, next-hop-self and filter settings into conn
         if dup.state == Idle:
-            remove dup from the connection list and destroy its child process
+            remove dup from the connection list BY ITS LIST INDEX and destroy its child
             # otherwise the periodic scan would keep re-awakening IDLE duplicates
         conn.tcp_connection_id  = conn_id
         conn.locally_initiated  = false
@@ -641,6 +642,22 @@ if conn is none:
 So **an inbound session is accepted only from an address that is already configured as a
 neighbour**; there is no "listen to anybody" mode. **VERIFIED** `[bgp.c]`, `[log.h]`
 (`bgp_unmatched_connection_request_received_warn`).
+
+Two details of that pseudo-code are easy to get wrong, and both matter:
+
+- **every** connection record, configured or accepted, takes its `peer_id` from the speaker's
+  `next_avail_peer_id` counter, which is pre-incremented and never reused. Peer ids are the key for
+  `bgp_conn_info_from_peer_id_get` (a child reports its withdrawals with its own peer id as the
+  interrupt code, §3.4), for a route's `local_adv_receive_peer_id`, for the source-peer skip of
+  §9.12 and for the Adj-RIB-Out ownership test of §9.11. Anything derived from the *current* size
+  of the connection list would be reused, because records are removed -- here and in §3.7 --
+  and two live connections sharing an id silently attribute one peer's routes and withdrawals to
+  the other. **VERIFIED** `[bgp.c]` (`bgp_ptc_mem_create`, `bgp_sv_init`).
+- the Idle duplicate is removed **by its position in the connection list**, which the lookup that
+  found it returned. It is not looked up again by its TCP connection id: that id is
+  `TCPC_CONN_ID_UNSPEC` on a record whose own active open never got a connection, so a second
+  record in the same state would be matched and destroyed instead. **VERIFIED** `[bgp.c]`
+  (`bgp_connection_exists` returns the index, and `op_prg_list_remove` takes it).
 
 ### 3.7 `Open Confirm` (every other TCP indication)
 

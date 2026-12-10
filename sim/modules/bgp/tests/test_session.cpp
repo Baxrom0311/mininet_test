@@ -391,3 +391,71 @@ TEST_CASE("20.10 test 66 a connection closed by collision resolution never retri
     CHECK(t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS) == 1);
     CHECK(t.net.stat_events("r2", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS) == 1);
 }
+
+TEST_CASE("3.6 peer ids stay unique across collisions and reaped connections") {
+    // Three routers in a full mesh: every node opens to two peers AND accepts two inbound opens,
+    // every one of those four collides, and the losers are reaped in `Open Confirm` (3.7). An
+    // accepted connection must therefore take its id from a counter that never goes backwards:
+    // taking `conn_list.size()` hands the same id to two live connections as soon as one record
+    // has been removed, and the id is the key for `conn_by_peer_id` (the child's report code),
+    // for a route's `local_adv_receive_peer_id`, for the source-peer skip in propagation and for
+    // the Adj-RIB-Out ownership test -- so a duplicate silently attributes one peer's routes and
+    // withdrawals to another.
+    BgpNet net;
+    const std::vector<std::tuple<std::string, std::string, AsNumber, std::string>> rows = {
+        {"r1", "10.0.0.1", 65001, "192.168.1.0/24"},
+        {"r2", "10.0.0.2", 65002, "192.168.2.0/24"},
+        {"r3", "10.0.0.3", 65003, "192.168.3.0/24"},
+    };
+    for (const auto& [name, addr, as, net_stmt] : rows) {
+        BgpSetup s = speaker_setup(as, {net_stmt});
+        s.config.router.start_time = 1.0;
+        for (const auto& [other, other_addr, other_as, unused] : rows) {
+            (void)unused;
+            if (other == name) continue;
+            s.config.neighbors.push_back(peer_row(other_addr, other_as));
+        }
+        net.add(name, addr, std::move(s));
+    }
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.link("r2", "r3", SimTime::from_ms(10));
+    net.link("r1", "r3", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(120.0));
+
+    for (const auto& [name, addr, as, net_stmt] : rows) {
+        (void)addr;
+        (void)as;
+        (void)net_stmt;
+        INFO("at " << name);
+        LocalSystemInfo* l = net.local(name);
+        REQUIRE(l != nullptr);
+        CHECK(net.established(name) == 2);
+        // The invariant that makes a duplicate impossible: every connection record this speaker
+        // ever created took one id from the monotonic counter, and the counter never went back.
+        // `conn_list.size()` as an id breaks exactly this -- the list shrinks when a record is
+        // reaped, so the next accepted connection is handed an id that is already in use.
+        SpeakerRuntime* rt = net.speaker(name);
+        REQUIRE(rt != nullptr);
+        CHECK(rt->children_created > l->conn_list.size());  // some were reaped
+        CHECK(rt->next_peer_id - BGPC_INITIAL_PEER_ID == static_cast<int>(rt->children_created));
+        std::vector<int> ids;
+        for (const ConnInfoPtr& c : l->conn_list) ids.push_back(c->peer_id);
+        std::vector<int> sorted = ids;
+        std::sort(sorted.begin(), sorted.end());
+        CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
+        // And every id resolves to the one connection that owns it.
+        for (int id : ids) {
+            const ConnInfo* found = l->conn_by_peer_id(id);
+            REQUIRE(found != nullptr);
+            CHECK(found->peer_id == id);
+            CHECK(std::count(ids.begin(), ids.end(), id) == 1);
+        }
+        // Every peer-learned route belongs to a live connection.
+        for (const RteEntryPtr& e : l->loc_rib.routes()) {
+            if (e->local_adv_receive_peer_id < BGPC_INITIAL_PEER_ID) continue;
+            CHECK(l->conn_by_peer_id(e->local_adv_receive_peer_id) != nullptr);
+        }
+    }
+    CHECK(net.net().errors().empty());
+}

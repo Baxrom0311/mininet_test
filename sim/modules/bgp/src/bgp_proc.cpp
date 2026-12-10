@@ -310,7 +310,6 @@ void Bgp::create_children() {
     if (rt_ == nullptr) return;
     LocalSystemInfo& local = rt_->local;
     const BgpConfig& cfg = rt_->setup.config;
-    int next_peer_id = BGPC_INITIAL_PEER_ID;
     for (std::size_t row = 0; row < cfg.neighbors.size(); ++row) {
         const NeighborConfig& nbr = cfg.neighbors[row];
         if (nbr.address.is_unspecified()) {
@@ -335,7 +334,7 @@ void Bgp::create_children() {
         conn->keepalive_timer_sec = effective_keepalive_timer(local.router, nbr);
         conn->connect_retry_timer_value = local.router.connect_retry_timer;
         conn->fast_external_fallover = local.router.fast_external_fallover;
-        conn->peer_id = next_peer_id++;
+        conn->peer_id = rt_->next_peer_id++;
         conn->locally_initiated = true;
         if (nbr.allow_own_as_number) conn->flags |= BGPC_CONN_FLAG_ALLOW_AS_IN;
         if (nbr.as_override) conn->flags |= BGPC_CONN_FLAG_AS_OVERRIDE;
@@ -645,6 +644,20 @@ void Bgp::neighbor_connection_delete(int tcp_conn_id) {
     }
 }
 
+void Bgp::neighbor_connection_delete(const ConnInfo* which) {
+    if (rt_ == nullptr || which == nullptr) return;
+    auto& list = rt_->local.conn_list;
+    for (auto it = list.begin(); it != list.end(); ++it) {
+        if (it->get() != which) continue;
+        if ((*it)->bgp_connection_prohandle.valid()) {
+            (void)op_pro_destroy((*it)->bgp_connection_prohandle);
+            ++rt_->children_destroyed;
+        }
+        list.erase(it);
+        return;
+    }
+}
+
 // The withdrawals a child parked in the shared record, and the propagation that follows (3.4).
 void Bgp::collect_child_withdrawals(ConnInfo& conn) {
     if (rt_ == nullptr) return;
@@ -759,14 +772,18 @@ void Bgp::open_indication_enter() {
         af->default_originate_policy = dup->af_info_array[f]->default_originate_policy;
         conn->af_info_array[f] = std::move(af);
     }
-    conn->peer_id = dup->peer_id;
+    // A fresh id from the speaker's counter, as `bgp_ptc_mem_create` allocates one for every
+    // record it builds. It must never be `conn_list.size()`: connections ARE removed (just below,
+    // and in `open_confirm_enter`), so the size is not monotonic, and two live connections
+    // sharing an id would make `conn_by_peer_id` answer with whichever comes first in the list --
+    // silently attributing one peer's routes, withdrawals and child reports to another.
+    conn->peer_id = rt_->next_peer_id++;
     if (dup->bgp_connection_state == ConnState::Idle) {
-        // Otherwise the periodic scan would keep re-awakening IDLE duplicates (3.6).
-        const int dup_tcp_id = dup->tcp_connection_id;
-        conn->peer_id = dup->peer_id;
-        neighbor_connection_delete(dup_tcp_id);
-    } else {
-        conn->peer_id = static_cast<int>(local.conn_list.size());
+        // Otherwise the periodic scan would keep re-awakening IDLE duplicates (3.6). By
+        // IDENTITY: `dup` is in hand as a pointer, and its tcp_connection_id can still be the
+        // unset -1 (an active open that never got a connection), which would match whichever
+        // other connection also carries -1 and destroy a healthy session instead.
+        neighbor_connection_delete(dup);
     }
     conn->tcp_connection_id = conn_id;
     // The accepted connection is the listening TCB, so it carries the passive open's key; the

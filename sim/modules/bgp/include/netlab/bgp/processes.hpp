@@ -91,6 +91,12 @@ struct SpeakerRuntime {
     std::size_t passive_rearms = 0;
     std::size_t children_created = 0;
     std::size_t children_destroyed = 0;
+    // 3.6: peer ids come from one monotonically increasing counter and are never reused, because
+    // a route's `local_adv_receive_peer_id`, a child's report code and the Adj-RIB-Out ownership
+    // test are all keyed on them. The reference's counter is pre-incremented, so its first
+    // configured peer is 1 and ours is 0; nothing outside the module reads the value, and both
+    // satisfy the ">= BGPC_INITIAL_PEER_ID means a real peer" test.
+    int next_peer_id = BGPC_INITIAL_PEER_ID;
     std::size_t scan_passes = 0;
     // 12.4: how many of those passes got past the "the FIB changed within one scan period"
     // early-out and actually walked the `network` routes and the neighbour list.
@@ -169,6 +175,9 @@ private:
     ConnInfo* duplicate_connection_find(netaddr::Ipv4Address remote_bgp_id, bool locally_initiated);
     void neighbor_connection_close(ConnInfo& conn);
     void neighbor_connection_delete(int tcp_conn_id);
+    // 3.6: the same by identity, for the inbound-open path, where the record to remove is in hand
+    // as a pointer and its tcp_connection_id may still be the unset -1.
+    void neighbor_connection_delete(const ConnInfo* which);
     void create_children();
     // 5.5: installs the connection's MRAI send event, as a procedure call that invokes the child.
     void install_mrai_hook(const ConnInfoPtr& conn);
