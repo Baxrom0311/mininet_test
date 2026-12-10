@@ -123,9 +123,16 @@ module.
 
 ## 7. Validation against the reference simulator (status 2026-12-10, second session)
 
-`sim/validation` has one Ethernet case, `eth-coax-bus-csmacd`: four stations on one 10Base2
-coaxial segment built through `EthBuilder`, at a deliberately collision-free operating point so
-that all four compared numbers are exact.
+`sim/validation` has two Ethernet cases, both on one 10Base2 coaxial segment built through
+`EthBuilder`:
+
+* `eth-coax-bus-csmacd`: four stations at a deliberately collision-free operating point, so that
+  all four compared numbers are exact. Every one of them agrees with the reference simulator.
+* `eth-coax-collisions`: six stations per segment at two LOADED operating points (about 30 % and
+  69 % of the channel), where deference, collisions, the backoff, the jam and the retransmission
+  limit all fire. The traffic that is offered and the traffic that is carried agree to within
+  0.3 %; the collision count, the attempts per frame and - at the loaded point - the frame delay
+  do not. That is issue **E-V6** below, and it is a defect of ours.
 
 **The Ethernet layer is now compared with the reference simulator.** The comparable scenario
 exists on its side - built by an EMA program rather than in the GUI, which is what closed E-V1 -
@@ -181,8 +188,8 @@ What this does and does not establish:
   to it (s0 is addressed by nobody and its `Traffic Received` is never written on either side);
 * it does **not** establish anything about the contention mechanisms. Backoff, the jam signal, the
   collision counter and the deference timer are not exercised at an operating point that is
-  collision-free by construction. That is the next case and it needs no new tooling: the scenario
-  builder takes the interarrival as an argument, so the loaded point is one command on each side;
+  collision-free by construction. **That is now the second Ethernet case, `eth-coax-collisions`,
+  and it found a real disagreement: issue E-V6 below;**
 * and it does **not** establish that the two sides write these statistics at the same *times*. Four
   numbers agreeing over a window is not the same claim as four signals agreeing, and the raw
   series - which the probe route gives us now - says they do not. See E-V5.
@@ -297,6 +304,107 @@ model and its probe list into the simulator's model directory. The recipe is in
 `sim/docs/validation.md` section 13 and in the case's `opnet_note`; it is parameterised, so the
 loaded operating point (lower `interval_s`) is now one command away rather than another GUI
 session.
+
+### Issue E-V6 (open, OURS): two stations that DEFER to the same frame usually do not collide
+
+Found by `eth-coax-collisions`, the loaded coaxial case (2026-12-10). It is the first disagreement
+with the reference simulator that **changes a compared number**, and it is large: at the two
+operating points the case measures, our stations collide **6.7 and 6.4 times less often** than the
+reference's, and at the loaded point our mean frame delay is **2.6 times smaller**.
+
+#### What was measured
+
+Twenty paired seeds on each side, window [5, 30) s, six stations per segment, 1000-byte payloads,
+one 10 Mbit/s coaxial segment per operating point. Reference numbers from
+`sim/validation/reference/eth-coax-collisions/opnet.ref`:
+
+| quantity (probed station) | offered load | reference | ours | ours / reference |
+|---|---|---|---|---|
+| collisions in the window | 29.7 % | 221.75 | 33.15 | **0.149** |
+| collisions in the window | 69.2 % | 3753.75 | 582.1 | **0.155** |
+| transmission attempts per frame | 29.7 % | 1.1469 | 1.0222 | 0.98 of the 1.0 floor, i.e. 15 % of the excess |
+| transmission attempts per frame | 69.2 % | 2.0822 | 1.1678 | 16 % of the excess over 1 |
+| mean frame delay | 29.7 % | 1.00551 ms | 0.99360 ms | 0.988 |
+| mean frame delay | 69.2 % | 4.5054 ms | 1.7000 ms | **0.377** |
+| offered payload in the window | 29.7 % | 11.964 Mbit | 11.933 Mbit | 0.997 |
+| offered payload in the window | 69.2 % | 27.731 Mbit | 27.759 Mbit | 1.001 |
+| carried payload in the window | 29.7 % | 11.971 Mbit | 12.005 Mbit | 1.003 |
+| carried payload in the window | 69.2 % | 27.888 Mbit | 27.944 Mbit | 1.002 |
+
+The last four rows are the control and they agree: the two simulators are offered and carry the
+same traffic to within a fifth of a percent. So the difference is not in the generators, not in the
+frame geometry and not in the medium's capacity - it is in the contention machinery itself.
+
+Note the shape of the delay difference. At 29.7 % the two agree to 1.2 %, because at a light load
+almost every frame finds the medium free and the delay is nearly the frame time. At 69.2 % they
+differ by a factor of 2.6, because that is where deference, collision and backoff decide the
+answer. A single light operating point would have shown nothing; this is the argument for a case
+that sweeps.
+
+#### Isolating it
+
+Three scenarios, each three stations on one segment with a constant 10 ms interarrival, run for
+200 periods. s0 fires first; the other two fire 400 us later, in the middle of s0's 820.8 us
+frame, so both of them find the medium busy, both defer, and both are released one interframe gap
+after it goes free. The only difference between the three is where the taps are.
+(`sim/modules/validate/tests/test_case_eth_coax_collisions.cpp`, tag `[isolation]`.)
+
+| geometry | collisions per frame at each deferring station |
+|---|---|
+| the two deferring stations EQUIDISTANT from the transmitter (taps 0 and 2, transmitter at tap 1, 150 ns each way) | **1.677** |
+| the three taps at the SAME place (zero propagation) | **0** |
+| transmitter at tap 0, deferring stations at taps 1 and 2, so the nearer one lies BETWEEN the other two | **0** |
+
+1.677 is right: when exactly two stations start at the same instant they collide, each backs off by
+`uniform{0 .. 2^k - 1}` slots after its k-th attempt, and they collide again exactly when they draw
+the same number, so the expected number of collisions one of them records per forced event is
+`1 + 1/2 + (1/2)(1/4) + (1/2)(1/4)(1/8) + ... = 1.6416`. A separate check in the same file shows
+that two stations whose *generators* fire at the same instant also collide 1.64 times per frame.
+
+So the MAC's collision detection, the jam, the backoff window and the retransmission counter are
+all correct. What is wrong is narrower than any of them.
+
+#### The cause
+
+A deferring station is released by its own deference-off self interrupt, one interframe gap after
+the carrier left its tap. The other station's carrier is signalled to it through the medium's
+per-tap busy statistic wire **with no propagation delay**, so when the carrier arrives at exactly
+the instant the deference expires, both events carry the same simulation time and our event order -
+`(time, priority, source module, sequence)` - decides which wins. The carrier wins, the station
+defers again, and the collision never happens.
+
+Two geometries reach that tie, and neither is exotic:
+
+* **the taps are at the same place** - zero distance, so the carrier is there the moment it is
+  emitted;
+* **the earlier-released station lies between the transmitter and the later one**. On a line this is
+  exact arithmetic rather than a coincidence: if Z transmits and X and Y defer with X nearer, then X
+  is released `d(Z,X) + IFS` after the frame ends and its carrier reaches Y `d(X,Y)` later, while Y
+  is released at `d(Z,Y) + IFS`. The two instants are equal precisely when
+  `d(Z,Y) = d(Z,X) + d(X,Y)`, which on a line is every pair on the same side of Z.
+
+With six taps in a line that is a large share of the deferring pairs, which is the order of
+magnitude the capture measured.
+
+What the model should do instead: a station cannot sense a carrier that has not reached it, and at
+the instant it does reach it both stations are already transmitting - in 802.3 the collision is the
+defining event of that instant, not something a tie-break may avoid. The fix is a strict ordering
+rule: a carrier that appears at exactly the instant a station's deference expires must not suppress
+that station's transmission. It belongs in `eth_defer_v2` / `EthernetMac`'s DEF_WAIT handling (or
+in the medium's busy signalling, which could carry the per-tap propagation delay the reception
+boundaries already carry), with the ethernet module's own tests.
+
+#### Why it is not fixed here
+
+Fixing a model so that a comparison looks better is the one thing the validation harness exists to
+prevent, and this was found by a comparison. The defect is quantified, isolated to a three-station
+scenario and pinned by characterisation tests that fail loudly the moment the behaviour changes;
+the fix is the ethernet module's work, under its own test suite, and it should be judged against
+802.3 and against the isolation above rather than against the reference simulator's numbers.
+
+Expect the fix to move more than the collision counter. Collisions lengthen busy periods, which
+makes further stations defer, which produces further collisions, so the frame delay at the loaded
+point - 2.6x apart today - is downstream of the same cause.
 
 ### Issue E-V2 (withdrawn): local statistics ARE capturable, and as raw samples
 

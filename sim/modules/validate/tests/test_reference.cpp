@@ -161,6 +161,15 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         // (the time a TCP transfer takes) must not acquire an invented reference number just to
         // keep this check simple, and it must not be omitted silently either: the file has to say
         // which statistics it leaves out, and this is where that is enforced.
+        //
+        // Most cases declare nothing, because a closed form covers all of their statistics.
+        // `eth-coax-collisions` is the opposite extreme and the reason the rule is worth having:
+        // it has a closed form for its two offered-load controls and for nothing else, because
+        // 1-persistent CSMA/CD with a Poisson offered process has none for the collision count,
+        // the attempts per frame, the carried load or the frame delay. Inventing one - a textbook
+        // saturation-throughput approximation, say - would have been the dishonest way to keep
+        // this check simple; leaving those eight out silently is the other dishonest way, and the
+        // declaration is what makes them visible in the file instead.
         const std::string unprovable = ref.meta_value("no-closed-form");
         std::size_t declared_unprovable = 0;
         for (const auto& t : c.stats) {
@@ -184,7 +193,7 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Analytic);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(analytic_files == 5);
+    CHECK(analytic_files == 6);
 }
 
 // A captured reference is only comparable against the window and the run length it was reduced
@@ -224,7 +233,7 @@ TEST_CASE("every shipped captured reference declares the window and run length i
             CHECK(e.samples.size() >= 2);
         }
     }
-    CHECK(captured_files == 2);  // eth-coax-bus-csmacd and tcp-transfer
+    CHECK(captured_files == 3);  // eth-coax-bus-csmacd, eth-coax-collisions and tcp-transfer
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {

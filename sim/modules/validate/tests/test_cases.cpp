@@ -70,6 +70,18 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
             p.at("server_service_s_per_byte") * p.at("file_bytes") > 0.200 ? 1.0 : 0.0;
         out["server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count"] =
             1.0 + ack_of_request + data_segments + 1.0 + 1.0;
+    } else if (c.id == "eth-coax-collisions") {
+        // ONLY the two offered-load controls have a closed form. The MAC is handed one payload per
+        // generator firing and the generator is Poisson with mean `interval`, so the window's sum
+        // of `Ethcoax.Load (bits/sec)` has expectation payload x window / interval. The four
+        // contention quantities of each segment - the collision count, the carried load, the
+        // attempts per frame and the frame delay - have NO closed form for 1-persistent CSMA/CD
+        // with a Poisson offered process, and a textbook approximation must not be promoted to a
+        // reference here (see sim/validation/cases/eth-coax-collisions.md).
+        const double payload = p.at("payload_bits");
+        const double window = c.duration_s - c.warmup_s;
+        out["a2.mac|Ethcoax.Load (bits/sec)|sum"] = payload * window / p.at("interval_a_s");
+        out["b2.mac|Ethcoax.Load (bits/sec)|sum"] = payload * window / p.at("interval_b_s");
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -83,6 +95,34 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
 // not simply omit one: the test below checks that the analytic file covers every statistic
 // except exactly these, so a statistic that quietly lost its reference number is a failure.
 std::map<std::string, std::string> no_closed_form(const ValidationCase& c) {
+    if (c.id == "eth-coax-collisions") {
+        // Eight of its ten: the two offered loads are the only closed forms in the case, and the
+        // four contention quantities of each segment have none for 1-persistent CSMA/CD with a
+        // Poisson offered process. The textbook channel efficiencies 1/(1 + 5a) and 1/(1 + 2ae)
+        // are approximations to the SATURATION throughput, which is a different quantity, so none
+        // of these may be given a value - they rest on the reference simulator alone, and their
+        // invariants (a delay floor of frame_time + one tap spacing, attempts >= 1, every one of
+        // the three larger on the loaded segment) are checked arithmetically instead.
+        std::map<std::string, std::string> out;
+        for (const char* seg : {"a2.mac", "b2.mac"}) {
+            const std::string s(seg);
+            out[s + "|Ethcoax.Traffic Received (bits/sec)|sum"] =
+                "the carried load would equal the offered load only if nothing were ever "
+                "discarded, and the captured attempts statistic reaches the 16-attempt limit at "
+                "the loaded point, so that equality is a bound and not a closed form";
+            out[s + "|Ethcoax.Collision Count|sum"] =
+                "the number of collisions a station takes part in under 1-persistent CSMA/CD with "
+                "a Poisson offered process; this is the quantity the case exists to compare, and "
+                "no closed form produces it";
+            out[s + "|Ethcoax.Transmission Attempts|mean"] =
+                "the attempts a frame costs follow from the backoff draws of every station on the "
+                "segment; above 1 here, exactly 1 in the collision-free sibling case";
+            out[s + "|Ethcoax.Delay (sec)|mean"] =
+                "the local frame delay contains the queueing, the deference and every backoff, so "
+                "only its floor (frame time + one tap spacing) is derivable";
+        }
+        return out;
+    }
     if (c.id != "tcp-transfer") return {};
     return {
         {"client.app|Harness.Transfer Response Time (sec)|mean",
@@ -124,8 +164,9 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
     const CaseCatalogue cat = builtin_cases();
     std::vector<std::string> ids;
     for (const auto& c : cat.all()) ids.push_back(c.id);
-    CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "ip-forward-chain",
-                                          "mm1-queue", "ptp-link-throughput-delay", "tcp-transfer"});
+    CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "eth-coax-collisions",
+                                          "ip-forward-chain", "mm1-queue", "ptp-link-throughput-delay",
+                                          "tcp-transfer"});
     std::size_t ready = 0, pending = 0;
     for (const auto& c : cat.all()) {
         INFO(c.id);
@@ -163,7 +204,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 5);
+    CHECK(ready == 6);
     CHECK(pending == 1);
     CHECK(cat.find("no-such-case") == nullptr);
 }
@@ -183,8 +224,8 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
             CHECK(c.blocked_by.find("module") != std::string::npos);
         }
     }
-    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "eth-coax-bus", "mm1-queue", "nlm",
-                                                      "ptp-link", "tcp-transfer"});
+    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "eth-coax-bus", "eth-coax-collisions", "mm1-queue",
+                                                      "nlm", "ptp-link", "tcp-transfer"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -225,7 +266,7 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 16);
+    CHECK(checked == 18);  // 16 + the two offered-load controls of eth-coax-collisions
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",
