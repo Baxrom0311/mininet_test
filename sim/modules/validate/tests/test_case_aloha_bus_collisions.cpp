@@ -169,11 +169,18 @@ TEST_CASE("the ALOHA capture is paired with our seeds and sized the bands", "[va
         const std::string key = t.key.to_string();
         INFO(key);
         const ReferenceEntry& e = *entry(*b.opnet, key);
-        // Paired replications: one reference run per seed of ours, the same seeds in the same
-        // order. Unpaired samples would still compare, but the claim would read stronger than it is.
+        // Paired replications: one reference run per seed of ours, and exactly those seeds. The
+        // comparison is on the SORTED lists, because `write_reference` emits a statistic's samples
+        // in seed order and this case's list is deliberately not ascending (it is the digits of e),
+        // so the file's order is not the case's order and neither is wrong. What matters is that
+        // the two sets are equal - an unpaired sample would still compare, but the claim would read
+        // stronger than it is.
         std::vector<std::uint64_t> seeds;
         for (const auto& [seed, v] : e.samples) seeds.push_back(seed);
-        CHECK(seeds == c.seeds);
+        std::sort(seeds.begin(), seeds.end());
+        std::vector<std::uint64_t> want = c.seeds;
+        std::sort(want.begin(), want.end());
+        CHECK(seeds == want);
         const Spread s = spread_of(e);
         REQUIRE(s.n == c.seeds.size());
         CHECK(s.sd > 0.0);  // nothing here is deterministic, on either side
@@ -299,7 +306,11 @@ TEST_CASE("E-V9: our bus link throughput counts transmissions, the receiver coun
     constexpr double kRate = 1e6;
     constexpr std::uint64_t kBits = 1024;
     constexpr double kPeriod = 0.004;
-    constexpr double kDuration = 1.0;
+    // 1.0005 s rather than 1 s: the last of s2's transmissions starts at 999.000 ms and ends at
+    // 1000.024 ms, so a 1 s run would leave one reception unclosed and every count below one short
+    // (measured: 749 instead of 750). The half-millisecond closes it and starts nothing new - the
+    // next scheduled start is s0's at 1001.000 ms.
+    constexpr double kDuration = 1.0005;
     const double starts[3] = {0.001, 0.0015, 0.003};
 
     netmodel::Network net(7);
