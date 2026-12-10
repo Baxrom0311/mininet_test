@@ -460,6 +460,65 @@ TEST_CASE("adding a silent station behind another does not move the first one's 
     CHECK(with == without);
 }
 
+TEST_CASE("each receiver draws its bit errors from its own stream",
+          "[wireless][determinism][review]") {
+    // The receiver-side `error` stage draws from `WirelessShared::rx_rng(radio)`. If that were one
+    // shared generator instead of one per receiver channel, adding a THIRD listener that also
+    // draws would shift the second one's draws and change which of its frames decode. So: one
+    // sender broadcasting at the measured range cliff, one listener, and then a second listener
+    // at the same range added behind it. The first listener's accept/reject pattern must not move.
+    //
+    // The earlier "silent station" test cannot show this: it parks the extra station at 100 km,
+    // where the bit-error rate saturates at 1 and `sample_bit_errors` returns without drawing at
+    // all. At 900 m the stage really draws, every reception.
+    std::uint64_t rejected_seen = 0;
+    auto run = [&rejected_seen](bool with_third, std::uint64_t seed) {
+        Scenario s(seed, 1, 1);
+        StationOptions a;
+        a.address = 1;
+        a.position = Position{0, 0, 0};
+        a.data_rate_bps = 11'000'000.0;
+        a.traffic_destination = kBroadcastAddr;  // broadcast: nobody acknowledges, nothing feeds back
+        // A short frame, so the chance of it arriving with no bit error at all is a coin flip
+        // rather than zero: with 8184 payload bits at this range every single frame is rejected
+        // and the measurement cannot see a changed draw at all.
+        a.packet_size = "constant (200)";
+        a.interarrival = "constant (0.002)";
+        a.start_time = 0.1;
+        (void)s.b().add_station("sender", a);
+
+        StationOptions listener;
+        listener.address = 2;
+        listener.position = Position{900, 0, 0};
+        listener.data_rate_bps = 11'000'000.0;
+        listener.with_traffic_stack = false;
+        const StationNode first = s.b().add_station("listener", listener);
+        if (with_third) {
+            StationOptions third = listener;
+            third.address = 3;
+            third.position = Position{0, 900, 0};  // same range, so it draws just as often
+            (void)s.b().add_station("third", third);
+        }
+        REQUIRE(s.n().run_until(SimTime::from_seconds(1.0)).has_value());
+        const RadioReceiver* rx = s.rx_of(first);
+        REQUIRE(rx != nullptr);
+        rejected_seen = rx->rejected();
+        std::ostringstream out;
+        out << rx->accepted() << '/' << rx->rejected();
+        return out.str();
+    };
+    const std::string without = run(false, 19);
+    // A rejection means the error stage really drew: the bit-error rate at this range is above
+    // zero (below it `sample_bit_errors` returns without touching the generator) and below one.
+    REQUIRE(rejected_seen > 0);
+    // And the quantity being compared is RNG-driven at all - without this the equality below
+    // could hold for a reason that has nothing to do with streams.
+    REQUIRE(run(false, 23) != without);
+    // The actual claim: a third listener drawing from its own stream leaves the first one's
+    // accept/reject pattern exactly where it was.
+    CHECK(run(true, 19) == without);
+}
+
 TEST_CASE("a WirelessShared cannot be silently reused for a second run",
           "[wireless][determinism][review]") {
     // WirelessShared holds per-run state: the radio registry, the receiver-group cache, every
