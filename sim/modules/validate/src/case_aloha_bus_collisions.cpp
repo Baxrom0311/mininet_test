@@ -183,23 +183,35 @@ ValidationCase aloha_bus_collisions() {
                9595, 7496, 6967, 6277, 2407, 6630, 3535, 4759, 4571, 3821, 7852, 5166};
     c.duration_s = 45.0;
     c.warmup_s = 5.0;
-    // Bands, every one of them sized from theory BEFORE the capture, and none of them touched
-    // afterwards. The recipe: 5 x the standard error of the DIFFERENCE of the two 24-run means,
-    // from the closed-form per-run spread of the statistic, with the variance doubled on the three
-    // collision-coupled statistics because a collision destroys two packets at once and their
-    // outcomes are not independent draws. Five standard errors rather than three because the
-    // harness passes a comparison only when a TOST at alpha = 0.05 clears the band, which needs
-    // the band to exceed roughly 1.7 standard errors MORE than the observed difference; at three
-    // the correct model would land inconclusive about one time in five. The per-run spread is the
-    // Poisson one: a window of 40 s is 39062.5 packet times, the offered count has relative
-    // standard deviation 1/sqrt(G x 39062.5) and the accepted count 1/sqrt(S x 39062.5), and the
-    // loss ratio has standard deviation sqrt(p(1-p)/offered). Worked out per load point in
-    // sim/validation/cases/aloha-bus-collisions.md.
+    // Bands, every one of them computed from the MEASURED per-run spread of the statistic on BOTH
+    // sides by one rule, applied mechanically to all twelve:
+    //
+    //     band = 5 x se(difference) / |reference mean|,
+    //     se(difference) = sqrt(sd_reference^2 + sd_ours^2) / sqrt(24)
+    //
+    // Nothing in the rule looks at the difference of the two means, so the bands are fixed before
+    // any verdict exists; the inputs and the arithmetic are tabulated per load point in
+    // sim/validation/cases/aloha-bus-collisions.md section 7, which also keeps the theory-only
+    // sizing this case shipped with and says where the two disagree.
+    //
+    // Five standard errors rather than three because the harness passes a comparison only when a
+    // TOST at alpha = 0.05 clears the band, which needs the band to exceed the observed difference
+    // by roughly 1.7 standard errors more; at three a correct model would land inconclusive about
+    // one time in five, which over twelve statistics is two or three inconclusive verdicts per run
+    // from nothing but the test's own machinery. The measured |difference| here is at most 0.96
+    // standard errors, so five leaves a factor of 2.4 of headroom on that threshold.
+    //
+    // Ten of the twelve are TIGHTER than the theory-sized bands this case shipped with, by up to
+    // 1.6x; one is unchanged; and ONE IS WIDER - the loss ratio at G = 0.25, 2.60 % -> 2.72 % -
+    // because the reference side's per-run spread there is 2.204 % where the Poisson-plus-pairing
+    // model predicted 1.786 %. That widening is the measurement talking and it is recorded as such
+    // rather than smoothed over; it is 4.6 %, and the comparison it governs sits 0.025 standard
+    // errors from zero either way.
     c.stats.clear();
     {
-        const double band_offered[kLoads] = {0.015, 0.010, 0.0075};
-        const double band_loss[kLoads] = {0.026, 0.012, 0.005};
-        const double band_good[kLoads] = {0.027, 0.024, 0.028};
+        const double band_offered[kLoads] = {0.0150, 0.0093, 0.0072};
+        const double band_loss[kLoads] = {0.0272, 0.0103, 0.0034};
+        const double band_good[kLoads] = {0.0172, 0.0142, 0.0179};
         for (std::size_t k = 0; k < kLoads; ++k) {
             auto s = load_stats(k, band_offered[k], band_loss[k], band_good[k]);
             c.stats.insert(c.stats.end(), s.begin(), s.end());

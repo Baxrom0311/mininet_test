@@ -298,46 +298,235 @@ that theory asks for are between 0.4% and 2.8%, which is a real claim about ever
 they would be half as tight again, and 60 would cost 2.5x the VM time for a 1.6x improvement that
 no statistic here needs.
 
-## 7. The bands, sized from theory before the capture
+## 7. The bands, each one re-derived from the measured spread
 
-Every band was computed from the closed-form per-run spread **before a single reference number was
-read**, and none was touched afterwards. The recipe:
+A band in this case is not a round number and not a judgement about which quantity matters. Every
+one of the twelve is **computed from the per-run spread of that statistic on both sides**, by one
+rule applied mechanically:
 
-> band = 5 x se(difference of the two 24-run means), from the closed-form per-run standard
-> deviation, with the **variance doubled** on the three collision-coupled statistics.
+> band = 5 x se(difference of the two 24-run means) / |reference mean|,
+> se(difference) = sqrt(sd_reference^2 + sd_ours^2) / sqrt(24)
 
-Three parts, each with a reason:
+This is the rule `eth-coax-collisions` uses, with 5 standard errors in place of its 3 for the
+reason in the third bullet below. Nothing in it looks at the *difference* of the two means, so the
+bands are fixed before any verdict exists; what follows is the arithmetic, with its inputs.
+
+| load | statistic | sd reference | sd ours | se(difference) | 5 x se | **band** | theory-only band it replaces |
+|---|---|---|---|---|---|---|---|
+| `G = 0.25` | offered (control) | 1.1460 % | 0.9137 % | 0.2992 % | 1.4959 % | **1.50 %** | 1.5 % |
+| | loss ratio | 2.2040 % | 1.4976 % | 0.5439 % | 2.7196 % | **2.72 %** | 2.6 % |
+| | accepted packets / bits | 1.2983 % | 1.0608 % | 0.3422 % | 1.7112 % | **1.72 %** | 2.7 % |
+| `G = 0.5` | offered (control) | 0.6452 % | 0.6335 % | 0.1846 % | 0.9228 % | **0.93 %** | 1.0 % |
+| | loss ratio | 0.6191 % | 0.7918 % | 0.2052 % | 1.0259 % | **1.03 %** | 1.2 % |
+| | accepted packets / bits | 0.9124 % | 1.0480 % | 0.2836 % | 1.4182 % | **1.42 %** | 2.4 % |
+| `G = 1` | offered (control) | 0.5792 % | 0.4003 % | 0.1437 % | 0.7186 % | **0.72 %** | 0.75 % |
+| | loss ratio | 0.2667 % | 0.1918 % | 0.0671 % | 0.3353 % | **0.34 %** | 0.5 % |
+| | accepted packets / bits | 1.3786 % | 1.0783 % | 0.3573 % | 1.7863 % | **1.79 %** | 2.8 % |
+
+Every band is the rule's own value rounded **up** to two decimal places, so no declared band is
+ever below the measurement that produced it. The accepted packets and the accepted bits are one
+series scaled by 1024, so they have one relative spread and one band.
+
+**Ten of the twelve are tighter than before, one is unchanged, and one is wider.** The case first
+shipped with bands sized from the closed-form per-run spread alone, before a reference number
+existed - the Poisson/binomial sizing of the next subsection. The capture, and our own 24 runs,
+then said what the spreads actually are:
+
+* the **accepted counts** are much less variable than the sizing assumed, at all three loads
+  (1.30 / 0.91 / 1.38 % on the reference side against 1.83 / 1.66 / 1.93 % predicted). The
+  variance-doubling argument - a collision destroys two packets at once, so the per-reception
+  outcomes are paired - overstates the effect on the *accepted* count, which is why those three
+  bands tighten by 1.6x, 1.7x and 1.6x;
+* the **loss ratio at `G = 0.25`** goes the other way: its reference-side spread is **2.204 %**
+  where the same model predicted 1.786 %, so the rule asks for 2.72 % and the band is **widened
+  from 2.60 %**. That is the one widening in this case and it is written down because it is a
+  widening: it is 4.6 %, it is forced by a measurement rather than chosen, and the comparison it
+  governs sits 0.025 standard errors from zero either way, so no verdict in the case turns on it.
+
+### The theory-only sizing the measurement replaced, and why it is kept
+
+It is kept because it was written and committed before the capture, and because the comparison
+between it and the measurement is the interesting part. The recipe was: 5 x se(difference) from the
+closed-form per-run standard deviation, with the variance doubled on the three collision-coupled
+statistics.
 
 * **The per-run spread is the Poisson one.** The window is 39062.5 packet times. The offered count
   is a Poisson count, so its relative standard deviation is `1/sqrt(G x 39062.5)`; the accepted
   count is a thinned Poisson count, so it is `1/sqrt(S x 39062.5)`; the loss ratio is a binomial
   proportion, `sqrt(p(1-p)/offered)`. A band tighter than this would reject the two generators for
-  being random.
+  being random. **Measured against it**: the offered-count spread came out at 1.146 / 0.645 /
+  0.579 % against 1.012 / 0.716 / 0.506 % predicted, each within 1.0 standard error of the sd
+  estimate itself (`sd/sqrt(2(n-1))`, which is 0.15 / 0.11 / 0.08 % at n = 24). The generators on
+  both sides are Poisson, as the control claims.
 * **The variance is doubled on the loss ratio and the two accepted counts.** A collision destroys
   at least two packets at once, so the per-reception outcomes are not independent draws; pairing
-  doubles the variance of the count of losses to first order. The control is not inflated: its
-  value is exact by work conservation.
+  doubles the variance of the count of losses to first order. **Measured against it**: it is about
+  right for the loss ratio at the two heavier loads (0.619 and 0.267 % against 0.776 and 0.286 %
+  predicted) and wrong in both directions elsewhere - too small at `G = 0.25` and too large on
+  every accepted count. The first-order pairing argument is not a usable predictor here, which is
+  the reason the shipped bands are measured and not derived.
 * **Five standard errors, not three.** The harness passes a comparison when a TOST at `alpha =
   0.05` clears the band, which needs the band to exceed the observed difference by about 1.7
   standard errors. At three standard errors a perfectly correct model would land *inconclusive*
   about one time in five, which with twelve statistics would mean two or three inconclusive
-  verdicts per run from nothing but the test's own machinery.
+  verdicts per run from nothing but the test's own machinery. **Measured**: the largest
+  |difference| of the twelve is 0.956 standard errors, so five leaves a factor of 2.4 of headroom
+  on the 1.7 the test needs, and every one of the twelve TOSTs clears its band with `p < 1e-4`.
 
-| load | statistic | per-run rel. sd | se(difference) | 5 x se | band used |
-|---|---|---|---|---|---|
-| `G = 0.25` | offered (control) | 1.012% | 0.292% | 1.461% | **1.5%** |
-| | loss ratio | 1.786% | 0.516% | 2.578% | **2.6%** |
-| | accepted packets / bits | 1.834% | 0.529% | 2.647% | **2.7%** |
-| `G = 0.5` | offered (control) | 0.716% | 0.207% | 1.033% | **1.0%** |
-| | loss ratio | 0.777% | 0.224% | 1.122% | **1.2%** |
-| | accepted packets / bits | 1.662% | 0.480% | 2.398% | **2.4%** |
-| `G = 1` | offered (control) | 0.506% | 0.146% | 0.730% | **0.75%** |
-| | loss ratio | 0.286% | 0.083% | 0.413% | **0.5%** |
-| | accepted packets / bits | 1.929% | 0.557% | 2.784% | **2.8%** |
+`tests/test_case_aloha_bus_collisions.cpp` re-derives a bound for every band from the captured
+sample alone - `5 x sd_reference / (|mean| sqrt(24))` is a true lower bound on five standard errors
+of the difference whatever our spread is - so no band can later be widened or quietly rounded
+without the test saying so. The upper bound it checks, 10 standard errors of the reference mean, is
+where `5 x sqrt(1 + (sd_ours/sd_reference)^2)` sits for these twelve (6.05 to 8.12) plus room for
+our spread to move.
 
-`se(difference) = per-run sd x sqrt(2/24)`, the two sides being independent 24-run samples with the
-same per-run spread.
+These bands are narrow enough to be worth stating and nowhere near wide enough to hide the defect
+the case was built to look for: E-V6's pattern on this scenario would move the loss ratio at
+`G = 1` from 0.86 to about 0.13, which is **248 bands**.
 
-These bands are wide enough that a correct model passes and narrow enough to be worth stating, and
-they are nowhere near wide enough to hide the defect the case was built to look for: E-V6's pattern
-on this scenario would move the loss ratio at `G = 1` from 0.86 to about 0.13, which is 170 bands.
+## 8. The verdict: three sides, twelve numbers, and they all agree
+
+`netlab-validate run aloha-bus-collisions`, 24 paired seeds a side, window `[5, 45)` s:
+
+```
+summary: 12 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error
+```
+
+The comparison the harness takes is **ours against the capture**; the closed form is the third
+column, and is also checked on its own - `tests/test_cases.cpp` recomputes all twelve from the
+case's own parameters, and a run against a reference tree holding only `analytic.ref` reports the
+same `12 pass, 0 fail`. All three sides in one table, with the per-run relative standard deviation
+of each sample beside its mean:
+
+| load | statistic | closed form | reference (sd) | ref vs cf | ours (sd) | ours vs cf | **ours vs ref** | band |
+|---|---|---|---|---|---|---|---|---|
+| `G = 0.25` | offered (control) | 9765.625 | 9778.42 (1.146 %) | +0.131 % | 9759.62 (0.914 %) | -0.061 % | **-0.192 %** | 1.50 % |
+| | loss ratio | 0.390937 | 0.390095 (2.204 %) | -0.215 % | 0.390041 (1.498 %) | -0.229 % | **-0.014 %** | 2.72 % |
+| | accepted packets | 5947.88 | 5962.30 (1.298 %) | +0.242 % | 5952.79 (1.061 %) | +0.083 % | **-0.160 %** | 1.72 % |
+| | accepted bits | 6090631.4 | 6105400.2 (1.298 %) | +0.242 % | 6095658.7 (1.061 %) | +0.083 % | **-0.160 %** | 1.72 % |
+| `G = 0.5` | offered (control) | 19531.25 | 19517.75 (0.645 %) | -0.069 % | 19544.79 (0.634 %) | +0.069 % | **+0.139 %** | 0.93 % |
+| | loss ratio | 0.629042 | 0.629375 (0.619 %) | +0.053 % | 0.629089 (0.792 %) | +0.007 % | **-0.045 %** | 1.03 % |
+| | accepted packets | 7245.27 | 7232.81 (0.912 %) | -0.172 % | 7249.00 (1.048 %) | +0.051 % | **+0.224 %** | 1.42 % |
+| | accepted bits | 7419158.2 | 7406397.8 (0.912 %) | -0.172 % | 7422976.0 (1.048 %) | +0.051 % | **+0.224 %** | 1.42 % |
+| `G = 1` | offered (control) | 39062.5 | 39091.00 (0.579 %) | +0.073 % | 39050.13 (0.400 %) | -0.032 % | **-0.105 %** | 0.72 % |
+| | loss ratio | 0.862390 | 0.863457 (0.267 %) | +0.124 % | 0.862909 (0.192 %) | +0.060 % | **-0.064 %** | 0.34 % |
+| | accepted packets | 5375.38 | 5336.94 (1.379 %) | -0.715 % | 5353.50 (1.078 %) | -0.407 % | **+0.310 %** | 1.79 % |
+| | accepted bits | 5504390.9 | 5465029.9 (1.379 %) | -0.715 % | 5481984.0 (1.078 %) | -0.407 % | **+0.310 %** | 1.79 % |
+
+Three things in that table, in order of how much they are worth:
+
+* **The two simulators agree to 0.31 % on every number**, worst case, and the worst case is an
+  accepted count at the load where collisions destroy 86 % of the traffic. The largest |difference|
+  of the twelve is **0.956 standard errors** of the difference and the smallest is 0.025; every
+  TOST clears its band with `p < 1.4e-4`, and the difference tests give `p` between 0.46 and 0.98,
+  which is what two samples of one quantity look like.
+* **Both simulators agree with the closed form**, to 0.72 % on their side and 0.41 % on ours. The
+  largest closed-form residual on either side is the accepted count at `G = 1`, and section 1 shows
+  it to be the declared order-`G/N` approximation of the ALOHA formula rather than a property of
+  either model: it survives conditioning on each run's own offered count, and it is the same sign
+  on both sides - `-0.72 %` on theirs against `-0.41 %` on ours.
+* **The control agrees first.** The offered packet count carries no collision behaviour at all - it
+  is the two generators and the work conservation of two transmitters - and it agrees to 0.19 %,
+  0.14 % and 0.11 %. Without that the other nine numbers would be uninterpretable; with it, they
+  are about the medium.
+
+### The shape, which is the part a single operating point cannot give
+
+`G exp(-2G)` peaks at `G = 0.5` and falls after it, so the accepted count has to **go down** from
+`G = 0.5` to `G = 1` while the offered load doubles. It does, on all three sides:
+
+| | `G = 0.25` | `G = 0.5` | `G = 1` |
+|---|---|---|---|
+| offered (cf / ref / ours) | 9765.6 / 9778.4 / 9759.6 | 19531.3 / 19517.8 / 19544.8 | 39062.5 / 39091.0 / 39050.1 |
+| accepted (cf / ref / ours) | 5947.9 / 5962.3 / 5952.8 | 7245.3 / 7232.8 / 7249.0 | 5375.4 / 5336.9 / 5353.5 |
+| accepted, as a fraction of the peak | 0.821 / 0.824 / 0.821 | 1 / 1 / 1 | 0.742 / 0.738 / 0.739 |
+
+The third row is the test a model that collides too little cannot pass: it would keep climbing past
+the peak instead of coming back down to 0.74 of it. Ours comes back to **0.739** where the
+reference comes back to **0.738** and the closed form says 0.742.
+
+## 9. Does the E-V6 shortfall appear here? No - and that is the case's main result
+
+`eth-coax-collisions` found that our stations collide **6.5 times less often** than the reference's
+at the same offered load on a loaded CSMA/CD segment (issue **E-V6**, `sim/docs/ethernet.md`). This
+case was built to find out whether that defect is in the *medium* - where two overlapping
+transmissions must destroy each other - or in the *MAC*, where a station must start transmitting
+when its own backoff says so rather than when the medium is conveniently quiet. Its stations have
+no receiver and no MAC at all, so only the medium is left.
+
+**The medium is right.** The directly comparable quantity is the fraction of receptions destroyed,
+which on both sides is a count of collision victims divided by an offered count:
+
+| offered load | reference | ours | **ours / reference** |
+|---|---|---|---|
+| `G = 0.25` | 0.390095 destroyed/offered | 0.390041 | **0.99986** |
+| `G = 0.5` | 0.629375 | 0.629089 | **0.99955** |
+| `G = 1` | 0.863457 | 0.862909 | **0.99936** |
+| *(for comparison)* 29.7 % of a coax channel | 0.1469 collisions/frame | 0.0222 | **0.149** |
+| *(for comparison)* 69.2 % of a coax channel | 1.0822 collisions/frame | 0.1678 | **0.155** |
+
+In absolute counts at the heaviest load: **33748** destroyed receptions per run on the reference
+side against **33702** on ours, a difference of 0.13 %. E-V6's factor would have made ours about
+5200.
+
+So the two cases are not two readings of one defect. What this case exercises and finds correct:
+
+* two transmissions that overlap on a bus destroy each other, and a reception with any overlap is
+  rejected (`bus_coll` and `bus_ecc` in `sim/modules/netmodel/src/pipeline.cpp`);
+* the vulnerability period is exactly two packet times, which is what the three loss ratios
+  measure - a one-packet-time window would read the slotted form, 27 % to 44 % lower, which
+  section 1 shows the capture excludes at 97 to 499 standard errors;
+* the geometry does not matter to it, and this is the sharpest part. In E-V6's isolation table the
+  row "**the three taps at the SAME place (zero propagation)**" reads **zero collisions**. Every tap
+  in this case is at the same place, and it reads the full ALOHA collision rate at all three loads.
+  The geometry that suppresses every collision when a deference process is in the path suppresses
+  none when it is not.
+
+**E-V6 is therefore confined to the deference machinery**, which is where the independent audit of
+`eth-coax-collisions` placed it on the evidence of two focused measurements: a deference timer
+expiring at the same instant a carrier arrives loses the event-key tie, so our station defers where
+the reference's commits and collides. This case is a third, independent reading of that conclusion
+reached from the other direction - take the deference process out of the path and the disagreement
+goes with it. It says the fix belongs in `eth_defer_v2` / `EthernetMac`, that nothing in the medium
+needs to change, and it is now the evidence for the second half of that.
+
+The negative statement deserves to be made as plainly as the positive one: **this case does not
+reproduce E-V6, and it would have if the defect were wider than deference.** Its bands are between
+0.34 % and 2.72 %, and E-V6's pattern on this scenario would move the loss ratio at `G = 1` by
+**248 bands**.
+
+## 10. Issue E-V9, and why no comparison here is affected by it
+
+While the four statistics were being identified, the bus **link's** own `bus.throughput
+(packets/sec)` and `(bits/sec)` turned out to mean different things on the two sides. On the
+reference side the link series was sample-for-sample identical to the monitor receiver's, so it
+counts *accepted receptions*; ours is recorded in `Network::Impl::tx_end` at the end of every
+transmission, accepted or not. On this medium that is a factor of **1.64, 2.70 and 7.27** at the
+three loads. It is written up as **E-V9** in `sim/docs/ethernet.md` and is **open and unfixed**: the
+fix belongs to the netmodel module, not to this case and not to the ethernet module.
+
+**No comparison in this case runs through the link.** All twelve numbers are read off the monitor's
+receiver channel, where the two definitions coincide: our receiver writes the loss sample once per
+reception and the throughput sample only for an accepted one, which is the reference's behaviour
+and is what section 4 identified. That is a property of the case definition rather than a remark -
+`tests/test_case_aloha_bus_collisions.cpp` checks that each of the twelve `StatTarget`s owns a
+`.bus_rx0.channel [0]` statistic, so a later edit cannot quietly route one through the link.
+
+The same test file holds the measurement behind E-V9, as a three-station arithmetic scenario in
+which exactly one transmission in three is accepted by construction: the link reads 750 where the
+monitor's receiver reads 250, and the link's own *loss ratio* - mirrored from the receiver once per
+reception - reads 2/3 correctly. That asymmetry inside one link object is the whole of the issue.
+The test pins the current behaviour, so the issue cannot be closed by accident, and it will fail
+the day the fix lands, which is when it should be closed by hand together with this note.
+
+## 11. Cost
+
+| | |
+|---|---|
+| reference side | 24 runs x 45 s in one batch; 0.06 s of VM time and about 400 000 events each |
+| our side | 24 runs x 45 s over three buses of 120 transmit-only stations: **193 s** for the whole case, measured 2026-12-10 with a dozen other agents' builds and validation runs on the machine |
+| what the case holds | 12 comparisons, 12 closed forms, 2 reference files, 24 seeds, 1 test file |
+
+The 193 s is the figure the `netlab_validate_suite` budget in
+`sim/modules/validate/CMakeLists.txt` is sized against. It moves with the other agents' load on the
+machine by a factor of about 1.5 either way.

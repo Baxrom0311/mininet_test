@@ -711,11 +711,17 @@ comparable scenario) is closed by section 13: the scenario was written as a prog
 
 Caveats recorded in the reference files themselves:
 
-* the ALOHA closed form assumes a Poisson offered process, while the real one is a superposition of
-  renewal processes with a hard minimum gap of one packet time, which collides slightly less often;
-  the measured bias is below 1% at G = 0.4 and the bands (2-3%) are sized for it. The case therefore
-  tests the collision mechanism and the vulnerability period, not the ALOHA formula to high
-  precision.
+* the ALOHA closed form assumes a Poisson offered process on the wire, while the real one is a
+  superposition of 120 renewal processes whose gaps carry a hard minimum of one packet time,
+  perturbed at order `G/N`. The bias is now MEASURED on the reference capture rather than
+  estimated: it is inside the standard error at `G = 0.25` and `G = 0.5` (0.48 and 0.42 se of the
+  24-run mean on the loss ratio) and is `+0.0009` on the loss ratio and `-0.65 %` on the accepted
+  count at `G = 1`, which is 2.5 se and about a quarter of that load point's band. The closed form
+  also carries a self-exclusion factor `G(N-1)/N`, because a station's own packets are serialised
+  by its transmitter and cannot destroy each other; the capture resolves that factor against the
+  textbook `N -> infinity` form at the two lighter loads. The case therefore tests the collision
+  mechanism and the vulnerability period to a few tenths of a percent, not the ALOHA formula to
+  arbitrary precision.
 * the M/M/1 estimators are unbiased only asymptotically; the 200 s warm-up and 1800 s window leave
   a residual transient well inside the bands. The two wide bands (sojourn time and mean number in
   the system) are sized as three standard errors plus that measured bias, which is 5% relative for

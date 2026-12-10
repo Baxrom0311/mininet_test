@@ -48,6 +48,7 @@ add_executable(netlab_validate_tests
   tests/test_opnet_export.cpp
   tests/test_opnet_rtable.cpp
   tests/test_cases.cpp
+  tests/test_case_aloha_bus_collisions.cpp
   tests/test_case_eth_coax_collisions.cpp
   tests/test_case_ip_forward_chain.cpp
   tests/test_udp_app_case.cpp
