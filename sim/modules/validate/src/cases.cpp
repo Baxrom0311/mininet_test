@@ -204,7 +204,10 @@ ValidationCase mm1_queue() {
         "(simple_source, Packet Interarrival Time `exponential (0.14222222222222222)`, Packet Size "
         "`exponential (1024)` - in BITS - Start Time 0, Stop Time Infinity), queue `queue` "
         "(acb_fifo, service_rate 9600 bit/s, one unlimited subqueue) and processor `sink` (a "
-        "repaired copy of the installed sink model), joined by two instantaneous packet streams. "
+        "repaired copy of the installed sink model), joined by two packet streams - which on that side "
+        "carry no delay attribute at all (sim/docs/process.md P-V1), while ours carry 1 ps, the "
+        "kernel lookahead that lets the two modules sit in different partitions; that 1 ps is in the "
+        "closed form. "
         "Probe list of the same base name, every probe with capture mode `normal`. The recipe is "
         "in sim/validation/cases/mm1-queue.md.";
     return c;
