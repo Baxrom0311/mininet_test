@@ -135,6 +135,18 @@ notice - it has no MAC and no link in it. That is what `eth-coax-bus-csmacd` is 
 covers exactly those two: it pins the 208-bit frame overhead and the tap-to-tap propagation against
 the reference simulator to the last bit the arithmetic allows.
 
+**And there is one instant in the run where the substitution is visibly not exact**, which is worth
+recording because it is the only place the capture shows it: at session establishment the called
+party sends its CONNECT and its single reverse frame in the same event, so on the reference side two
+frames meet on the same link and the second waits for the first, while our constant-delay hop
+carries both without interference. Measured, in the capture: that reverse frame's end-to-end delay
+is 0.00039904000000013 s, 10.4 us above the steady-state 388.64 us; ours is the steady-state value.
+The obvious candidate for the 10.4 us is exactly that serialisation, but the arithmetic does not
+close - a 944-bit CONNECT frame would cost 9.44 us - so the mechanism is left open rather than
+asserted. It costs no compared number: the instant is 9.5 s before the window, and the only
+compared statistic that sees it (the global delay) excludes it. In the window nothing ever meets
+anything, which is the operating point the substitution was argued for.
+
 **What it still catches** is everything the case is actually about, because the three rate
 statistics are layered on purpose:
 
