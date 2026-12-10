@@ -84,10 +84,6 @@ private:
         std::uint64_t delay_n = 0;
         double delay_mean = 0;
         double delay_m2 = 0;
-        SimTime load_last{};               // last Outbound Utilization sample
-        std::uint64_t load_bits = 0;
-        SimTime tput_last{};               // last Inbound Utilization sample
-        std::uint64_t tput_bits = 0;
         bool stats_registered = false;
         process::Stathandle delay{}, delay_var{};
         process::Stathandle load_bits_h{}, load_bits_sec{}, load_pkts{}, load_pkts_sec{};

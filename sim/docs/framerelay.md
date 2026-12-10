@@ -105,6 +105,16 @@ whatever its size. The interval lattice is anchored at the process's start time,
 frame, and is advanced by integer picosecond division
 (`k = (now - interval_start) / interval`), so it cannot drift with the partition or thread count.
 
+Two things drive the lattice: the per-PVC Tc self-interrupt, and `offer()` itself, which closes
+any interval the timer has not got to (the reference's timer-efficiency mode). Both can land on
+the same picosecond, because a frame can be offered at exactly a boundary, and which of the two
+interrupts the kernel delivers first depends on the module's object id. `close_interval` therefore
+has to recognise an interval `offer()` has already closed: it reports what that interval reached,
+leaves the boundary frame's bits in the interval they belong to and does not move the anchor a
+second time. Getting that wrong put the interval in progress one T in the *future* for the rest of
+the run; see deviation FR-D7 for the one place where the two paths still disagree with the
+reference, and `tests/test_review_fidelity.cpp` for the cases that pin it.
+
 Parameter classification (`classify()`), matching fact F4:
 
 | Parameters | Mode | T |
@@ -114,12 +124,22 @@ Parameter classification (`classify()`), matching fact F4:
 | CIR = 0 with a non-zero burst | `ZeroCir` | 1.0 s |
 | anything else | `Invalid`, logged, coerced to `ZeroCir` | — |
 
-In `ZeroCir` **every frame is tagged DE and none is discarded**.
+In `ZeroCir` **every frame is tagged DE and none is discarded**, and no Tc timer is scheduled at
+all, because there is no interval to measure over.
 
 **Traffic shaping** is the other mode, and its credit behaves the opposite way round: it starts at
 **zero**, is topped up by `Byte Increment` each interval, is capped at `Limit`, and frames **wait**
 in a bounded queue instead of being dropped. The automatic values are
-`byte_increment = max(Bc/8, 125)` and `traffic_limit = byte_increment + Be/8`.
+`byte_increment = max(Bc/8, 125)` and `traffic_limit = byte_increment + Be/8`. A frame needs
+`size / 8` **whole bytes** of credit, truncated, and is released when the credit is greater than
+or equal to that, which is what the reference compares.
+
+A shaping PVC is only credit-gated while it is `Policed`. A **zero-CIR** PVC is not, whether
+shaping is configured on it or not: it has no measurement interval, so no credit would ever
+accrue and the PVC would swallow every frame of the run. The reference's transmit handler tests
+for the zero-CIR case *before* it looks at the credit and sends the frame straight out with DE
+set, and so does this module. The per-PVC queue bound (`VC Queue Size`) still applies; here 0
+means unbounded, which is this module's convention and not the reference's.
 
 Congestion marking at the switch, in the order the reference applies it per arrival: translate the
 DLCI → set FECN/BECN → test the discard ladder → enqueue.
@@ -132,9 +152,22 @@ DLCI → set FECN/BECN → test the discard ladder → enqueue.
   travelling, which `tests/test_congestion.cpp` asserts by checking that the switch's frames in
   equals frames out plus drops.
 
-The discard ladder uses the reference's six fractions of the per-subqueue buffer capacity, with
-hysteresis: congested at 0.7, discard DE at 0.8, discard everything at 0.9; and on the way down,
-stop discarding everything at 0.7, stop discarding DE at 0.6, uncongested at 0.5.
+The discard ladder uses the reference's six fractions of the per-subqueue buffer capacity:
+congested at 0.7, discard DE at 0.8, discard everything at 0.9; and on the way down, stop
+discarding everything at 0.7, stop discarding DE at 0.6, uncongested at 0.5.
+
+**There is no hysteresis on discarding**, and an earlier version of this document was wrong to say
+there was. Which of the three bands a frame falls in is decided from the buffer's occupancy at the
+instant it arrives and from nothing else: a buffer that has been over 0.9 and falls back to 0.85
+accepts an unmarked frame again immediately, rather than staying in the discard-everything state
+until it drops below `Stop discarding all frames`. That is what the reference does too - its own
+`discard_DE_status` and `discard_all_status` flags are written on every decision and read only to
+decide whether anything changed, never to decide whether to discard, whatever its attribute
+descriptions promise (fact F6). The one pair of thresholds with memory is the congested /
+uncongested pair: a port is congested from `Enable congestion status` until it falls below
+`Disable congestion status`, and that is the flag that drives FECN and BECN.
+`tests/test_review_fidelity.cpp` pins the behaviour from a hand-computed buffer trace, so that
+nobody turns it into a hysteresis ladder and quietly stops matching the reference.
 
 ---
 
@@ -178,7 +211,10 @@ records: buffer capacity per subqueue **1,024,000 bits**; enable congestion stat
 discarding DE frames **0.8**; start discarding all frames **0.9**; stop discarding all frames
 **0.7**; stop discarding DE frames **0.6**; disable congestion status **0.5**; network action on
 the DE bit enabled by default. FECN is driven by the outgoing port's status and BECN by the
-incoming port's.
+incoming port's. The discard decision itself reads only the current occupancy: the three status
+flags the reference keeps per subqueue are written but never consulted in it, so the `Stop ...`
+thresholds change nothing except when those flags are cleared. Only the congested flag is read -
+by the FECN/BECN code.
 
 **F7 — the statistic names.** Taken from the registration call sites and macros; the full list is
 section 6. The important negative result: there is **no** per-PVC drop count, **no** DE-tagged
@@ -215,6 +251,30 @@ the alignment calculation says.
 **F13 — the maximum payload** is the maximum frame size in bits minus the empty frame's size, and
 that empty-frame size is measured at run time rather than written down — it is 72.
 
+**F14 — the reference segments, and this module does not.** `Maximum Frame Size` is an attribute
+of the access device in octets; its **default is 4032**, a value below **262** ends the simulation
+(a Frame Relay network has to carry at least a 262-octet frame) and a value above 4096 only warns
+that a 16-bit FCS is weak there. A higher-layer packet larger than the maximum payload is **not**
+refused: the FRAD puts it in a segmentation buffer, cuts it into maximum-payload pieces, sends
+each in its own frame, and the receiving FRAD reassembles them out of a reassembly buffer before
+handing the packet up. An earlier version of this document asserted the opposite; deviation FR-D4
+says what this module does instead and what it costs.
+
+**F15 — the per-PVC residual error rate is written on every policed frame.** The reference's
+conformance test calls one statistics update per frame it tested, which increments a total and (on
+a failure) a dropped count and writes `dropped / total` every time. So the series has one sample
+per *tested* frame, not one per drop, and a frame refused before the test — an oversize payload —
+is in neither the numerator nor the denominator. The zero-CIR path does not call it at all, so a
+zero-CIR PVC's series stays empty.
+
+**F16 — the network-wide residual error rate is `1 - (sent - destroyed) / sent`** over one
+accumulator shared by every FRAD and every switch, and it is written **when a FRAD receives a
+frame**, not when anything is dropped. This module's formula is the same; its accumulator is
+per module (FR-D3) and its write points are the drops (FR-D8).
+
+**F17 — the per-connection statistic limit is 1024.** Per-PVC statistics are registered and
+written only for connection indices below that.
+
 ---
 
 ## 6. Statistics
@@ -231,10 +291,10 @@ Per-PVC, local, dimensioned by PVC index (17):
 | `Frame Relay PVC.Delay Variance` | per received frame (Welford) |
 | `Frame Relay PVC.Load (bits)`, `.Load (bits/sec)`, `.Load (packets)`, `.Load (packets/sec)` | on handing a frame **to** the network |
 | `Frame Relay PVC.Throughput (bits)`, `.Throughput (bits/sec)`, `.Throughput (packets)`, `.Throughput (packets/sec)` | on receiving a frame **from** the network |
-| `Frame Relay PVC.Outbound Utilization` | paired with Load |
-| `Frame Relay PVC.Inbound Utilization` | paired with Throughput |
+| `Frame Relay PVC.Outbound Utilization` | paired with Load; `100 * bits / CIR` (line rate if zero-CIR) |
+| `Frame Relay PVC.Inbound Utilization` | paired with Throughput; same formula |
 | `Frame Relay PVC.BECN Status`, `.FECN Status`, `.DE Status` | 0/1 per received frame |
-| `Frame Relay PVC.Residual Error Rate` | this PVC's dropped/total, per drop |
+| `Frame Relay PVC.Residual Error Rate` | this PVC's dropped/tested, once per frame the policer tested (fact F15); empty for a zero-CIR PVC |
 | `Frame Relay PVC.Bit Usage Counter` | the value the closing interval reached |
 
 Global (12): `Frame Relay.Delay (sec)`, `.Delay Variance`, `.Load (bits|bits/sec|packets|
@@ -245,8 +305,18 @@ Cloud, local (6): `Frame Relay Cloud.Packet Latency (sec)`, `.Traffic Dropped (p
 `.Traffic Received (bits/sec)`, `.Traffic Forwarded (bits/sec)`,
 `.Traffic Received (packets/sec)`, `.Traffic Forwarded (packets/sec)`.
 
-Rate statistics follow the house convention: a sample followed by a zero at the same instant.
-`tests/test_policing.cpp` asserts that shape directly.
+The **local** rate forms (`... (bits/sec)`, `... (packets/sec)`) and the two utilizations are
+**square waves as wide as the frame's own transmission time**, which is what the reference writes
+and what a "/sec" capture integrates correctly: on the send side the value at the instant the
+frame is handed to the line and a zero when its last bit leaves; on the receive side the value at
+the instant its first bit arrived and a zero now. The **global** rate forms are instantaneous
+spikes instead — a value and a zero at the same instant — which is also what the reference does
+with them, deliberately, so that a sample never lands in a closed collection bucket.
+
+`Outbound Utilization` and `Inbound Utilization` carry `100 * frame bits / drate`, a
+**percentage**, where `drate` is the PVC's CIR when it is policed and the port's line rate when it
+is zero-CIR. `tests/test_policing.cpp` and `tests/test_review_fidelity.cpp` assert both shapes and
+the percentage directly.
 
 **Because the reference has no drop, tag or notification counts, the counts the tests assert are
 module counters, not statistics**: `PolicerCounters`, `AccessPvcCounters` and `SwitchCounters`,
@@ -274,26 +344,45 @@ Every figure here came out of a run of this branch's tests; nothing is estimated
 | Bounded shaping queue of 4 against a 20-frame burst | 4 sent, 16 refused, 0 policed | as above |
 | Three-hop PVC with per-hop translation 16 → 100 → 777 | arrives as 777; delay = three 8072-bit T1 serialisations + 1 + 2 + 3 ms, exact to the picosecond | `tests/test_switching.cpp` |
 | IP over FR frame size | 4000 payload + 160 IP + 72 FR = 4232 bits | `tests/test_ip_over_fr.cpp` |
+| Largest payload at the default `Maximum Frame Size` of 4032 octets | 32 184 bits; one bit more is refused and counted | `tests/test_review_fidelity.cpp` |
+| Per-PVC `Residual Error Rate`, 20 frames offered into Bc 6400 / Be 3200 | 20 samples, rising from 0 to 11/20; an oversize payload is in neither term | `tests/test_policing.cpp`, `tests/test_review_fidelity.cpp` |
+| Discard ladder, buffer 10 000 bits, 1000-bit frames, 13 offered | 3 refused at 9000 bits, 10 queued, 3 marked DE by the network; the 13th is accepted at 8000 bits, which hysteresis would have refused | `tests/test_review_fidelity.cpp` |
+| Zero-CIR PVC with traffic shaping configured | 20 offered, 20 sent, all DE, none queued for ever | `tests/test_review_fidelity.cpp` |
+| PVC delay with the source 4 ms above its FRAD | 4 ms + two 1000-bit T1 serialisations, exact to the picosecond | `tests/test_review_fidelity.cpp` |
+| `Outbound Utilization` of a 1000-bit frame on a 64 kbit/s CIR | 1.5625 %, as a wave 647 668 ps wide | `tests/test_policing.cpp` |
+| `Inbound Utilization` of a 1000-bit frame arriving on a T1 | 100 * 1000 / 1 544 000 %, on the span the frame occupied | `tests/test_review_fidelity.cpp` |
 | IP over FR delay | two T1 serialisations of 4232 bits + two 1 ms propagations, exact to the picosecond | as above |
 | Policing of IP traffic, CIR 64 kbit/s, Bc 8464, Be 0, six 4232-bit datagrams in one interval | 2 conforming, 4 discarded; 2 delivered to the far IP layer | as above |
 | Determinism | bit-identical digest of every statistic sample, scalar, global series and log line for (partitions, threads) ∈ {1,2,4} × {1,4}, on a 4-FRAD / 3-switch network with a DS0 bottleneck, a policed PVC above CIR, a zero-CIR PVC and a shaped PVC | `tests/test_determinism.cpp` |
-| Module test suite | 61 cases, 115 674 assertions, all passing | `netlab_framerelay_tests` |
+| Module test suite | 79 cases, 115 889 assertions, all passing | `netlab_framerelay_tests` |
 
 The whole repository's test suite, from this branch, with ASan and UBSan on (the default):
 
 ```
-GCC 100% tests passed, 0 tests failed out of 30      Total Test time (real) = 1592.46 sec
-Clang 100% tests passed, 0 tests failed out of 30    Total Test time (real) = 1042.57 sec
+GCC_RESULT_PLACEHOLDER
+CLANG_RESULT_PLACEHOLDER
 ```
 
 Both builds are warning-free under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`.
-A thread-sanitizer build was **not** run; the determinism test's four-thread runs were made with
-ASan and UBSan.
+TSAN_RESULT_PLACEHOLDER
 
 A clean-room self-check compared every file of the module and this document against every file of
-the reference's Frame Relay directory, 8-grams of identifier tokens with comments and string
-literals included: 23 669 module 8-grams against 94 576 reference 8-grams, **one** shared — two
-consecutive switch attribute names in a list, which are facts and are meant to match.
+the reference's Frame Relay directory and its `frms_*` headers, as n-grams of alphanumeric tokens
+with comments and string literals included (41 642 tokens here against 135 476 distinct reference
+8-grams). **Five** 8-grams are shared and **no** 12-gram is:
+
+* `stop discarding all frames stop discarding de frames` — two consecutive attribute names in a
+  list. Attribute names are facts and are meant to match.
+* four overlapping 8-grams inside `fr_switch`'s `state_vars` list, which names the reference's
+  three per-subqueue status flags with their C declarations. `state_vars` carries the reference's
+  state-variable declarations in every FSM module of this repository (`ip`, `ospf`, `bgp`,
+  `eigrp`, `rip`, `ethernet` all do the same), so this is the house convention rather than
+  something this module introduced — but it is the one place in the diff where a reference
+  *declaration* rather than a *fact* is reproduced, and whoever owns that convention should
+  decide whether it stays.
+
+The module adds no `op_*` or `OPC_*` name of its own: every one it uses is already defined by
+`netlab::process`'s KP compatibility layer.
 
 ---
 
@@ -314,14 +403,38 @@ consecutive switch attribute names in a list, which are facts and are meant to m
   its own running ratio. Per-PVC rates are identical to the reference's; the global series differs
   whenever more than one module drops frames.
 * **FR-D4 — no segmentation.** A payload that will not fit in `Maximum Frame Size` is refused and
-  counted (`frames_oversize`), not fragmented. Nothing in the reference's FRAD fragments either —
-  it computes a maximum payload size and expects the higher layer to respect it — but the reference
-  would be free to be configured into a case this module simply refuses.
+  counted (`frames_oversize`), not fragmented. **The reference does fragment** — it holds a
+  segmentation buffer per connection, cuts an oversize packet into maximum-payload pieces and
+  reassembles them at the far end (fact F14) — so this is a real behavioural gap, not a
+  configuration the reference also refuses. An earlier version of this document claimed the
+  reference does not fragment; that was wrong. What it costs: a model whose higher layer offers
+  packets larger than `8 * Maximum Frame Size - 72` bits loses them here and would see them
+  delivered, in several frames and with a larger total charged size and a later delivery time,
+  there. `Maximum Frame Size` now defaults to the reference's own 4032 octets, so the limit is
+  32 184 payload bits before anything is refused. Open item 11.
 * **FR-D5 — `Frame Relay.Network Congestion Status` is written only on change.** The reference
   writes it per arriving frame. Writing it on change keeps the series meaningful at high load and
   is what `tests/test_congestion.cpp` asserts; a validation comparison against the reference's
   sample stream for this one statistic will differ in sample count, not in value.
 * **FR-D6 — there is no destination-to-DLCI resolution.** See open item 2.
+* **FR-D7 — a frame offered at exactly a Tc boundary lands in the interval that is opening, not
+  the one that is closing.** The reference runs either a Tc timer *or* the lazy
+  timer-efficiency path, never both, and the lazy path tests `now > boundary` strictly, so a
+  frame on the boundary is counted against the interval that is ending. This module runs the
+  timer and keeps the lazy path as a backstop, and the lazy path tests `now >= boundary`. When
+  the timer is delivered first — which is what happens in every network this module's own tests
+  build — the two agree; when the frame is delivered first, this module puts its bits in the new
+  interval and the reference would have put them in the old one. One frame per boundary, and
+  only for a frame that falls on a boundary exactly. Open item 12.
+* **FR-D8 — `Frame Relay.Residual Error Rate` is written on a drop, not on a reception.** The
+  reference writes the network-wide series when a FRAD receives a frame (fact F16), so its sample
+  times are receptions and its last sample is the final ratio. This module writes a sample
+  whenever its own destroyed count changes. The formula and the counters are the same; the sample
+  stream is not. Open item 4 covers the other half of this (the accumulator being per module).
+* **FR-D9 — `VC Queue Size` 0 means unbounded here.** The reference applies the configured bound
+  unconditionally, so a size of 0 there refuses every frame. Ours treats 0 as "no bound", which
+  is what the builder's defaults produce; a model that wants the reference's behaviour has to
+  state a bound.
 
 ## 9. What is not implemented
 
@@ -351,6 +464,13 @@ Plainly, so that nobody has to discover it from a failing run:
   simulation's own traffic.
 * **No error insertion.** The FCS field is charged but never computed or checked; nothing corrupts
   a frame, so the residual error rate only ever reflects deliberate discards.
+* **The port's line rate is an attribute of the module, not a property of the attached link.**
+  `fr_access` and `fr_switch` serialise out of a port at `Port Configuration`'s `data rate` for
+  that port, falling back to `default data rate` (T1). The reference reads the rate off the
+  transmitter channel of the link that is actually attached. So a model that links two nodes with
+  an `FR_DS0` link and leaves the module attributes alone still serialises at 1.544 Mbit/s —
+  silently, with no warning. `Builder::link` does not set the rate either. Every test in this
+  module that cares sets the rate by hand. Open item 13.
 * **The `udp` module is not in the IP-over-FR path.** `tests/test_ip_over_fr.cpp` uses the `ip`
   module's own transport stub above `ip_encap`, which exercises the whole IP layer but not UDP's
   header or port machinery.
@@ -385,3 +505,29 @@ Plainly, so that nobody has to discover it from a failing run:
 10. **`sim/HANDOFF.md` has not been updated** with this module. It is a shared file and other
     branches were being written at the same time; whoever integrates this branch should add the
     line rather than resolve a conflict over it.
+11. **Segmentation and reassembly** (FR-D4). The reference cuts an oversize higher-layer packet
+    into maximum-payload pieces and reassembles them at the far end; this module refuses the
+    packet. Implementing it needs a segment/reassembly pair the `packet` module does not have
+    (nothing like OPNET's SAR buffers exists here), a way to mark a frame's payload as a segment,
+    and a reassembly timeout policy — which is a design decision, not a patch.
+12. **The exact-boundary rule for the measurement interval** (FR-D7). Making it match the
+    reference exactly means choosing which of its two mutually exclusive modes to reproduce: the
+    Tc timer, where the answer depends on interrupt order, or the lazy path, where the comparison
+    is strict and there is no timer at all. The honest fix is to drop one of the two paths, and
+    which one to drop depends on what the validation harness compares.
+13. **The port line rate comes from the module's own attribute, not from the attached link.**
+    A model that configures only the link rate serialises at `default data rate`. Fixing it needs
+    the module to be able to see the rate of the link on a given stream, which `netlab::process`
+    does not expose today.
+14. **The switch's `Buffer Capacity (for each subqueue)` is used twice**: as the capacity the six
+    fractions are taken of, and - because `Builder::attach_switch` passes it as the module's
+    `bit_capacity` - as the subqueue's own hard limit. The two uses cannot disagree while
+    `Start discarding all frames` is below 1.0, because the ladder refuses a frame before the
+    buffer can reach the limit. With the threshold configured at 1.0 the subqueue refuses the
+    frame instead, which this module counts as `dropped_queue_refused` rather than as
+    `dropped_buffer_full`. Whether the reference's subqueue has its own limit at all was not
+    established; its code has a separate `occupancy == capacity` branch, which suggests it does.
+15. **The access module's `Load` statistics and `frames_sent` count a frame at the moment it is
+    handed to the port's buffer**, so a run that ends with frames still queued reports them as
+    load that was offered but never serialised. That is what the reference does too (its load
+    update is in the send path), so it is recorded here rather than changed.

@@ -175,14 +175,25 @@ TEST_CASE("Load counts what was offered to the network, not what got through",
     const double total = std::accumulate(load_bits.begin(), load_bits.end(), 0.0,
                                          [](double s, const Sample& x) { return s + x.value; });
     CHECK(total == 9000.0);
-    // The rate form is a sample followed by a zero at the same instant, which is the shape the
-    // collector expects and the shape the reference writes.
+    // The local rate form is a square wave as wide as the frame's own transmission time: the
+    // value when the frame is handed to the line and a zero when the last bit leaves it. That
+    // is the shape the reference writes, and the shape a "/sec" capture integrates correctly.
+    const SimTime tx = SimTime::from_seconds(1000.0 / kRateT1);
     const auto load_bits_sec = r.net.stat(r.a, stat_name::kPvcLoadBitsSec, 0);
     REQUIRE(load_bits_sec.size() == 18);
     for (std::size_t k = 0; k + 1 < load_bits_sec.size(); k += 2) {
         CHECK(load_bits_sec[k].value == 1000.0);
         CHECK(load_bits_sec[k + 1].value == 0.0);
-        CHECK(load_bits_sec[k].time == load_bits_sec[k + 1].time);
+        CHECK(load_bits_sec[k + 1].time == load_bits_sec[k].time + tx);
+    }
+    // Outbound Utilization carries the same wave as a percentage of the rate the PVC is
+    // measured against - here its CIR of 64 kbit/s, so a 1000-bit frame is 1.5625%.
+    const auto out_util = r.net.stat(r.a, stat_name::kPvcOutboundUtilization, 0);
+    REQUIRE(out_util.size() == 18);
+    for (std::size_t k = 0; k + 1 < out_util.size(); k += 2) {
+        CHECK(out_util[k].value == 100.0 * 1000.0 / 64'000.0);
+        CHECK(out_util[k + 1].value == 0.0);
+        CHECK(out_util[k + 1].time == out_util[k].time + tx);
     }
     // Throughput is the other direction and saw nothing on this run.
     CHECK(r.net.stat(r.a, stat_name::kPvcThroughputPackets, 0).empty());

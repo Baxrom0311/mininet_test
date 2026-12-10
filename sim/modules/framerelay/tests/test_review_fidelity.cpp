@@ -348,6 +348,57 @@ TEST_CASE("the PVC delay is the payload's end-to-end delay, not the frame's",
     CHECK(global[0].value == expected);
 }
 
+// ---- the utilization statistics are percentages, as square waves -------------------------------
+
+TEST_CASE("Inbound Utilization is a percentage of the PVC's rate, over the frame's time on the line",
+          "[framerelay][review]") {
+    // The reference writes `Inbound Utilization` as 100 * frame bits / the rate the PVC is
+    // measured against, starting when the frame's first bit arrived and ending now. It is a
+    // percentage and it is per frame - not a fraction, and not bits accumulated over however
+    // long it has been since the last sample.
+    //
+    // B's PVC is zero-CIR, so the rate it is measured against is its line rate; A's frames are
+    // 1000 bits and B's port is a T1, so each arrival is 100 * 1000 / 1544000 % of it.
+    Net net;
+    AccessConfig ca;
+    ca.pvcs = {pvc(16, 0, 0, 0, 0, "A to B")};
+    ca.default_rate_bps = kRateT1;
+    AccessConfig cb;
+    cb.pvcs = {pvc(100, 0, 0, 0, 0, "B to A")};
+    cb.default_rate_bps = kRateT1;
+    SwitchConfig cs;
+    cs.port_count = 2;
+    cs.default_rate_bps = kRateT1;
+    cs.table = {{0, 16, 1, 100}, {1, 100, 0, 16}};
+    const ObjId a = net.add_access("a", ca, 1, {SendSpec{0.0, 3, 0.01, 928, 0}}).fr;
+    const ObjId b = net.add_access("b", cb, 1).fr;
+    const ObjId s = net.add_switch("s", cs);
+    REQUIRE(net.link(a, 0, s, 0, SimTime{}));
+    REQUIRE(net.link(s, 1, b, 0, SimTime{}));
+    REQUIRE(net.run(sec(1.0)));
+
+    const SimTime tx = SimTime::from_seconds(1000.0 / kRateT1);
+    const auto in_util = net.stat(b, stat_name::kPvcInboundUtilization, 0);
+    REQUIRE(in_util.size() == 6);
+    for (std::size_t k = 0; k + 1 < in_util.size(); k += 2) {
+        CHECK(in_util[k].value == 100.0 * 1000.0 / kRateT1);
+        CHECK(in_util[k + 1].value == 0.0);
+        // The wave ends when the last bit arrived and began one serialisation earlier.
+        CHECK(in_util[k + 1].time == in_util[k].time + tx);
+    }
+    // Throughput's rate form sits on the same span, and its unit form has one sample per frame.
+    const auto tput_sec = net.stat(b, stat_name::kPvcThroughputBitsSec, 0);
+    REQUIRE(tput_sec.size() == 6);
+    for (std::size_t k = 0; k + 1 < tput_sec.size(); k += 2) {
+        CHECK(tput_sec[k].value == 1000.0);
+        CHECK(tput_sec[k + 1].value == 0.0);
+        CHECK(tput_sec[k + 1].time == tput_sec[k].time + tx);
+    }
+    CHECK(net.stat(b, stat_name::kPvcThroughputBits, 0).size() == 3);
+    // A saw no inbound traffic at all, so its inbound series stayed empty.
+    CHECK(net.stat(a, stat_name::kPvcInboundUtilization, 0).empty());
+}
+
 // ---- edges the rest of the suite does not reach ------------------------------------------------
 
 TEST_CASE("a run of zero duration writes nothing and loses nothing", "[framerelay][review]") {

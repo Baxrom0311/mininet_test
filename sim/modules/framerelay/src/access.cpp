@@ -145,8 +145,6 @@ void FrAccess::init_enter() {
         // The reference starts the shaping credit at zero: a shaping PVC can send nothing until
         // the first measurement interval has gone by (fact F3).
         p.credit_bytes = 0;
-        p.load_last = now;
-        p.tput_last = now;
         register_pvc_stats(p, k);
         // The first Tc interrupt is one interval after the process starts, which anchors the
         // interval lattice at the start of the run rather than at the first frame (fact F3).
@@ -427,22 +425,27 @@ void FrAccess::send_to_network(PvcState& p, std::size_t index, packet::Packet fr
 
     // Load is written when the frame is handed to the network, which is what the reference's
     // load statistic measures: traffic offered on this PVC, not traffic that got through.
+    // The local rate forms are a square wave over the frame's own transmission time: the value
+    // when the frame is handed to the line and zero when it finishes, because the "/sec" form is
+    // derived by integrating that wave over the collection bucket. A zero-width spike would
+    // integrate to nothing. `Outbound Utilization` is the same wave carrying a **percentage** of
+    // the rate the PVC is measured against - its CIR, or the line rate for a zero-CIR PVC.
+    // (The global series are instantaneous spikes instead, which is also what the reference
+    // does with them; see `write_global_load`.)
+    const SimTime tx_end = now + SimTime::from_seconds(static_cast<double>(bits) / rate_of(p.cfg.port));
     if (op_stat_valid(p.load_bits_h)) (void)op_stat_write(p.load_bits_h, static_cast<double>(bits));
     if (op_stat_valid(p.load_pkts)) (void)op_stat_write(p.load_pkts, 1.0);
     if (op_stat_valid(p.load_bits_sec)) {
         (void)op_stat_write(p.load_bits_sec, static_cast<double>(bits));
-        (void)op_stat_write(p.load_bits_sec, 0.0);
+        (void)op_stat_write_t(p.load_bits_sec, 0.0, tx_end);
     }
     if (op_stat_valid(p.load_pkts_sec)) {
         (void)op_stat_write(p.load_pkts_sec, 1.0);
-        (void)op_stat_write(p.load_pkts_sec, 0.0);
+        (void)op_stat_write_t(p.load_pkts_sec, 0.0, tx_end);
     }
-    p.load_bits += bits;
-    if (op_stat_valid(p.out_util) && now > p.load_last && p.drate_for_util > 0) {
-        const double window = (now - p.load_last).seconds();
-        (void)op_stat_write(p.out_util, static_cast<double>(p.load_bits) / (p.drate_for_util * window));
-        p.load_last = now;
-        p.load_bits = 0;
+    if (op_stat_valid(p.out_util) && p.drate_for_util > 0) {
+        (void)op_stat_write(p.out_util, 100.0 * static_cast<double>(bits) / p.drate_for_util);
+        (void)op_stat_write_t(p.out_util, 0.0, tx_end);
     }
     write_global_load(bits);
 
@@ -564,22 +567,23 @@ void FrAccess::handle_network(int port) {
     p.c.received_with_becn += becn ? 1 : 0;
     p.c.received_with_de += de ? 1 : 0;
 
+    // The receive side is the same square wave, placed where the frame actually was on the
+    // line: it starts when the first bit arrived and ends now, when the last one did.
+    const SimTime rx_span = SimTime::from_seconds(static_cast<double>(bits) / rate_of(port));
+    const SimTime rx_start = now > rx_span ? now - rx_span : SimTime{};
     if (op_stat_valid(p.tput_bits_h)) (void)op_stat_write(p.tput_bits_h, static_cast<double>(bits));
     if (op_stat_valid(p.tput_pkts)) (void)op_stat_write(p.tput_pkts, 1.0);
     if (op_stat_valid(p.tput_bits_sec)) {
-        (void)op_stat_write(p.tput_bits_sec, static_cast<double>(bits));
+        (void)op_stat_write_t(p.tput_bits_sec, static_cast<double>(bits), rx_start);
         (void)op_stat_write(p.tput_bits_sec, 0.0);
     }
     if (op_stat_valid(p.tput_pkts_sec)) {
-        (void)op_stat_write(p.tput_pkts_sec, 1.0);
+        (void)op_stat_write_t(p.tput_pkts_sec, 1.0, rx_start);
         (void)op_stat_write(p.tput_pkts_sec, 0.0);
     }
-    p.tput_bits += bits;
-    if (op_stat_valid(p.in_util) && now > p.tput_last && p.drate_for_util > 0) {
-        const double window = (now - p.tput_last).seconds();
-        (void)op_stat_write(p.in_util, static_cast<double>(p.tput_bits) / (p.drate_for_util * window));
-        p.tput_last = now;
-        p.tput_bits = 0;
+    if (op_stat_valid(p.in_util) && p.drate_for_util > 0) {
+        (void)op_stat_write_t(p.in_util, 100.0 * static_cast<double>(bits) / p.drate_for_util, rx_start);
+        (void)op_stat_write(p.in_util, 0.0);
     }
     if (op_stat_valid(p.delay)) (void)op_stat_write(p.delay, delay);
     accumulate(p.delay_n, p.delay_mean, p.delay_m2, delay);
