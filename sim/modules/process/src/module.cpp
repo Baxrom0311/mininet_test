@@ -694,6 +694,13 @@ KpStatus ProcessorModule::stat_annotate(const Stathandle& h, std::string_view te
     return {};
 }
 
+KpStatus ProcessorModule::stat_rename(const Stathandle& h, std::string_view display_name) {
+    if (!stat_valid(h)) return kp_fail(KpError::InvalidStat);
+    if (display_name.empty()) return kp_fail(KpError::InvalidArgument);
+    stats_[h.index].display_name = std::string(display_name);
+    return {};
+}
+
 const ProcessorModule::StatRec* ProcessorModule::find_stat(std::string_view name, int index, StatScope scope) const {
     for (const auto& s : stats_)
         if (s.name == name && s.dim_index == index && s.scope == scope) return &s;

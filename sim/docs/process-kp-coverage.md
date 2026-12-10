@@ -6,10 +6,10 @@ Status: **implemented** = same name and observable semantics; **adapted** = C++-
 
 | status | count |
 |---|---|
-| implemented | 206 |
+| implemented | 207 |
 | adapted | 40 |
 | partial | 4 |
-| unimplemented | 77 |
+| unimplemented | 76 |
 | total | 327 |
 
 Provenance (so that name fidelity is not taken on trust): `kernel name` is yes when the simulation kernel of the studied installation exports that name (704 of them); `model uses` counts the call sites in the shipped model library. A procedure that is not a kernel name is ours, and its note says so.
@@ -180,7 +180,7 @@ Provenance (so that name fidelity is not taken on trust): `kernel name` is yes w
 | stat | `op_stat_obj_reg` | unimplemented | yes | 109 |  |
 | stat | `op_stat_dim_size_get` | unimplemented | yes | 111 |  |
 | stat | `op_stat_obj_dim_size_get` | unimplemented | yes | 3 |  |
-| stat | `op_stat_rename` | unimplemented | yes | 82 |  |
+| stat | `op_stat_rename` | implemented | yes | 82 | sets a display name; the registration name stays the series key |
 | stat | `op_stat_read` | implemented | no | 1 | our addition: last value written to our own statistic |
 | sim | `op_sim_time` | implemented | yes | 3636 | SimTime (picoseconds) |
 | sim | `op_sim_time_sec` | adapted | no | 0 | our addition: seconds as double |

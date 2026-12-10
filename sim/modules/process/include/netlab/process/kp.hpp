@@ -342,7 +342,10 @@ KpResult<double> op_stat_read(const Stathandle& h);    // last value written to 
 KpStatus op_stat_obj_reg();        // Unimplemented
 KpStatus op_stat_dim_size_get();   // Unimplemented
 KpStatus op_stat_obj_dim_size_get();  // Unimplemented
-KpStatus op_stat_rename();         // Unimplemented
+// Gives a registered statistic a display name. The registration name stays the series key, so a
+// statistic that has already been written is never orphaned; BGP registers two names with four
+// indices each and renames the per-message-type indices (sim/docs/spec-bgp.md 16.1).
+KpStatus op_stat_rename(const Stathandle& h, std::string_view display_name);
 
 // ---- op_sim_* --------------------------------------------------------------------------------
 KpResult<SimTime> op_sim_time();

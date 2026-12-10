@@ -966,7 +966,12 @@ KpResult<double> op_stat_local_read(int instat_index) {
 KpStatus op_stat_obj_reg() { return kp_fail(KpError::Unimplemented); }
 KpStatus op_stat_dim_size_get() { return kp_fail(KpError::Unimplemented); }
 KpStatus op_stat_obj_dim_size_get() { return kp_fail(KpError::Unimplemented); }
-KpStatus op_stat_rename() { return kp_fail(KpError::Unimplemented); }
+KpStatus op_stat_rename(const Stathandle& h, std::string_view display_name) {
+    NETLAB_KP_CTX(m);
+    auto o = module_same_partition(m, h.module);
+    if (!o) return kp_fail(o.error());
+    return (*o)->stat_rename(h, display_name);
+}
 
 // ---- simulation ------------------------------------------------------------------------------
 

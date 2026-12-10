@@ -26,7 +26,11 @@ Result<std::shared_ptr<const Format>> Format::make(FormatDef def) {
                 break;
             case FieldKind::Double:
                 if (fd.bits == 0) fd.bits = 64;
-                if (fd.bits != 64) return bad("double width must be 64");
+                if (fd.bits > 64) return bad("double width must be 1..64");
+                // A narrower real field occupies its declared width in the packet but cannot
+                // hold an IEEE-754 double, so the format is not serializable. The reference
+                // library's BGP OPEN carries its hold time in such a field, 16 bits wide.
+                if (fd.bits != 64) ser = false;
                 break;
             case FieldKind::String:
             case FieldKind::Bytes:
