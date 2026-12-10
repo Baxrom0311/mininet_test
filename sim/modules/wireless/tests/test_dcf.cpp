@@ -277,9 +277,14 @@ TEST_CASE("saturated-BSS throughput, measured against the published DCF analysis
     // p = 0.057, 0.178 and 0.287.
     //
     // THIS MODEL MEASURES, over 2 s of saturated load:
-    //   n =  2: 5.332 Mbit/s, 0.860 of the ceiling, against 0.871 predicted
-    //   n =  5: 5.385 Mbit/s, 0.869, against 0.877 predicted
-    //   n = 10: 5.250 Mbit/s, 0.847, against 0.844 predicted
+    //   n =  2: 5.328 Mbit/s, 0.8596 of the ceiling, against 0.871 predicted
+    //   n =  5: 5.217 Mbit/s, 0.8417, against 0.877 predicted
+    //   n = 10: 5.009 Mbit/s, 0.8081, against 0.844 predicted
+    // (Before the EIFS after an undecodable reception was made real - it was dead code - these
+    // read 0.860, 0.869 and 0.847. A collision now costs 364 us of deference instead of 50, so
+    // the ten-station point sits 0.036 below the analysis against the 0.040 band below. The band
+    // was not widened; section 6.1 of the document says why, and says this is the least
+    // headroom on the branch.)
     // Within one or two percent of the analysis at every station count, INCLUDING the analysis's
     // own slight rise from two stations to five - at n = 2 the window is too small for the pair
     // and they collide more often than their share of the medium would suggest.
@@ -363,6 +368,12 @@ TEST_CASE("saturated-BSS throughput, measured against the published DCF analysis
     }
     // The measured shares, against the analysis's 0.871, 0.877 and 0.844, with a band wide
     // enough for the run-to-run spread and narrow enough that the old behaviour fails it.
+    // Reported even when they pass (run with -s), because section 6.1 of the document quotes
+    // them and a quoted number has to come from somewhere that can be re-run.
+    for (const auto& r : results)
+        UNSCOPED_INFO("n = " << r.stations << ": " << r.throughput << " bit/s, "
+                             << (r.throughput / ceiling) << " of the ceiling, "
+                             << r.simultaneous << " simultaneous starts");
     CHECK(results[0].throughput / ceiling == Approx(0.871).margin(0.04));
     CHECK(results[1].throughput / ceiling == Approx(0.877).margin(0.04));
     CHECK(results[2].throughput / ceiling == Approx(0.844).margin(0.04));

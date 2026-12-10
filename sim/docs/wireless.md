@@ -64,7 +64,7 @@ Receiver side, evaluated per reception and then per segment of it:
 | 6 | `RaGain` | `rx_gain_db` from the receiver's antenna pattern | this module |
 | 7 | `Power` | `rcvd_power_w` | netmodel |
 | 8 | `BkgNoise` | `bkg_noise_w` | netmodel |
-| 9 | `INoise` | `noise_accum_w` from the other receptions in progress | netmodel |
+| 9 | `INoise` | nothing by default; the hook that may rescale or floor `noise_accum_w` | netmodel |
 | 10 | `Snr` | `snr_db` | netmodel |
 | 11 | `Ber` | `ber` from the modulation curve | netmodel |
 | 12 | `Error` | `num_errors` over the bits the segment carries | netmodel |
@@ -105,7 +105,10 @@ the medium and the receiver call, so no caller has to know the order.
   doubling.
 * **BkgNoise** is thermal: `k T B F`. At 290 K over 22 MHz with a 1.0 noise figure the floor is
   8.798042e-14 W.
-* **INoise** is the sum of the other receptions' powers at this receiver, less this one's own.
+* **INoise** does nothing. `RadioReceiver` is what sums the other receptions' powers at this
+  receiver into `noise_accum_w` before the segment chain runs, because it is the only party that
+  knows what else is in progress; the stage is the documented hook where a model could rescale
+  or floor that number, and the default leaves it alone.
 * **Snr** is `10 log10(signal / (background + interference))`. 47.45051044335249 dB at 10 m,
   27.450510443352492 dB at 100 m, 17.908085348959247 dB at 300 m with the figures above.
 * **Ber** is the modulation curve's value at that SNR. The WLAN default modulation is `dpsk`
@@ -114,7 +117,18 @@ the medium and the receiver call, so no caller has to know the order.
   RNG stream.
 * **Ecc** accepts when the match is Valid, the node has not failed, the received power is at or
   above the reception threshold, and the actual bit error ratio is within the channel's
-  `ecc_threshold`.
+  `ecc_threshold`. The reception threshold is the RECEIVER's own: the reference copies each MAC's
+  `"Packet Reception-Power Threshold"` into its receiver channel's state (fact 7), so
+  `PipelineDefaults::rx_power_threshold_of` is a per-receiver lookup that `WirelessShared`
+  installs over its radio registry and `WlanBuilder` fills from each station's attribute.
+  `PipelineDefaults::rx_power_threshold_w` is only the fallback for a receiver the lookup does
+  not know.
+* **Ecc's verdict leaves the stage in the frame.** Both WLAN formats declare an `Accept` field
+  whose measured purpose is exactly this (fact 32), and the receiver hands a reception it locked
+  on to UP THE STACK either way, with the field cleared when it could not be decoded. That is
+  what lets the MAC know a reception failed, which is what the EIFS depends on. A reception
+  whose match is only Noise - a foreign channel, or this node's own transmitter - was never
+  locked on to and is destroyed at the receiver.
 
 ## 3. The medium, and how carrier sense was kept honest
 
@@ -171,14 +185,34 @@ wire and compares it with the threshold from the `"Packet Reception-Power Thresh
 converted from dBm as `pow(10, dBm/10)/1000` (fact 7). Virtual carrier sense is the NAV, an
 absolute time; a station must also wait an interframe space after it (fact 24).
 
+The reference also sets that wire's `"high threshold trigger"` to the same number, so its MAC is
+interrupted only when the power crosses the threshold. **This module does not**, and cannot
+usefully: `process`'s statwire triggers are OR'd, so adding a high threshold to the default
+rising and falling edges changes nothing, and replacing them with it would hide the falling edge
+the MAC needs to start its idleness clock. The wire here therefore fires on every write and the
+MAC recomputes `busy` from the value, which reaches the same decisions by a different route.
+Recorded because it is a difference, not because it changes an answer.
+
+**Deference after a reception that could not be decoded is an EIFS, not a DIFS** (802.11 9.2.3.4,
+and fact 32). The receiver hands an undecodable frame up with `Accept` cleared; the MAC counts it
+(`bad_frames()`), sets its EIFS flag, and pushes the NAV out to `rcv_idle + EIFS - DIFS` so that
+the `nav + DIFS` term of the deference target carries the EIFS even after the flag is consumed -
+which is the device the reference uses for it. An error-free reception during the EIFS ends it.
+On 802.11b DSSS that is 364 us where a DIFS is 50 us, so a collision is expensive, and section
+6.1 records what that costs against Bianchi.
+
 A response - an ACK, a CTS, or the frame that follows a CTS - goes out at an explicit due time of
 `(end of the frame that caused it) + SIFS`, and not off the idleness clock. The idleness clock
 cannot serve: the medium is still busy at the instant the frame is handed to the MAC, because the
 packet is delivered at the end of the reception and the power falls immediately after. Measured:
 the ACK leaves exactly 10 000 000 ps after the data frame's last bit arrives.
 
-The backoff is `floor(op_dist_uniform(cw + 1))` slots, drawn from the process's own stream, with
-the drawn value written to `Wireless Lan.Backoff Slots (slots)` (fact 14). A freeze keeps
+The backoff is `floor(op_dist_uniform(cw + 1))` slots, drawn from the process's own stream.
+`Wireless Lan.Backoff Slots (slots)` records the slot count of EVERY arming of the timer, a
+resume of a frozen backoff included, because in the reference the statistic write sits beside
+the timer rather than inside the branch that draws (fact 14). It is therefore **not** a sample
+of the uniform distribution; `WlanMac::drawn_backoffs()` is, and that is what the distribution
+test reads. A freeze keeps
 `ceil(remaining / slot_time)`, so a partly elapsed slot is kept whole and the station never gains
 time. The window grows as `min(2 * cw + 1, cw_max)`: 31, 63, 127, ..., 1023 for DSSS.
 
@@ -197,13 +231,32 @@ Two things about the backoff are worth stating because they were bugs:
 ### 4.3 Fragmentation and RTS/CTS
 
 Both thresholds are attributes in OCTETS which the model multiplies by 8, with -1 ("None") as the
-sentinel, and neither applies to a broadcast MSDU (facts 29 and 30).
+sentinel (facts 29 and 30). **-1 is the only non-positive value either may take.** A zero
+threshold is not "None": it makes every MSDU exceed it, and the fragment count is
+`MSDU size / threshold`, so a zero fragmentation threshold is a division by zero. The
+reference's attribute range does not admit it; `read_attributes` refuses it out loud and treats
+it as None.
+
+Neither threshold applies to a broadcast MSDU **here**. The reference's own condition is
+"unicast destination OR a non-AP station in a BSS", because such a station sends even a broadcast
+MSDU to its access point - a unicast MAC destination that acknowledges it. This module puts a
+broadcast MSDU straight onto the air in every role, so it exempts it in every role. The two
+agree for an ad-hoc station and for an access point and differ for a BSS member's broadcast:
+open item 14.
 
 * The **fragmentation** threshold is compared against the MSDU's own size; the MAC header is not
   counted. `num = size / thr`, `remainder = size - num * thr`; a non-zero remainder adds one more
   fragment and a zero remainder makes the last fragment a full one. Each fragment but the last
   carries exactly the threshold in bits, and the 224-bit header goes on top. At most 16 fragments,
   because the fragment number is 4 bits.
+* **Reassembly** keeps one buffer per source, and that buffer belongs to exactly one MSDU. It is
+  thrown away - `reassembly_discards()` counts it - when a fragment number 0 arrives (a new MSDU
+  has started, so whatever is held can never be completed), when the sequence number changes,
+  when the fragment numbers skip, and when it has been held longer than `"Max Receive Lifetime"`
+  (fact 34). Fragment 0 carries the real MSDU with its abstract size cut to that fragment's
+  share, so completing the MSDU has to put the MSDU's own size back explicitly: simply clearing
+  the override restores the packet's RECORD size, which for a format-less MSDU from a traffic
+  source is zero.
 * The **RTS** threshold is compared against `(MSDU size + 224)`, the whole MSDU's and not the
   fragment's.
 * A failed RTS, or a failed data frame that did not require RTS, counts against the **short**
@@ -267,11 +320,12 @@ moot, which is why that restriction exists rather than being a convenience.
 | `test_antenna.cpp` | isotropic 0 dB; direction geometry including coincident points; table validation; nearest-direction lookup with azimuth wrap; orientation; the sector pattern; both gain stages through the pipeline |
 | `test_phy.cpp` | every measured PHY constant and every derivation; frame and PLCP sizes; the 802.11b channel plan; air time including the `11 * 192 - 57 = 2055` case the reference documents; frame-type codes; statistic and attribute names |
 | `test_medium.cpp` | a two-node link and its ACK; the distance cliff, measured and explained; carrier sensed only after propagation; a receiver outside closure never reached; two overlapping transmissions destroying each other |
-| `test_dcf.cpp` | the backoff distribution (1565 draws over 0..31, chi-square under the 99.9% critical value); binary exponential growth; the interframe spaces off the air; fragmentation and reassembly; saturated throughput against Bianchi; zero mid-frame transmission starts |
+| `test_dcf.cpp` | the backoff distribution (1565 DRAWN values over 0..31, chi-square under the 99.9% critical value; the statistic itself is a different series, fact 14); binary exponential growth; the interframe spaces off the air; fragmentation and reassembly; saturated throughput against Bianchi; zero mid-frame transmission starts |
 | `test_hidden_terminal.cpp` | the senders proved hidden; RTS/CTS lifting the success rate from 0.462 to 0.995; fairness between the two senders; the light-load case where the handshake is only overhead; the CTS reservation to the picosecond |
 | `test_bss.cpp` | beacons on their interval; association and relaying; two BSSs on one channel; the ICI contract the existing `ip` and `arp` modules rely on; the retry-threshold drop statistics |
 | `test_mobility.cpp` | the trajectory as a function of time; the link lost and gained through the measured cliff; the propagation delay following the node |
 | `test_determinism.cpp` | the fingerprint invariant over partitions and threads, with cross-partition load |
+| `test_review_fidelity.cpp` | the eight defects the fidelity review of this branch found, each pinned against the reference fact that settles it: the EIFS after an undecodable reception, measured off the air; the indication's `src_addr` and `protocol_type`, direct and relayed; reassembly staleness and the MSDU's restored size; a refused zero threshold; the per-receiver reception-power threshold; `Accept` against the association bit; the whole-frame air-time charge; the backoff statistic's shape; a 1e300 antenna boresight; a zero-length run and a station nobody can hear |
 
 ### 6.1 Saturated throughput against the published analysis
 
@@ -281,23 +335,45 @@ with W = 32 and m = 7, solved numerically, predicts a share of the collision-fre
 0.287. The ceiling itself is one 1023-octet payload per
 `T_data + SIFS + T_ack + DIFS = 1320.3636 us`, i.e. 6.198 Mbit/s.
 
-This model measures **0.860, 0.869 and 0.847** - within two percent at every point, including the
-analysis's own slight rise from two stations to five. That agreement is the test's point, and it
-was not there until the backoff freeze bug was fixed: before it, the same test read 0.969, 0.543
-and 0.530, which looks like a plausible degradation curve and is nothing of the kind. Comparing
-against a published analysis is what caught the bug.
+This model measures **0.8596, 0.8417 and 0.8081** (GCC, 11 December 2026, printed by the test
+itself: run it with `-s`). Every point is inside the test's four-point band, and the trend is
+monotonically down where the analysis has a slight rise from two stations to five. The agreement
+is the test's point, and it was not there until the backoff freeze bug was fixed: before that,
+the same test read 0.969, 0.543 and 0.530, which looks like a plausible degradation curve and is
+nothing of the kind. Comparing against a published analysis is what caught the bug.
+
+The three numbers moved when the fidelity review made the EIFS real. Before it they were 0.860,
+0.869 and 0.847; the EIFS costs 364 us instead of a DIFS's 50 us after every collision, which at
+ten stations with 256 simultaneous starts in a four-second run is most of the 3.9 points the
+ten-station figure lost. The test's band was deliberately NOT widened: at ten stations the model
+now sits 0.036 below the analysis against a 0.040 band, so **this is the test with the least
+headroom on the branch**, and a change that makes a collision costlier still will break it. That
+is the right failure to have: the analysis charges `T_data + DIFS` for a collision and the
+standard charges an EIFS, so the gap is the approximation showing, not a defect - but neither
+figure is the reference simulator's, which is open item 2. Open item 13 records the difference.
 
 ## 7. Integration
 
 The MAC reads `dest_addr` and `protocol_type` from whatever request ICI arrives, so both
 `wlan_mac_request` (registered with the measured field set, fact 11) and the `ip` module's
 `ip_mac_req` work, and it indicates upward with `eth_mac_ind`, which `ip` and `arp` already read.
-So the existing IP stack runs over 802.11 with no change to it. `wlan_mac_ind` is registered
-beside `eth_mac_ind` with its measured fields, for a model file that names it.
+`wlan_mac_ind` is registered beside `eth_mac_ind` with its measured fields, for a model file that
+names it.
 
-This is a deliberate compatibility choice rather than a copy of the reference's wiring, and it is
-the reason `test_bss.cpp` asserts the ICI contract rather than running IP end to end: the
-end-to-end run belongs in a binary that links the `ip` module (open item 7).
+Both of the indication's identifying fields are real. `src_addr` is the address of the station
+the MSDU came FROM - across a relay that is the originating station, not the access point that
+forwarded it - and `protocol_type` is the number the sending higher layer declared (fact 33).
+That matters for more than tidiness: `arp` demultiplexes on `protocol_type` and learns a
+neighbour's hardware address from `src_addr`, so an indication carrying -1 and 0 would have made
+the claim below false while every test still passed. The review on
+`sim/wireless-review-fidelity` found exactly that; `test_review_fidelity.cpp` now asserts the
+values end to end and across a relay, which is what `test_bss.cpp`'s field-set assertions did
+not.
+
+So the existing IP stack runs over 802.11 with no change to it. This is a deliberate
+compatibility choice rather than a copy of the reference's wiring, and it is the reason
+`test_bss.cpp` asserts the ICI contract rather than running IP end to end: the end-to-end run
+belongs in a binary that links the `ip` module (open item 7).
 
 ### 7.1 Air time charged for the whole frame
 
@@ -388,7 +464,10 @@ whose results looked wrong and going back to check.
    `instat [1]`; receiver `radio receiver.received power (W)` to MAC `instat [0]`.
 7. Physical carrier sense is `op_stat_local_read(channel) > threshold`, the threshold coming from
    the attribute `"Packet Reception-Power Threshold"` in dBm converted as `pow(10, dBm/10)/1000`.
-   The statistic wire's `"high threshold trigger"` is set to the same value.
+   The statistic wire's `"high threshold trigger"` is set to the same value, and the SAME
+   threshold is copied into the station's own receiver channel, where the ecc stage reads it.
+   The trigger is NOT set here and cannot usefully be: section 4.2 says why. The receiver-side
+   copy is.
 8. Frame and PLCP sizes in bits: ACK 112, CTS 112, RTS 160, BAR 192, BA 1216, MPDU header 224,
    QoS MPDU header 240, maximum MSDU 18432, SERVICE+TAIL 22, default PLCP overhead field 57.
 9. Frame-type codes, from the MAC frame-type enumeration: Beacon 0x08, Action 0x0D, BAR 0x18, BA 0x19,
@@ -404,8 +483,10 @@ whose results looked wrong and going back to check.
     on delivery to the higher layer.
 13. `Delay (sec)` is `current_time - op_pk_stamp_time_get(pk)`, measured at the receiver.
 14. Backoff accounting: `backoff_slots = floor(op_dist_uniform(max_backoff + 1))`; the interrupt
-    is at `current_time + backoff_slots * slot_time`; the drawn value is written to
-    `Wireless Lan.Backoff Slots (slots)`; a freeze keeps
+    is at `current_time + backoff_slots * slot_time`; the slot count is written to
+    `Wireless Lan.Backoff Slots (slots)` beside the timer and NOT inside the branch that draws a
+    new value, so the statistic records every arming of the timer and a resumed backoff reports
+    the slots that are left; a freeze keeps
     `ceil((intrpt_time - current_time - PRECISION_RECOVERY) / slot_time)`.
 15. Media Access Delay is `current_time - receive_time_dcf`, written only when the first fragment
     (fragment number 0) begins its first transmission - once per MSDU, not per retry.
@@ -455,16 +536,38 @@ whose results looked wrong and going back to check.
     last carries exactly the threshold in bits, and the transmitted frame's size is that plus
     the MPDU header. The fragment count is the integer quotient of the MSDU size by the
     threshold; the remainder is what is left over; a non-zero remainder adds one more fragment,
-    and a zero remainder makes the last fragment a full one. A broadcast MSDU is never
-    fragmented whatever its size. Needing more than 16 fragments is a fatal error whose
-    diagnostic points the reader at the large-packet-processing attribute.
-30. The RTS threshold has the same octets-times-8 and -1 treatment, and what it is compared
-    against is the MSDU's size plus the MPDU header - the whole MSDU's, not a fragment's.
+    and a zero remainder makes the last fragment a full one. The threshold applies when the
+    MAC destination is a unicast address OR the station is a non-AP member of a BSS - in which
+    case even a broadcast MSDU goes to the access point as a unicast frame and so is
+    fragmentable. An ad-hoc station's broadcast and an access point's own broadcast are exempt.
+    Needing more than 16 fragments is a fatal error whose diagnostic points the reader at the
+    large-packet-processing attribute.
+30. The RTS threshold has the same octets-times-8 and -1 treatment and the same
+    unicast-or-BSS-member precondition as fact 29, and what it is compared against is the MSDU's
+    size plus the MPDU header - the whole MSDU's, not a fragment's.
 31. The retry counters: the short counter is the one that advances when the frame that failed
     was an RTS, or was a data frame that did not require RTS protection; the long counter
     advances only for a data frame that did. So an ordinary unprotected data frame counts
     SHORT, which is the opposite of what the names suggest and of what this module did until the
     tests caught it.
+32. `Accept` is a field of BOTH WLAN packet formats, and its documented purpose is the pipeline
+    stage's verdict: the stage enables it when the received frame is erroneous. The MAC's own
+    deference logic carries a wait-EIFS flag that it sets when a reception was bad or `Accept`
+    came back false, and when it does it pushes the NAV out to
+    `receiver_idle_time + EIFS - DIFS`, schedules the next contention at
+    `max(receiver_idle + EIFS, NAV + DIFS)`, forces a backoff, and clears the flag - resetting
+    the NAV to the current time - on the next error-free reception. Both formats also carry
+    0-bit simulation-only fields (`Tx Data Rate`, default 1000000.0, and `PHY Info`), so a 0-bit
+    field that moves information between modules without costing air time is the reference's own
+    device, not an invention here.
+33. The indication ICI `wlan_mac_ind` has exactly three attributes - `dest_addr`, `src_addr`,
+    `protocol_type` - and the MAC fills `src_addr` with the ORIGINATING station's address, not
+    the address of whoever transmitted the frame it just received. `protocol_type` is the number
+    the sending higher layer put in its request ICI; the MAC keeps it in its own per-MSDU queue
+    entry, carries it across a relay, and sets it on the indication it hands up.
+34. `"Max Receive Lifetime"` is not decoration: the reference arms a timed flush of its
+    reassembly buffer at twice that value and, on each arriving fragment, discards a
+    defragmentation entry whose arrival time is at least that old.
 
 ## 10. Open items
 
@@ -519,4 +622,28 @@ whose results looked wrong and going back to check.
     so a BSS cannot be bridged to a wired segment. This is the next thing to build if the module
     is to carry a realistic enterprise topology.
 13. **A collision costs the ACK timeout plus an EIFS here.** Correct per the standard, more than
-    Bianchi charges, and unverified against the reference.
+    Bianchi charges, and unverified against the reference. Until the review on
+    `sim/wireless-review-fidelity` this item was simply FALSE: `wait_eifs_` was set by nothing
+    and the receiver destroyed every frame it could not decode, so a collision cost a DIFS. It
+    is true now, and section 6.1 records what it moved.
+14. **A BSS member's broadcast MSDU goes straight onto the air, so it is neither fragmented nor
+    RTS-protected.** The reference sends it to the access point as a unicast frame instead, and
+    therefore does fragment and protect it (facts 29 and 30). Making this module agree means
+    routing a station's broadcast through its AP and having the AP re-broadcast it, which
+    changes broadcast delivery, the relay statistics and every BSS throughput number on this
+    branch. There are no reference figures to check the result against (open item 2), so the
+    difference is recorded rather than guessed at. The two agree for an ad-hoc station and for
+    an access point.
+15. **The reception-power threshold is per receiver but the carrier-sense and ecc comparisons
+    differ by one point.** Carrier sense uses `power > threshold`, matching the reference's own
+    `>`; the ecc stage uses `power >= threshold`. A reception at exactly the threshold is
+    therefore decodable but does not make the medium busy. Unreachable in practice - the
+    received power is a double computed from a distance - and left as it is rather than changed
+    on a guess about which comparison the reference's receiver-side copy uses.
+16. **Transmitting a response throws away a pending backoff.** Entering TRANSMIT resets the
+    backoff state unconditionally, so a station that freezes a backoff and then sends an ACK or
+    a CTS draws a fresh one instead of resuming. The standard keeps the counter; the reference
+    clears it at six specific points rather than on every transmission. Not fixed here because
+    it changes the fairness and throughput of every contended scenario on this branch and there
+    are no reference figures to check the result against. `backoff_arms()` against
+    `drawn_backoffs().size()` is the probe.

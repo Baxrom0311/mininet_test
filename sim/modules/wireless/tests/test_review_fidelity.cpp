@@ -539,6 +539,20 @@ TEST_CASE("a zero-length run and a lone station leave every statistic consistent
         }
         CHECK(s.s().transmissions() == 0);
     }
+    SECTION("a statistic nothing ever wrote") {
+        Scenario s;
+        // A station with no traffic at all: it registers every statistic it declares and writes
+        // none of them. Reading one must give an empty series, not a crash and not a zero that
+        // a validation run would mistake for a measurement.
+        auto a = s.b().add_station("a", silent(0.0, 1, 2));
+        REQUIRE(s.n().run_until(SimTime::from_seconds(0.5)).has_value());
+        CHECK(s.n().errors().empty());
+        CHECK(s.stat_count(a.mac, stat::kMediaAccessDelay) == 0);
+        CHECK(s.stat_values(a.mac, stat::kMediaAccessDelay).empty());
+        CHECK(s.stat_count(a.mac, stat::kRetransmissionAttempts) == 0);
+        CHECK(s.stat_count(a.mac, "a statistic by no name at all") == 0);
+        CHECK(s.stat_values(a.mac, "a statistic by no name at all").empty());
+    }
     SECTION("a single station with nobody to hear it") {
         Scenario s;
         auto a = s.b().add_station("a", station(0.0, 1, 2));
