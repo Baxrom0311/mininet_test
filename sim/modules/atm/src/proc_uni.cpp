@@ -192,7 +192,13 @@ void AtmUniProcess::from_higher_enter() {
     }
     packet::PacketIdGenerator& ids = module().network().packet_ids(module().partition());
     packet::Packet pdu = aal5_build_pdu(ids, now, pdu_fmt_, std::move(sdu), setup_->aal5);
-    if (!pdu.valid()) return;
+    if (!pdu.valid()) {
+        // An SDU the CPCS-PDU cannot carry - over 65535 octets, because the Length field is 16
+        // bits wide. It is dropped, and it is counted: dropping a jumbo datagram with no trace
+        // at all is how a scenario comes to show throughput that quietly went missing.
+        ++sdus_oversized_;
+        return;
+    }
     auto cells = aal5_segment(ids, now, cell_fmt_, pdu, c->vpi, c->vci);
     ++sdus_sent_;
     for (packet::Packet& cell : cells) {
@@ -217,8 +223,8 @@ void AtmUniProcess::from_line_enter() {
     }
 
     // Cell transfer delay, measured from the moment the sending AAL created the cell. This is
-    // the quantity the reference calls `ATM.Cell Delay (sec)`, and its standard deviation is
-    // what it calls `ATM.Cell Delay Variation`.
+    // the quantity the reference calls `ATM.Cell Delay (sec)`; the running *variance* of it is
+    // what the reference calls `ATM.Cell Delay Variation` (see DelayAccumulator::variation).
     const double ctd = (now - cell.creation_time()).seconds();
     cell_delay_.add(ctd);
     const double cdv = cell_delay_.variation();

@@ -259,6 +259,31 @@ TEST_CASE("a host with nothing attached to its line keeps its cells instead of l
     clear_atm_setups_for(net);
 }
 
+TEST_CASE("an SDU too large for any CPCS-PDU is counted when it is dropped, not dropped quietly") {
+    // The CPCS-PDU Length field is 16 bits, so 65535 octets is the ceiling and a 65536-octet SDU
+    // cannot be carried. The AAL has to drop it - but the first version returned without counting
+    // anything, which is how a scenario comes to show throughput that quietly went missing.
+    Tiny t(65536 * 8, 3);
+    (void)t.net.run_until(SimTime::from_seconds(0.2));
+    const AtmUniProcess* s = uni_process_of(t.net, t.src.module);
+    const AtmUniProcess* d = uni_process_of(t.net, t.dst.module);
+    REQUIRE(s != nullptr);
+    REQUIRE(d != nullptr);
+    CHECK(s->sdus_oversized() == 3);
+    CHECK(s->sdus_sent() == 0);
+    CHECK(s->cells_sent() == 0);
+    CHECK(s->sdus_unroutable() == 0);  // it was routable; it was too big
+    CHECK(d->sdus_delivered() == 0);
+    // And one octet less is carried, so the ceiling is where it is meant to be.
+    Tiny ok(65535 * 8, 1);
+    (void)ok.net.run_until(SimTime::from_seconds(0.2));
+    const AtmUniProcess* s2 = uni_process_of(ok.net, ok.src.module);
+    REQUIRE(s2 != nullptr);
+    CHECK(s2->sdus_oversized() == 0);
+    CHECK(s2->sdus_sent() == 1);
+    CHECK(s2->cells_sent() == 1366);
+}
+
 TEST_CASE("a port with no rate and a queue with no room are refusals, not divisions by zero") {
     SECTION("a zero rate clocks a cell out in no time rather than for ever") {
         AtmSwitch sw;

@@ -158,6 +158,13 @@ real one: losing the AUU cell of a PDU destroys the following PDU as well, becau
 merge. A test asserts exactly that, including the five-cell merged run it produces. Losing the
 only cell of a one-cell PDU costs nothing else.
 
+An SDU over `kAal5MaxSduOctets` = 65535 octets cannot be carried at all, the Length field being
+16 bits wide, so the AAL drops it. It is **counted** - `sdus_oversized()` - because the first
+version of this module returned without counting anything, and a jumbo datagram that disappears
+with no counter is how a scenario comes to show throughput that quietly went missing. A test
+pins the ceiling from both sides: 65536 octets is dropped and counted three times over, 65535 is
+carried in 1366 cells.
+
 ### 4.3 The CRC
 
 `crc32.hpp` is the reflected table CRC-32 with polynomial 0xEDB88320, table built at compile
@@ -601,7 +608,7 @@ partitions never changes which node is which.
 ## 14. Measured numbers in this document, and what measured them
 
 Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 15 and Clang at
-`-O0` with ASan and UBSan on, and the whole module is 88 test cases and 3628 assertions:
+`-O0` with ASan and UBSan on, and the whole module is 89 test cases and 3641 assertions:
 
 | Figure | Where |
 |---|---|
@@ -626,7 +633,7 @@ an assertion, and nothing a test checks was changed.
 
 **ThreadSanitizer: clean.** `netlab_atm_tests` was built in a separate tree with
 `-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON` (ASan and TSAN cannot share a binary) and run whole:
-`All tests passed (3628 assertions in 88 test cases)`, exit 0, and **zero** `WARNING:
+`All tests passed (3641 assertions in 89 test cases)`, exit 0, and **zero** `WARNING:
 ThreadSanitizer` lines in the output. That build was itself warning-free. The determinism tests
 in the suite run the four-thread, four-partition path, so the race check has real threads to look
 at and not only single-threaded code. This closes open item 18, which the first version of this

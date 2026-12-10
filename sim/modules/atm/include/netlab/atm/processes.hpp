@@ -168,6 +168,9 @@ public:
     std::uint64_t reassembly_errors() const { return reassembly_errors_; }
     // SDUs dropped because no VC serves their next hop.
     std::uint64_t sdus_unroutable() const { return sdus_unroutable_; }
+    // SDUs dropped because no CPCS-PDU can carry them: over 65535 octets, the width of the
+    // Length field. Counted so the drop is visible rather than silent.
+    std::uint64_t sdus_oversized() const { return sdus_oversized_; }
     const PortQueues& queues() const { return q_; }
     std::uint32_t cells_in_flight() const { return in_flight_.has_value() ? 1u : 0u; }
     const DelayAccumulator& cell_delay() const { return cell_delay_; }
@@ -198,7 +201,7 @@ private:
     int intrpt_code_ = 0;
     bool is_transmit_ = false;
     std::uint64_t sdus_sent_ = 0, sdus_delivered_ = 0, cells_sent_ = 0, cells_received_ = 0;
-    std::uint64_t reassembly_errors_ = 0, sdus_unroutable_ = 0;
+    std::uint64_t reassembly_errors_ = 0, sdus_unroutable_ = 0, sdus_oversized_ = 0;
     DelayAccumulator cell_delay_, aal5_delay_;
     std::array<DelayAccumulator, kServiceCategoryCount> class_delay_{};
     process::Stathandle st_cell_delay_{}, st_cdv_{}, st_aal5_delay_{}, st_aal5_dv_{};
