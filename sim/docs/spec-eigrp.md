@@ -1861,7 +1861,7 @@ OPNET's own IP uses the same 1/metric weighting for EIGRP routes specifically.
 |---|---|---|---|
 | `Administrative Weight (Internal)` | **90** | `as_params->admin_distance` | internal EIGRP routes |
 | `Administrative Weight (External)` | **170** | `as_params->ext_admin_distance` | routes carrying `ext_data` |
-| `Administrative Weight (Prefix)` | `None` (empty table) | per-prefix override array | one weight per prefix, overriding both |
+| `Administrative Weight (Prefix)` | `None` (empty table) | per-prefix override array | one weight per row of prefixes, overriding both |
 | `EIGRPC_SUMMARY_ADMIN_WEIGHT` = 5 | — | compile-time constant | summary routes, which go into the FIB with a Null0 next hop and metric 0 (§11.5) |
 
 The two defaults are **VERIFIED** `[attr]`: the attribute records at byte offsets 66878 and 67687
@@ -1869,7 +1869,9 @@ carry the default strings `90` and `170`, which are Cisco's internal and externa
 Lower wins in IP's common route table.
 
 plus a per-prefix override array parsed by `ip_rte_support_per_prefix_admin_weights_parse` and
-passed to every FIB add. Internal and external routes are installed under **different protocol
+passed to every FIB add. A row of that array covers every prefix inside it, the rows are taken in
+configured order and the last match wins, which is the rule §16.1 decodes from the attribute
+itself; `AsConfig::admin_for` implements exactly that. Internal and external routes are installed under **different protocol
 ids** (`IPC_DYN_RTE_EIGRP` vs `IPC_DYN_RTE_EXT_EIGRP`, each combined with the AS number), so IP sees
 them as two protocols. **VERIFIED** `[root.c]`, `[as.c]`, `[sum.h]`.
 
@@ -2863,7 +2865,14 @@ Everything else in the tree is configuration the model stores nowhere: `Address 
 `Default Information`, `Bandwidth Percent`, `Authentication` (and its `Mode` and `Key Chain`),
 `Next Hop Self`, `Status`, and the `Subinterface Information` / `Aggregate Interfaces` tables.
 `Administrative Weight (Prefix)` is read indirectly, by
-`ip_rte_support_per_prefix_admin_weights_parse`, which is handed the address-family objid.
+`ip_rte_support_per_prefix_admin_weights_parse`, which is handed the address-family objid. Its two
+columns are an address and a **wildcard mask**, i.e. a row names a set of prefixes rather than one
+prefix, and the attribute's help text asks for the rows to be entered from the least to the most
+specific network because a later row overrides an earlier one where they overlap. So the matching
+rule is containment in configured order, last match wins -- not an exact match, and not
+longest-prefix-first. **VERIFIED** `[attr]` (the row's column names and the ordering note are in
+the attribute's own records). *Port:* containment in configured order over a list of
+`(prefix, weight)`; the non-contiguous wildcard form is not modelled (§10.3).
 
 Every default above is **VERIFIED** `[attr]`: the string defaults are readable with `strings`, and
 `Hello Interval`'s numeric default was decoded by hand as the IEEE-754 big-endian double

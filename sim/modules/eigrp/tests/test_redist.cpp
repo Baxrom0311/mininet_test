@@ -331,3 +331,38 @@ TEST_CASE("19.13 the reference inserts a redistributed destination at the head",
     CHECK(g.eng->topology().at(0).prefix == prefix("10.9.9.0/24"));
     CHECK(g.eng->topology().at(1).prefix == prefix("192.168.7.0/24"));
 }
+
+TEST_CASE("10.3 a per-prefix administrative weight covers the prefixes inside its row",
+          "[eigrp][config]") {
+    // The row applies to every prefix inside it and the rows are taken in configured order, so a
+    // later, more specific row overrides an earlier one -- which is what the attribute's help
+    // text asks the user to arrange by entering the rows from the least to the most specific
+    // network (spec 10.3, 16.1). Matching the row's prefix exactly meant a /8 row never applied
+    // to anything at all.
+    AsConfig cfg;
+    cfg.auto_summary = false;
+    cfg.prefix_admin_weights.emplace_back(prefix("10.0.0.0/8"), 120u);
+    cfg.prefix_admin_weights.emplace_back(prefix("10.1.0.0/16"), 95u);
+
+    CHECK(cfg.admin_for(prefix("10.1.2.0/24"), false) == 95u);   // the later, more specific row
+    CHECK(cfg.admin_for(prefix("10.2.0.0/24"), false) == 120u);  // only the /8 covers it
+    CHECK(cfg.admin_for(prefix("10.0.0.0/8"), false) == 120u);   // a row covers itself
+    CHECK(cfg.admin_for(prefix("10.1.0.0/16"), false) == 95u);
+    CHECK(cfg.admin_for(prefix("172.16.0.0/24"), false) == kDefaultAdminInternal);
+    CHECK(cfg.admin_for(prefix("172.16.0.0/24"), true) == kDefaultAdminExternal);
+    // A row overrides the external default too, not only the internal one.
+    CHECK(cfg.admin_for(prefix("10.1.2.0/24"), true) == 95u);
+
+    // And it reaches the forwarding entry the engine installs.
+    Fixture f{{iface(0, "192.168.0.1", 24, 10'000'000.0)}, cfg};
+    f.start();
+    f.discover(0, "192.168.0.2");
+    f.receive(Opcode::Update, 0, "192.168.0.2",
+              {Fixture::tlv("10.1.2.0", 24, "192.168.0.2", 0, 300, 1000, 1),
+               Fixture::tlv("10.2.0.0", 24, "192.168.0.2", 0, 300, 1000, 1),
+               Fixture::tlv("172.16.3.0", 24, "192.168.0.2", 0, 300, 1000, 1)});
+    REQUIRE(f.host.table.count(prefix("10.1.2.0/24")) == 1);
+    CHECK(f.host.table.at(prefix("10.1.2.0/24")).front().admin == 95u);
+    CHECK(f.host.table.at(prefix("10.2.0.0/24")).front().admin == 120u);
+    CHECK(f.host.table.at(prefix("172.16.3.0/24")).front().admin == kDefaultAdminInternal);
+}

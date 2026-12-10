@@ -224,9 +224,13 @@ summarisation has its own tests.
   prefix list with an implicit deny (`RouteFilter` in `config.hpp`). The routing core's
   `PolicyEngine` owns the full prefix-list and route-map machinery; wiring EIGRP's `Route Filters`,
   `Offset Lists` and redistribution route maps onto it is the right long-term answer and is not done.
-* **`Administrative Weight (Prefix)` matches a prefix exactly**, not longest-prefix-first, because
-  the reference's matching rule for the per-prefix array is unknown (the routing core records the
-  same gap, spec-ip-routing-core 26.3).
+* **`Administrative Weight (Prefix)` is matched by containment in configured order**: a row applies
+  to every prefix inside it and a later row overrides an earlier one where they overlap, which is
+  the rule the attribute's own help text states when it asks for the rows to be entered from the
+  least to the most specific network. What is still not modelled is the row's second column, a
+  wildcard mask rather than a prefix length, so a non-contiguous mask cannot be expressed
+  (`prefix_admin_weights` is a list of `(prefix, weight)`; the routing core records the same gap,
+  spec-ip-routing-core 26.3).
 * **The simulation-report export of §17.4 is not implemented**: our results files replace it. The
   same goes for the route-table *import* of the `IMPORT` state: the state and its transition exist
   and the root stalls there, but nothing parses an imported table, so `LogKind::RouteImportLineError`
