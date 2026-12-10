@@ -120,10 +120,11 @@ Two ctest gates, and the second one is a gate on that disagreement:
   summary line - `6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error` - through
   `PASS_REGULAR_EXPRESSION`, so any movement in either direction fails the test until someone
   updates the line with the case notes. It stays out of the suite gate while any comparison is
-  unresolved: `run` exits 2 on an inconclusive verdict. MEASURED: 768 s alone before the E-V6 fix,
-  **3200 s** after it on a machine carrying six other agents - the case is intrinsically more
-  expensive now that our stations collide, and its TIMEOUT is 7200 s because 2400 s was not enough
-  under either compiler.
+  unresolved: `run` exits 2 on an inconclusive verdict. MEASURED: 768 s alone before the E-V6 fix;
+  after it, through ctest on a machine carrying six other agents, **2364 s under GCC and 1706 s
+  under Clang** (3200 s for a standalone run at the top of that load). The case is intrinsically
+  more expensive now that our stations collide, and its TIMEOUT is 7200 s because 2400 s was not
+  enough under either compiler.
 
 Other open disagreements the captures produced: **I-V2** (`sim/docs/ip.md`), **A-V1** (`sim/docs/apps.md`), **issues 14-16**
 (`sim/docs/tcp.md`), **R-V2** (`sim/docs/rip.md`, R-V1 closed as not reproducible) and **O-V2**

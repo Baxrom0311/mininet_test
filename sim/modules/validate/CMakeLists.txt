@@ -148,11 +148,15 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
   PASS_REGULAR_EXPRESSION "summary: 6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error"
   # Raised from 2400 s on 2026-12-11, because the E-V6 fix made this case INTRINSICALLY more
   # expensive: our stations now collide at the reference's rate, and every collision adds a jam, a
-  # backoff and a retransmission to simulate. MEASURED the same day, GCC 15 + ASan/UBSan, 20 seeds
-  # x 30 s: 3200 s on a machine carrying six other agents (load average 17 to 50), against the
-  # 768 s this case measured ALONE before the fix. It timed out at 2400 s under both GCC and Clang
-  # on the day of the fix, which is what this figure replaces. 7200 s is about 2x the measured
-  # loaded figure; if it is ever raised again, measure it rather than doubling it.
+  # backoff and a retransmission to simulate. MEASURED the same day, 20 seeds x 30 s, on a machine
+  # carrying six other agents (load average 16 to 50) - this test, run on its own through ctest:
+  #
+  #   GCC 15 + ASan/UBSan    2364 s        Clang 21 + ASan/UBSan    1706 s
+  #
+  # and 3200 s for one standalone run at the top of that load range, against the 768 s this case
+  # measured ALONE before the fix. It timed out at 2400 s under both compilers on the day of the
+  # fix, which is what this figure replaces. 7200 s is about 3x the measured loaded figure; if it
+  # is ever raised again, measure it rather than doubling it.
   TIMEOUT 7200)
 
 # The server is shared by many agents, so the wall-clock budget is generous - but the figure has to
@@ -166,12 +170,13 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
 # against is about 1.5x those.
 #
 # MEASURED AGAIN 2026-12-11, with the E-V6 fix in and six other agents on the machine (load
-# average 17 to 50), which is a worse case than the 1.5x above and the reason both figures below
-# are so much larger: the suite took 2285 s under GCC and 1674 s under Clang - a 4x and 2.9x
-# multiple of the 572 s measured alone, so its own 2400 s budget has nearly nothing left under a
-# load like that - and the collisions case took 3200 s standalone, which is both the load and the
-# fix (see its own TIMEOUT below). The suite's budget is left alone because nothing in the fix
-# makes IT slower; if it starts timing out, that is the shared machine and not a regression. The earlier comment here recorded 469 s for a suite of five cases,
+# average 16 to 50), which is a worse case than the 1.5x above and the reason both figures below
+# are so much larger: the suite took 2285 s under GCC and 1674 s under Clang on the worst run and
+# 1456 s under GCC later the same night as the load fell - 2.5x to 4x the 572 s measured alone, so
+# its own 2400 s budget has little left under a load like that - and the collisions case took
+# 2364 s under GCC, 1706 s under Clang and 3200 s standalone, which is both the load and the fix
+# (see its own TIMEOUT below). The suite's budget is left alone because nothing in the fix makes IT
+# slower; if it starts timing out, that is the shared machine and not a regression. The earlier comment here recorded 469 s for a suite of five cases,
 # of which `netlab-validate run eth-switched-lan` alone was 185 s - which is the rate to estimate
 # a new ten-seed, 100 s case by. The 2400 s budget leaves the suite about 4x of headroom and the
 # collisions gate about 3x; the comment this replaced said "about 90 s", which was ~5x wrong even
