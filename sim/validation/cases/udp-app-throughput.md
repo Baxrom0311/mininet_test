@@ -383,7 +383,7 @@ every other agent in the VM. Every file this case creates there - the EMA source
 the scenario `NLUDP-vconf.*`, the probe list, the capture batch `NLUDPcap.bat` and the containers
 `NLUDPs<seed>.*` - starts with `NLUDP`.
 
-### What the first run of the reference scenario measured (2026-12-10)
+### Appendix, in the order it happened: what the FIRST run of the reference scenario measured
 
 The scenario loads, compiles and runs - and in its first form it produced **no application
 traffic at all**, silently. Recorded here because the diagnosis is the expensive part and the
@@ -411,7 +411,7 @@ The hierarchical names are confirmed by the same export, and they are the five-p
 (sec)` with annotation `(global)` and no node path. The nine patterns the case declares therefore
 match what the reference writes.
 
-### Why it produced nothing, and the three facts that cost a run each
+### Appendix: why it produced nothing, and the three facts that cost a run each
 
 All three were MEASURED - by reading the written model back through the reference's own code
 generator, and by reading the simulation's own log - not guessed. They are recorded here because
