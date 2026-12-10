@@ -549,15 +549,15 @@ This module's own suite, with the review's changes, in four configurations:
 
 | build | result |
 |---|---|
-| GCC + ASan/UBSan | 73 cases, 117 170 assertions, all passed |
+| GCC + ASan/UBSan | 73 cases, 117 179 assertions, all passed |
 | Clang + ASan/UBSan | passed (58 s in the repository run) |
-| GCC + TSAN | 73 cases, 117 170 assertions, all passed, no race reported |
-| GCC `-O2 -DNDEBUG`, no sanitizers | 73 cases, 117 170 assertions, all passed |
+| GCC + TSAN | 73 cases, 117 179 assertions, all passed, no race reported |
+| GCC `-O2 -DNDEBUG`, no sanitizers | 73 cases, 117 179 assertions, all passed |
 
 The builder's figure was 61 cases / 115 674 assertions. Nothing was removed, weakened or
 re-banded; the twelve extra cases are additions. All three sanitizer builds compile the module
 with zero warnings under `-Werror -Wconversion`. Six consecutive runs of the module suite in
-randomised case order (`--order rand`, seeds 1–6) gave the same 117 170 assertions each time, so
+randomised case order (`--order rand`, seeds 1–6) gave the same 117 179 assertions each time, so
 none of the new cases depends on another having run first.
 
 **The determinism evidence was taken in the easiest mode.** `tests/test_determinism.cpp` builds
