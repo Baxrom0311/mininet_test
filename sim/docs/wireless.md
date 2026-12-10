@@ -293,6 +293,29 @@ and the review wasted a test on finding out: no partition here has an inbound cr
 chain, so every partition gets the same window bound `Tmin + cap` and has reached it by the next
 boundary, which leaves that high-water mark at zero however wide the windows are.
 
+The window structure the sweep walks through is worth seeing in full. MEASURED, 6 stations with
+the four split filler pairs, 0.6 s:
+
+| stations, time | partitions | run-ahead cap | events executed | windows | events per window |
+|---|---|---|---|---|---|
+| 6, 0.6 s | 1 | 0 or 1 ms | 6 234 | 1 | 6 234 |
+| 6, 0.6 s | 2, 4, 8 | 0 (lockstep) | 14 289 | 9 237 | 1.5 |
+| 6, 0.6 s | 2, 4, 8 | 1 ms | 14 289 | 484 | 29.5 |
+| 8, 1.0 s | 1 | 0 or 1 ms | 14 488 | 1 | 14 488 |
+| 8, 1.0 s | 2, 4, 8 | 0 (lockstep) | 28 801 | 16 958 | 1.7 |
+| 8, 1.0 s | 2, 4, 8 | 1 ms | 28 801 | 868 | 33.2 |
+
+Four things fall out of that. The **event count is identical** at 2, 4 and 8 partitions and in
+both run-ahead modes, which is an independent check that the work done does not depend on the
+partitioning - the fingerprint says the same about the results. The single-partition run executes
+the whole run in **one** window and the lockstep runs in **9 237** and **16 958**, four orders of
+magnitude apart, and the answers still match byte for byte. A single partition ignores
+`end_lookahead` entirely, as it must: there is no cross-partition constraint for the cap to relax.
+And `kernel::Config::max_events_per_window` (8 192) **did not cut any of these runs** - the
+8-station single-partition run executed 14 488 events in one window, well past the cap - so
+whatever that setting governs, this sweep does not exercise it. (That was an inference the review
+wrote down and then measured; the measurement contradicted it.)
+
 **No radio traffic crosses a partition boundary in any of these runs, because the module cannot
 make it**; that is open item 1.
 
