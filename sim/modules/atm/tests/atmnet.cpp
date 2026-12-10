@@ -28,7 +28,26 @@ std::string ScenarioResult::signature() const {
         for (const process::Sample& v : class_cell_cdv[i]) s += std::format("V{}@{}={:a};", i, v.time.ps(), v.value);
     }
     for (std::uint32_t b : switch_backlog) s += std::format("bl{};", b);
-    s += std::format("err={};", errors);
+    s += std::format("err={};lf={};", errors, link_failures);
+    return s;
+}
+
+std::string ScenarioResult::full_signature() const {
+    std::string s = signature();
+    for (std::size_t i = 0; i < clr_per_switch.size(); ++i) {
+        for (std::size_t c = 0; c < kServiceCategoryCount; ++c) {
+            s += std::format("S{}clr{}={:a};", i, c, clr_per_switch[i][c]);
+        }
+    }
+    for (const auto& [key, samples] : all_stats) {
+        s += std::format("[{}]n={};", key, samples.size());
+        for (const process::Sample& v : samples) s += std::format("{}={:a};", v.time.ps(), v.value);
+    }
+    for (const std::string& v : vc_counters) s += v + ";";
+    // `node_partitions` is deliberately NOT in here: which partition a node sits in is exactly
+    // what the partition count changes. It is reported separately so a test can assert the
+    // spread.
+    s += std::format("lc={};", late_cancels);
     return s;
 }
 
@@ -44,11 +63,17 @@ ScenarioResult run_scenario(const ScenarioConfig& cfg) {
         return cfg.partitions <= 1 ? 0u : static_cast<kernel::PartitionId>(i % cfg.partitions);
     };
 
+    std::size_t link_failures = 0;
+    auto link = [&](const AtmPort& x, const AtmPort& y) {
+        if (!b.connect(x, y, cfg.link_delay)) ++link_failures;
+    };
+
     SwitchOptions so;
     so.rate_bps = cfg.switch_rate;
     so.buffer_cells = cfg.switch_buffer_cells;
     so.scheme = cfg.scheme;
     so.thresholds = cfg.thresholds;
+    so.delays = cfg.delays;
 
     // Switch 0 has one port per flow plus one uplink; the rest have two ports.
     std::vector<SwitchNode> sws;
@@ -59,8 +84,8 @@ ScenarioResult run_scenario(const ScenarioConfig& cfg) {
     }
     for (int i = 0; i + 1 < cfg.switches; ++i) {
         const PortId up = i == 0 ? static_cast<PortId>(nflows) : 1;
-        b.connect(sws[static_cast<std::size_t>(i)].ports[static_cast<std::size_t>(up)],
-                  sws[static_cast<std::size_t>(i + 1)].ports[0], cfg.link_delay);
+        link(sws[static_cast<std::size_t>(i)].ports[static_cast<std::size_t>(up)],
+             sws[static_cast<std::size_t>(i + 1)].ports[0]);
     }
 
     HostOptions ho;
@@ -75,7 +100,7 @@ ScenarioResult run_scenario(const ScenarioConfig& cfg) {
     // The one destination host hangs off the last switch's last port.
     HostNode dst = b.add_host("dst", ho, part(static_cast<std::uint32_t>(cfg.switches + 1)));
     const PortId dst_port = cfg.switches == 1 ? static_cast<PortId>(nflows) : 1;
-    b.connect(dst.port, sws.back().ports[static_cast<std::size_t>(dst_port)], cfg.link_delay);
+    link(dst.port, sws.back().ports[static_cast<std::size_t>(dst_port)]);
 
     process::ModuleAttrs ka;
     ka.process_model = "sink";
@@ -87,7 +112,7 @@ ScenarioResult run_scenario(const ScenarioConfig& cfg) {
     for (int i = 0; i < nflows; ++i) {
         const Flow& f = cfg.flows[static_cast<std::size_t>(i)];
         HostNode h = b.add_host(std::format("src_{}", f.name), ho, part(static_cast<std::uint32_t>(i)));
-        b.connect(h.port, sws[0].ports[static_cast<std::size_t>(i)], cfg.link_delay);
+        link(h.port, sws[0].ports[static_cast<std::size_t>(i)]);
 
         process::ModuleAttrs sa;
         sa.process_model = "simple_source";
@@ -127,6 +152,7 @@ ScenarioResult run_scenario(const ScenarioConfig& cfg) {
 
     ScenarioResult r;
     r.errors = net.errors().size();
+    r.link_failures = link_failures;
     r.late_cancels = net.late_cancels();
     for (int i = 0; i < nflows; ++i) {
         FlowResult fr;
@@ -177,6 +203,56 @@ ScenarioResult run_scenario(const ScenarioConfig& cfg) {
         }
         r.switch_ports.push_back(std::move(ports));
     }
+
+    // Every statistic series of every switch and every host, by name and dimension index, plus
+    // every global series. The hand-picked list above covers the host's cell-delay statistics
+    // only; the eleven switch statistics were in no signature at all before this.
+    auto collect = [&](process::ObjId mod, std::string_view owner, std::string_view name, int index) {
+        if (const auto* d = net.local_stat(mod, name, index)) {
+            r.all_stats.emplace_back(std::format("{}|{}|{}", owner, name, index), *d);
+        }
+    };
+    for (std::size_t i = 0; i < sws.size(); ++i) {
+        const std::string owner = std::format("sw{}", i);
+        const AtmSwitchProcess* p = switch_process_of(net, sws[i].module);
+        const int nports = p != nullptr ? static_cast<int>(p->fabric().port_count()) : 0;
+        for (std::string_view name : stat::switch_statistics) {
+            collect(sws[i].module, owner, name, process::kStatIndexNone);
+            for (int q = 0; q < nports; ++q) collect(sws[i].module, owner, name, q);
+        }
+        if (p != nullptr) {
+            std::array<double, kServiceCategoryCount> row{};
+            for (std::size_t c = 0; c < kServiceCategoryCount; ++c) {
+                row[c] = p->fabric().clr().ratio(static_cast<ServiceCategory>(c));
+            }
+            r.clr_per_switch.push_back(row);
+            for (int q = 0; q < nports; ++q) {
+                for (const auto& vc : p->fabric().queues(static_cast<PortId>(q)).vc_counters()) {
+                    r.vc_counters.push_back(std::format("{}p{}c{}:{}/{}/{}/{}/{}", owner, q, vc.conn_ref,
+                                                        vc.cells_in, vc.cells_out, vc.dropped, vc.peak_cells,
+                                                        vc.delay_samples));
+                }
+            }
+        }
+    }
+    const auto host_stats = [&](process::ObjId mod, std::string_view owner) {
+        for (std::string_view name : {stat::cell_delay, stat::cell_delay_variation, stat::aal5_delay,
+                                      stat::aal5_delay_variation}) {
+            collect(mod, owner, name, process::kStatIndexNone);
+        }
+        for (std::size_t c = 0; c < kServiceCategoryCount; ++c) {
+            collect(mod, owner, stat::class_cell_delay[c], process::kStatIndexNone);
+            collect(mod, owner, stat::class_cell_delay_variation[c], process::kStatIndexNone);
+        }
+    };
+    host_stats(dst.module, "dst");
+    for (std::size_t i = 0; i < srcs.size(); ++i) host_stats(srcs[i].module, std::format("src{}", i));
+    for (const std::string& name : net.global_stat_names()) {
+        r.all_stats.emplace_back(std::format("(global)|{}|-1", name), net.global_stat(name));
+    }
+    for (const SwitchNode& sn : sws) r.node_partitions.push_back(net.partition_of_node(sn.node));
+    r.node_partitions.push_back(net.partition_of_node(dst.node));
+    for (const HostNode& hn : srcs) r.node_partitions.push_back(net.partition_of_node(hn.node));
     return r;
 }
 

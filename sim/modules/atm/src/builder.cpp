@@ -82,17 +82,18 @@ HostNode AtmBuilder::attach_host(process::ObjId node, const HostOptions& opt) {
     return h;
 }
 
-void AtmBuilder::connect(const AtmPort& a, const AtmPort& b, SimTime delay) {
+bool AtmBuilder::connect(const AtmPort& a, const AtmPort& b, SimTime delay) {
     process::StreamAttrs s;
     s.delay = delay;
     s.src_index = a.out_strm;
     s.dest_index = b.in_strm;
-    (void)net_.add_stream(a.module, b.module, s);
+    const bool forward = net_.add_stream(a.module, b.module, s).has_value();
     process::StreamAttrs r;
     r.delay = delay;
     r.src_index = b.out_strm;
     r.dest_index = a.in_strm;
-    (void)net_.add_stream(b.module, a.module, r);
+    const bool reverse = net_.add_stream(b.module, a.module, r).has_value();
+    return forward && reverse;
 }
 
 std::int32_t AtmBuilder::add_cross_connect(SwitchNode& sw, PortId in_port, std::uint32_t in_vpi,

@@ -59,8 +59,8 @@ struct IpOverAtm {
         ho.thresholds.clp1_ppd = 1.1;
         a = b.attach_host(topo.node("A").node, ho);
         c = b.attach_host(topo.node("C").node, ho);
-        b.connect(a.port, sw.ports[0], link_delay);
-        b.connect(c.port, sw.ports[1], link_delay);
+        REQUIRE(b.connect(a.port, sw.ports[0], link_delay));
+        REQUIRE(b.connect(c.port, sw.ports[1], link_delay));
 
         // A -> C on 1/100, translated to 2/200 towards C; C -> A on 3/300 -> 4/400.
         PvcHop ac;

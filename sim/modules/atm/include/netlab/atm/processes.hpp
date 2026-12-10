@@ -40,6 +40,7 @@ namespace intrpt_code {
 inline constexpr int kPortTransmitDone = 0x41'00;  // + port index
 inline constexpr int kSegmentReady = 0x42'00;
 inline constexpr int kReassemblyTimer = 0x43'00;
+inline constexpr int kLookupDone = 0x44'00;
 }  // namespace intrpt_code
 
 // ---- what a scenario hands the switch process -------------------------------------------------
@@ -110,10 +111,16 @@ private:
     void init_enter();
     void idle_exit();
     void arrival_enter();
+    void lookup_done_enter();
     void transmit_enter();
     bool cond_transmit();
+    bool cond_lookup_done();
     bool cond_arrival();
 
+    // The second half of an arrival: connection lookup, policing, translation and queueing. Split
+    // out of `arrival_enter` because the connection lookup takes the switch's configured lookup
+    // time, after which this runs - at the same instant when that time is zero.
+    void process_cell(packet::Packet cell, PortId in_port, SimTime arrived, SimTime now);
     void start_port_if_idle(PortId p);
     void register_statistics();
     void write_port_statistics(PortId p);
@@ -134,6 +141,16 @@ private:
     bool is_transmit_ = false;
     PortId transmit_port_ = kNoPort;
     std::map<packet::PacketId, SimTime> arrival_time_;
+    // Cells whose connection lookup is still running. In arrival order; a cell is taken out when
+    // its own due time has come, not when the n-th lookup interrupt fires, because a VP lookup is
+    // cheaper than a VC lookup and the two can finish out of order.
+    struct PendingLookup {
+        packet::Packet cell;
+        PortId in_port = kNoPort;
+        SimTime arrived{};
+        SimTime due{};
+    };
+    std::vector<PendingLookup> pending_;
 };
 
 // ---- atm_uni ----------------------------------------------------------------------------------

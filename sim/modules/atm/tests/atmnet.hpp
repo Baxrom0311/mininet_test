@@ -43,6 +43,8 @@ struct ScenarioConfig {
     ServiceScheme scheme = ServiceScheme::RoundRobin;
     DiscardThresholds thresholds{};
     SimTime link_delay = SimTime::from_us(100);
+    // Per-switch connection-lookup times. Zero by default, as the module's default is.
+    SwitchDelays delays{};
     std::vector<Flow> flows{Flow{}};
 };
 
@@ -67,11 +69,28 @@ struct ScenarioResult {
     // Per switch, per port.
     std::vector<std::vector<AtmSwitch::PortCounters>> switch_ports;
     std::array<double, kServiceCategoryCount> clr{};
+    // The same ratios, kept per switch instead of only for the last one: a signature that keeps
+    // only the last switch's figures cannot see a difference in any earlier switch.
+    std::vector<std::array<double, kServiceCategoryCount>> clr_per_switch;
     std::size_t errors = 0;
+    // Streams the kernel refused while the scenario was being built. Anything but zero means the
+    // topology is not the one the configuration asked for.
+    std::size_t link_failures = 0;
     std::uint64_t late_cancels = 0;
+
+    // Every statistic series the module registered, as `owner|name|index` -> samples, in a
+    // deterministic order. This is what makes "every statistic, not just the summary" true:
+    // the hand-picked list in `signature()` left the eleven switch statistics out entirely.
+    std::vector<std::pair<std::string, std::vector<process::Sample>>> all_stats;
+    // Per-port, per-VC counters of every switch.
+    std::vector<std::string> vc_counters;
+    // Which partition each node ended up in, so a test can assert the spread rather than hope.
+    std::vector<kernel::PartitionId> node_partitions;
 
     // A compact, exact signature of everything observable, for the determinism test.
     std::string signature() const;
+    // The same, plus every statistic series of every module and every per-VC counter.
+    std::string full_signature() const;
 };
 
 ScenarioResult run_scenario(const ScenarioConfig& cfg);

@@ -195,8 +195,8 @@ struct UdpOverAtm {
         ho.thresholds.clp1_ppd = 1.1;
         a = b.attach_host(client.node, ho);
         c = b.attach_host(server.node, ho);
-        b.connect(a.port, sw.ports[0], link_delay);
-        b.connect(c.port, sw.ports[1], link_delay);
+        REQUIRE(b.connect(a.port, sw.ports[0], link_delay));
+        REQUIRE(b.connect(c.port, sw.ports[1], link_delay));
 
         PvcHop ac;
         ac.sw = &sw;

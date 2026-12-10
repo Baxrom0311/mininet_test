@@ -424,7 +424,22 @@ private:
         if (!k->positional.empty()) {
             return err(l, std::format("\"{}\" is not a key=value", k->positional.front()));
         }
-        s_.builder_->connect(*a, *b, delay);
+        // A link needs a strictly positive delay, whatever the partition count, and the reason is
+        // the conservative kernel: it refuses a stream that crosses a partition boundary with no
+        // lookahead to work with. Nodes go round the partitions in declaration order, so whether
+        // a given link crosses a boundary depends on `partitions` - and the refusal used to be
+        // discarded here, so a link written without a delay was silently NOT created at two
+        // partitions while it existed at one. Cells on it vanished and the scenario's answers
+        // changed with the partition count without a word. Requiring the delay unconditionally
+        // keeps the file's meaning a property of the model rather than of the partitioning.
+        if (delay <= SimTime{}) {
+            return err(l, "a link needs delay>0: a link between two partitions has to give the "
+                          "conservative kernel a positive lookahead, and which links cross a "
+                          "partition boundary depends on \"partitions\"");
+        }
+        if (!s_.builder_->connect(*a, *b, delay)) {
+            return err(l, std::format("link {} {} was refused by the kernel", w[1], w[2]));
+        }
         return {};
     }
 
