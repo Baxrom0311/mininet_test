@@ -406,15 +406,6 @@ private:
 // the runner
 // =================================================================================================
 
-// Every case parameter is a double and most of this case's are byte counts. Converting a double
-// that is negative, NaN, infinite or too large to an unsigned integer is UNDEFINED BEHAVIOUR, and
-// a negative one that survived it would read as a huge positive and walk straight through the
-// `> 0` guards in the runner - so the guards have to run on the DOUBLE, before the cast. The
-// runner's own validation cannot do this job: by the time it sees the value, the conversion has
-// already happened. Not reachable today (these parameters are catalogue constants and no option
-// overrides them), which is exactly why it is worth closing now rather than after the option that
-// does override them exists; `server_service_s_per_byte`, the one parameter that stays a double,
-// has carried its guard since commit 967761f.
 // Reads parameters into their fields and keeps the FIRST failure, so the reader below stays a
 // list of parameters instead of a ladder of early returns.
 class ParamReader {
