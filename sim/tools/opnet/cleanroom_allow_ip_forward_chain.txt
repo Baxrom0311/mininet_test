@@ -1,0 +1,9 @@
+# Windows that collide with the reference model because they are IDENTIFIERS
+# (statistic, attribute, constant, enumeration, state, transition and KP names),
+# which sim/CONTRACT.md requires us to reproduce exactly. Regenerated with
+# sim/tools/opnet/cleanroom_scan.py --write-allow; read every added line first.
+ip ip traffic received packets sec traffic
+ip traffic generator traffic received bits sec
+ip traffic generator traffic received packets sec
+ip traffic generator traffic sent bits sec
+ip traffic generator traffic sent packets sec
