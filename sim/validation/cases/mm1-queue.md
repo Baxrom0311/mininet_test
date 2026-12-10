@@ -109,9 +109,9 @@ Two structural differences remain and are declared rather than bounded away:
 | `src.gen\|Generator.Packet Interarrival Time (secs)` | mean | `1/lambda` = 0.14222222222222222 s | 1 % rel | the arrival process, where it is drawn |
 | `src.gen\|Generator.Packet Size (bits)` | mean | `E[N]` = 1024.5000813802071 bits | 1 % rel | the service-time distribution, and the `ceil` |
 | `srv.sink\|Traffic Sink.End-to-End Delay (seconds)` | mean | `W + 1e-12` = 0.42734480285354937 s | 5 % rel | the queue itself |
-| `srv.sink\|Traffic Sink.Traffic Received (bits/sec)` | sum-per-time | `lambda E[N]` = 7203.5161972045817 | 3 % rel | carried bit rate = offered |
-| `srv.sink\|Traffic Sink.Traffic Received (packets/sec)` | sum-per-time | `lambda` = 7.03125 | 3 % rel | carried packet rate = offered |
-| `mm1\|Harness.Mean number in system (packets)` | time-average | `lambda (W + 1e-12)` = 3.0047681450640189 | 5 % rel | Little's law, from two counting processes |
+| `srv.sink\|Traffic Sink.Traffic Received (bits/sec)` | sum-per-time | `lambda E[N]` = 7203.5161972045817 | 1 % rel | carried bit rate = offered |
+| `srv.sink\|Traffic Sink.Traffic Received (packets/sec)` | sum-per-time | `lambda` = 7.03125 | 1 % rel | carried packet rate = offered |
+| `mm1\|Harness.Mean number in system (packets)` | time-average | `lambda (W + 1e-12)` = 3.0047681450640189 | 4 % rel | Little's law, from two counting processes |
 
 Six comparisons are not six independent facts. They carry four quantities that can move
 independently - the arrival rate, the size distribution, the sojourn time, and the losslessness of
@@ -124,6 +124,31 @@ processes in different modules), so it is `derived` and the capture step skips i
 `meta no-closed-form` keys and `no_closed_form()` in `tests/test_cases.cpp` has no entry for this
 case. That is the point of the case: it is the one place in the catalogue where theory, the
 reference simulator and we can all be put beside each other.
+
+## The result (2026-12-10): all six agree
+
+```
+summary: 6 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error
+verdict: PASS
+```
+
+Sixty runs a side over the same sixty seeds. `+-` is the standard error of the sixty-run mean.
+
+| statistic | closed form | the reference | ours | ours vs ref | band |
+|---|---|---|---|---|---|
+| mean interarrival time, s | 0.14222222222222222 | 0.14194695106045999 +- 0.122 % | 0.14203986603054519 +- 0.117 % | +0.065 % | 1 % |
+| mean packet size, bits | 1024.5000813802071 | 1023.3678149515320 +- 0.131 % | 1026.6294031597265 +- 0.100 % | +0.319 % | 1 % |
+| mean sojourn time, s | 0.42734480285354937 | 0.42864283668150871 +- 0.880 % | 0.43080515048474249 +- 0.842 % | +0.504 % | 5 % |
+| carried bit rate, bit/s | 7203.5161972045817 | 7209.9971296296299 +- 0.177 % | 7227.4122037037014 +- 0.158 % | +0.242 % | 1 % |
+| carried packet rate, /s | 7.03125 | 7.0456296296296275 +- 0.122 % | 7.0403240740740749 +- 0.115 % | -0.075 % | 1 % |
+| mean number in system | 3.0047681450640189 | derived, no counterpart | 3.0341278110917069 +- 0.904 % | (+0.977 % vs the form) | 4 % |
+
+No side is more than 0.81 % from the closed form on any of the six, and the two simulators are
+within 0.52 % of each other. The full table - both statistical tests, the band arithmetic, the
+two-sided shape check and what the case does and does not settle - is sim/docs/validation.md
+section 18. The staging text, the capture scripts and the scenario generator are in
+`~/netlab-oracles/opnet/ema/` (see `refroot/mm1-queue/README.md` there); only `opnet.ref` is in
+this repository.
 
 ## The load and the run length, and how they were chosen
 

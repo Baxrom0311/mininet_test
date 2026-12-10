@@ -1,0 +1,330 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case mm1-queue
+source opnet
+meta tool op_cvov
+meta mode vector_data
+meta net_name NLMM1-queue
+meta window 200.000000..2000.000000 s
+meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
+meta runs 60
+meta selection probe=NLMM1-queue
+meta run-duration 2000 s (-duration of every run)
+meta exported 2026-12-10T17:14:34Z
+meta command cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_runsim.exe" -net_name "NLMM1-queue" -duration 2000 -seed 1359 -kernel_type optimized -ov_file "NLMM1s1359" -log_file "NLMM1s1359" -noprompt -probe "NLMM1-queue" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLMM1s1359" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlmm1\NLMM1ser-s1359.1.txt" -time_precision 17 -data_precision 17 -vector_patterns "...srv.gen.Generator.Packet Interarrival Time (secs)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLMM1s1359" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlmm1\NLMM1ser-s1359.2.txt" -time_precision 17 -data_precision 17 -vector_patterns "...srv.gen.Generator.Packet Size (bits)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLMM1s1359" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlmm1\NLMM1ser-s1359.3.txt" -time_precision 17 -data_precision 17 -vector_patterns "...srv.sink.Traffic Sink.End-to-End Delay (seconds)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLMM1s1359" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlmm1\NLMM1ser-s1359.4.txt" -time_precision 17 -data_precision 17 -vector_patterns "...srv.sink.Traffic Sink.Traffic Received (bits/sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLMM1s1359" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlmm1\NLMM1ser-s1359.5.txt" -time_precision 17 -data_precision 17 -vector_patterns "...srv.sink.Traffic Sink.Traffic Received (packets/sec)"
+meta captured-by ~/netlab-oracles/opnet/ema/src/nlmm1_capture.sh run (the same commands fetch_reference.sh builds, in vector_data mode unclipped, submitted as TWO VM batches of thirty seeds because the poller is single-threaded and shared with other agents), then nlmm1_capture.sh stage and netlab-validate parse-export --case mm1-queue
+meta derived-by netlab-validate parse-export --case mm1-queue
+meta statistic-selection probe NLMM1-queue
+meta case-duration 2000.000000 s
+
+value "src.gen|Generator.Packet Interarrival Time (secs)|mean" 0.14194695106045999
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 287 0.14174173139056875
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 305 0.1418043021396225
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 334 0.14130408062797381
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 435 0.14200857782658377
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 452 0.14445634147443942
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 702 0.14160918948888154
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 1359 0.14314218073318125
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 1540 0.14334484569019104
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 1573 0.14217291219522479
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 1901 0.14032604261986989
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 2407 0.14367176827989611
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 2497 0.14275275292313946
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 2510 0.14014651115257976
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 2746 0.14183978375557815
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 2952 0.14239615317702348
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 3195 0.13864353492658274
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 3232 0.14413032484433064
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 3233 0.14030200959127573
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 3535 0.14078719886246824
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 3536 0.14189817754453346
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 3699 0.14316517663648418
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 3821 0.14092225217292131
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 4274 0.14549711673889318
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 4571 0.1417218472465106
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 4709 0.13997377385933282
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 4713 0.14182087803907584
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 4759 0.1406776090325848
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 5166 0.14195429965730594
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 5266 0.14301203438007182
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 5630 0.14045633730685617
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 6059 0.14273976876388006
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 6277 0.14158745378918214
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 6391 0.1421388971197444
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 6629 0.14383749179526151
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 6630 0.1423762098948218
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 6750 0.14317985076267226
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 6967 0.14217296531866819
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 7182 0.14065245509727492
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 7290 0.1404388562342502
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 7381 0.14204911403509279
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 7496 0.14385701042774809
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 7572 0.14064730197201136
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 7852 0.14337925449524569
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 8075 0.14269729877651716
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 8174 0.14222991487302453
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 8182 0.14357541249703598
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 8298 0.14368524551174711
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 8341 0.14129388247657643
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 8459 0.14036484049099412
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 8627 0.14108678584541612
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 8793 0.14082958753417107
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 8841 0.13871999954247816
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 8914 0.14166452045372055
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 9076 0.1417708084773395
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 9244 0.14109775627213333
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 9320 0.1429773047174249
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 9434 0.14180754935988835
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 9595 0.14142571499206003
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 9921 0.14198904154413022
+sample "src.gen|Generator.Packet Interarrival Time (secs)|mean" 9934 0.14286502624310587
+
+value "src.gen|Generator.Packet Size (bits)|mean" 1023.367814951532
+sample "src.gen|Generator.Packet Size (bits)|mean" 287 1037.1427671470194
+sample "src.gen|Generator.Packet Size (bits)|mean" 305 1017.2882691247144
+sample "src.gen|Generator.Packet Size (bits)|mean" 334 1022.6983516483516
+sample "src.gen|Generator.Packet Size (bits)|mean" 435 1035.5258341878994
+sample "src.gen|Generator.Packet Size (bits)|mean" 452 1013.1108882291583
+sample "src.gen|Generator.Packet Size (bits)|mean" 702 1017.9542164883575
+sample "src.gen|Generator.Packet Size (bits)|mean" 1359 1000.2335772228408
+sample "src.gen|Generator.Packet Size (bits)|mean" 1540 1024.0672135064108
+sample "src.gen|Generator.Packet Size (bits)|mean" 1573 1035.9957356076759
+sample "src.gen|Generator.Packet Size (bits)|mean" 1901 1025.7429440199594
+sample "src.gen|Generator.Packet Size (bits)|mean" 2407 1033.0408619313648
+sample "src.gen|Generator.Packet Size (bits)|mean" 2497 1020.8049805694345
+sample "src.gen|Generator.Packet Size (bits)|mean" 2510 1019.0617456980457
+sample "src.gen|Generator.Packet Size (bits)|mean" 2746 1031.6915681639086
+sample "src.gen|Generator.Packet Size (bits)|mean" 2952 1010.6338395823445
+sample "src.gen|Generator.Packet Size (bits)|mean" 3195 1008.726453600308
+sample "src.gen|Generator.Packet Size (bits)|mean" 3232 1020.6359196092561
+sample "src.gen|Generator.Packet Size (bits)|mean" 3233 1015.0093523497778
+sample "src.gen|Generator.Packet Size (bits)|mean" 3535 1027.445209229566
+sample "src.gen|Generator.Packet Size (bits)|mean" 3536 1038.7393566698202
+sample "src.gen|Generator.Packet Size (bits)|mean" 3699 1026.303507516106
+sample "src.gen|Generator.Packet Size (bits)|mean" 3821 1011.1765304524816
+sample "src.gen|Generator.Packet Size (bits)|mean" 4274 1024.9754283866796
+sample "src.gen|Generator.Packet Size (bits)|mean" 4571 1031.6815211400676
+sample "src.gen|Generator.Packet Size (bits)|mean" 4709 1029.1315605318405
+sample "src.gen|Generator.Packet Size (bits)|mean" 4713 1022.5140628692981
+sample "src.gen|Generator.Packet Size (bits)|mean" 4759 1022.926383244764
+sample "src.gen|Generator.Packet Size (bits)|mean" 5166 1026.9745308310992
+sample "src.gen|Generator.Packet Size (bits)|mean" 5266 1013.9470882656709
+sample "src.gen|Generator.Packet Size (bits)|mean" 5630 1025.7565543071162
+sample "src.gen|Generator.Packet Size (bits)|mean" 6059 1028.8719371976845
+sample "src.gen|Generator.Packet Size (bits)|mean" 6277 1010.5504601588925
+sample "src.gen|Generator.Packet Size (bits)|mean" 6391 1034.3648136449779
+sample "src.gen|Generator.Packet Size (bits)|mean" 6629 1039.031324916094
+sample "src.gen|Generator.Packet Size (bits)|mean" 6630 1031.813083372884
+sample "src.gen|Generator.Packet Size (bits)|mean" 6750 1024.7112401559143
+sample "src.gen|Generator.Packet Size (bits)|mean" 6967 1041.1463665086887
+sample "src.gen|Generator.Packet Size (bits)|mean" 7182 1014.4137957972033
+sample "src.gen|Generator.Packet Size (bits)|mean" 7290 1041.3178875107262
+sample "src.gen|Generator.Packet Size (bits)|mean" 7381 1020.328125
+sample "src.gen|Generator.Packet Size (bits)|mean" 7496 1021.4050511508951
+sample "src.gen|Generator.Packet Size (bits)|mean" 7572 1020.0952492576965
+sample "src.gen|Generator.Packet Size (bits)|mean" 7852 1022.69526085225
+sample "src.gen|Generator.Packet Size (bits)|mean" 8075 993.63033137783418
+sample "src.gen|Generator.Packet Size (bits)|mean" 8174 1031.8231668773703
+sample "src.gen|Generator.Packet Size (bits)|mean" 8182 1032.4043232033182
+sample "src.gen|Generator.Packet Size (bits)|mean" 8298 1012.0950822289637
+sample "src.gen|Generator.Packet Size (bits)|mean" 8341 1010.3174254317112
+sample "src.gen|Generator.Packet Size (bits)|mean" 8459 1020.0198892442087
+sample "src.gen|Generator.Packet Size (bits)|mean" 8627 1037.9767970525986
+sample "src.gen|Generator.Packet Size (bits)|mean" 8793 1019.409937402191
+sample "src.gen|Generator.Packet Size (bits)|mean" 8841 1032.2379961464355
+sample "src.gen|Generator.Packet Size (bits)|mean" 8914 1014.5919250747678
+sample "src.gen|Generator.Packet Size (bits)|mean" 9076 1021.4733401590927
+sample "src.gen|Generator.Packet Size (bits)|mean" 9244 1026.1332131096126
+sample "src.gen|Generator.Packet Size (bits)|mean" 9320 1030.15757286951
+sample "src.gen|Generator.Packet Size (bits)|mean" 9434 1002.3384276035922
+sample "src.gen|Generator.Packet Size (bits)|mean" 9595 1012.5870060491791
+sample "src.gen|Generator.Packet Size (bits)|mean" 9921 1027.4081407273013
+sample "src.gen|Generator.Packet Size (bits)|mean" 9934 1035.7834748789587
+
+value "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 0.42864283668150871
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 287 0.48232321322184474
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 305 0.40238017827994205
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 334 0.41826332098569002
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 435 0.45943139861216858
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 452 0.37986508035296035
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 702 0.42395357832255359
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 1359 0.40532639928190484
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 1540 0.40166226744489975
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 1573 0.45403836265873992
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 1901 0.43863584231115316
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 2407 0.43222582537470461
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 2497 0.41034269116131478
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 2510 0.44991173836309928
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 2746 0.43362993939827083
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 2952 0.39575341156223043
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 3195 0.44005261729548095
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 3232 0.39340299297195708
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 3233 0.43116135865069949
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 3535 0.45218903017199258
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 3536 0.4366643889072076
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 3699 0.41645420938805727
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 3821 0.42488955793354954
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 4274 0.39693265940611094
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 4571 0.44865358889642609
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 4709 0.44373569552554515
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 4713 0.41732796548122408
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 4759 0.40661377923929615
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 5166 0.42975640198116022
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 5266 0.40781459386907942
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 5630 0.44625231432975621
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 6059 0.48371342113894927
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 6277 0.41245042238853225
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 6391 0.44387374482135405
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 6629 0.44660231336452688
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 6630 0.41550528418631971
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 6750 0.43471503488653074
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 6967 0.44543317528377879
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 7182 0.45833187800905451
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 7290 0.48967474076687961
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 7381 0.41686632347021096
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 7496 0.40199839080456951
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 7572 0.4525104843655719
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 7852 0.39296603738780739
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 8075 0.36211685203326577
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 8174 0.41148977043047735
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 8182 0.45890973834197385
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 8298 0.38865310490031335
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 8341 0.36783644193396253
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 8459 0.41889970016012529
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 8627 0.44549910730960163
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 8793 0.45113840483648987
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 8841 0.5148991655525591
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 8914 0.41822356316016751
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 9076 0.45525019473491818
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 9244 0.43623094982846428
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 9320 0.43121248749163882
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 9434 0.41270034324253868
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 9595 0.39256789164045719
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 9921 0.42075865442540866
+sample "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 9934 0.45789817861504922
+
+value "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 7209.9971296296299
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 287 7315.9561111111107
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 305 7176.8483333333334
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 334 7239.96
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 435 7292.7844444444445
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 452 7012.192222222222
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 702 7189.0188888888888
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 1359 6987.6711111111108
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 1540 7146.3322222222223
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 1573 7286.3011111111109
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 1901 7312.251666666667
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 2407 7183.5477777777778
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 2497 7152.3988888888889
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 2510 7264.3133333333335
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 2746 7272.9266666666663
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 2952 7093.3038888888887
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 3195 7275.6138888888891
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 3232 7086.8800000000001
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 3233 7236.8000000000002
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 3535 7297.7150000000001
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 3536 7318.0355555555552
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 3699 7170.0233333333335
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 3821 7175.3116666666665
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 4274 7053.7322222222219
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 4571 7277.8844444444449
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 4709 7350.7449999999999
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 4713 7211.5477777777778
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 4759 7271.0749999999998
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 5166 7235.2855555555552
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 5266 7086.3500000000004
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 5630 7301.096111111111
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 6059 7200.0188888888888
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 6277 7132.9433333333336
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 6391 7273.5816666666669
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 6629 7223.7366666666667
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 6630 7246.3649999999998
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 6750 7156.8233333333337
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 6967 7327.833333333333
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 7182 7209.568888888889
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 7290 7417.8950000000004
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 7381 7182.413333333333
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 7496 7100.9016666666666
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 7572 7242.9383333333335
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 7852 7137.0511111111109
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 8075 6960.2488888888893
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 8174 7255.7155555555555
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 8182 7188.9183333333331
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 8298 7039.4250000000002
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 8341 7151.7672222222218
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 8459 7277.8011111111109
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 8627 7358.7838888888891
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 8793 7234.7650000000003
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 8841 7443.9483333333337
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 8914 7168.7333333333336
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 9076 7208.6833333333334
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 9244 7266.2738888888889
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 9320 7205.4355555555558
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 9434 7068.2661111111111
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 9595 7156.0583333333334
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 9921 7233.8422222222225
+sample "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 9934 7255.1888888888889
+
+value "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 7.0456296296296275
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 287 7.0555555555555554
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 305 7.0549999999999997
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 334 7.0788888888888888
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 435 7.0422222222222226
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 452 6.9216666666666669
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 702 7.0622222222222222
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 1359 6.9861111111111107
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 1540 6.9777777777777779
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 1573 7.0333333333333332
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 1901 7.1277777777777782
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 2407 6.9550000000000001
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 2497 7.0072222222222225
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 2510 7.1311111111111112
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 2746 7.0494444444444442
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 2952 7.0199999999999996
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 3195 7.2133333333333329
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 3232 6.9411111111111108
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 3233 7.1277777777777782
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 3535 7.1027777777777779
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 3536 7.0455555555555556
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 3699 6.985555555555556
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 3821 7.0955555555555554
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 4274 6.878333333333333
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 4571 7.0555555555555554
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 4709 7.1449999999999996
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 4713 7.0511111111111111
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 4759 7.1072222222222221
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 5166 7.043333333333333
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 5266 6.9905555555555559
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 5630 7.1172222222222219
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 6059 6.9988888888888887
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 6277 7.0594444444444449
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 6391 7.0344444444444445
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 6629 6.9522222222222219
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 6630 7.0244444444444447
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 6750 6.9844444444444447
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 6967 7.0383333333333331
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 7182 7.1094444444444447
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 7290 7.1233333333333331
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 7381 7.0394444444444444
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 7496 6.9516666666666671
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 7572 7.1061111111111108
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 7852 6.9794444444444448
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 8075 7.0049999999999999
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 8174 7.0322222222222219
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 8182 6.9633333333333329
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 8298 6.9550000000000001
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 8341 7.0777777777777775
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 8459 7.1327777777777781
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 8627 7.0911111111111111
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 8793 7.0983333333333336
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 8841 7.2122222222222225
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 8914 7.0627777777777778
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 9076 7.0555555555555554
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 9244 7.083333333333333
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 9320 6.9944444444444445
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 9434 7.0522222222222224
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 9595 7.0711111111111107
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 9921 7.041666666666667
+sample "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 9934 7.0038888888888886
