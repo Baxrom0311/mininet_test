@@ -70,6 +70,10 @@ const FsmDef& FrAccess::table() {
              {}},
         };
         d.state_vars = {"PvcState* pvcs", "int bit_usage_counter", "int available_credit"};
+        // The model must be invoked once before any frame arrives, or the FSM would spend the
+        // first stream interrupt entering its initial state and the frame that caused it would
+        // never be read out of the stream.
+        d.intrpts.begsim = true;
         d.subqueue_count = 0;  // the module's own `subqueues` attribute decides; one per port
         d.doc =
             "Encapsulates higher-layer packets into frame-relay frames on a PVC, enforces CIR/Bc/Be either by "

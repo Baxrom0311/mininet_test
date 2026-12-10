@@ -77,6 +77,10 @@ const FsmDef& FrSwitch::table() {
         };
         d.state_vars = {"Boolean* congestion_status", "Boolean* discard_DE_status", "Boolean* discard_all_status",
                         "SwitchTable switch_table"};
+        // The model must be invoked once before any frame arrives, or the FSM would spend the
+        // first stream interrupt entering its initial state and the frame that caused it would
+        // never be read out of the stream.
+        d.intrpts.begsim = true;
         d.subqueue_count = 0;  // the module's own `subqueues` attribute decides; one per port
         d.doc =
             "Switches frame-relay frames between ports along static PVCs, rewriting the DLCI per hop, and takes "
