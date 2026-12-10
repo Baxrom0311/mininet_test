@@ -154,6 +154,12 @@ struct RunSpec {
     bool reverse_order = false;
 };
 
+// Evidence, from the kernel itself, about how the last `run()` was cut into windows. A parallel
+// run that walks the same global time line as a serial one proves nothing about run-ahead, so a
+// determinism case that claims to have opened the run-ahead has to be able to show that it did.
+SimTime g_observed_run_ahead{};
+std::uint64_t g_windows = 0;
+
 std::string run(const RunSpec& r, const std::string& only_prefix = {}) {
     std::vector<std::uint32_t> part(14);
     for (std::size_t i = 0; i < part.size(); ++i) part[i] = static_cast<std::uint32_t>(i) % r.partitions;
@@ -172,6 +178,8 @@ std::string run(const RunSpec& r, const std::string& only_prefix = {}) {
     // A refused cancellation is a result that could depend on the partitioning even if these runs
     // happen to agree.
     CHECK(net.network().late_cancels() == 0);
+    g_observed_run_ahead = net.network().sim().observed_run_ahead();
+    g_windows = net.network().sim().windows_executed();
     return digest(net.network(), only_prefix);
 }
 
@@ -562,4 +570,57 @@ TEST_CASE("frames offered to a PVC with no usable DLCI are counted, not silently
                   return l.find("no encodable DLCI") != std::string::npos;
               }) == 5);
     }
+}
+
+// ---- the run-ahead test really is the harder one -----------------------------------------------
+
+TEST_CASE("the run-ahead settings the determinism cases use are actually different",
+          "[framerelay][determinism]") {
+    // Without this, "bit-identical with the run-ahead open" could be an empty claim: if the
+    // kernel's windows stayed in lockstep anyway, the parallel runs would have reproduced the
+    // serial order for free and the comparison would have proved nothing beyond what the branch's
+    // own test already proved.
+    //
+    // The witness is the window count. `max_run_ahead == 0` - the mode the branch's own
+    // determinism test runs in - caps every window at the earliest unexecuted event, so a window
+    // holds only simultaneous events; lifting the cap lets a window span a whole lookahead hop.
+    // Measured on this scenario at 4 partitions: 1040 windows pinned, 418 with the cap lifted.
+    //
+    // `observed_run_ahead()` is the sharper witness but a weaker one here: it is a high-water
+    // mark, and in a network where every serialisation (0.65-2 ms) is the same order as every
+    // link delay (1-2 ms) the partitions mostly stay inside one instant even when they are
+    // allowed to diverge. It does become non-zero at 8 partitions, which is what actually proves
+    // that a partition ran ahead of the earliest unexecuted event rather than merely being
+    // permitted to.
+    struct Obs {
+        std::uint64_t windows;
+        SimTime ahead;
+    };
+    const auto observe = [](std::uint32_t partitions, SimTime ra) {
+        (void)run(RunSpec{partitions, partitions, ra, 2, false});
+        return Obs{g_windows, g_observed_run_ahead};
+    };
+
+    const Obs serial = observe(1, SimTime::max());
+    CHECK(serial.windows == 1);           // one partition is one window
+    CHECK(serial.ahead == SimTime{});     // and has nothing to run ahead of
+
+    const Obs pinned = observe(4, SimTime{});
+    const Obs one_hop = observe(4, sec(0.001));
+    const Obs open = observe(4, SimTime::max());
+    INFO("4 partitions: windows pinned " << pinned.windows << ", one hop " << one_hop.windows
+                                         << ", open " << open.windows);
+    CHECK(pinned.windows > 1);
+    // Lifting the cap more than doubles the window width, so the three determinism cases above
+    // really did run the kernel in three different regimes.
+    CHECK(one_hop.windows * 2 < pinned.windows);
+    CHECK(open.windows <= one_hop.windows);
+
+    const Obs open8 = observe(8, SimTime::max());
+    INFO("8 partitions, cap lifted: windows " << open8.windows << ", observed run-ahead "
+                                              << open8.ahead.ps() << " ps");
+    CHECK(open8.windows < pinned.windows);
+    // A partition demonstrably executed an event later than the earliest event still unexecuted
+    // anywhere - which is the thing `max_run_ahead == 0` forbids and this configuration allows.
+    CHECK(open8.ahead > SimTime{});
 }
