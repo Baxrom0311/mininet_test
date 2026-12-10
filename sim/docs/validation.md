@@ -362,8 +362,9 @@ puts the module in the hierarchical name. That is exactly the failure the paragr
 "a named error rather than silent data loss", and it was - the conversion came back empty and said
 which pattern produced it.
 
-**Two cases are now validated against the real reference simulator** (2026-12-10):
-`eth-coax-bus-csmacd`, which was the first in the project, and `ip-forward-chain` (section 14).
+**`ip-forward-chain` is now validated against the real reference simulator** (2026-12-10,
+section 14), as `eth-coax-bus-csmacd` was before it - the two this branch carries, and other cases
+were being captured in parallel on their own branches.
 Their reference numbers come from ten runs each of scenarios that exist on the reference side,
 built by EMA programs rather than by hand (section 13). The other three cases are still checked
 against closed-form theory only, which is a strong check of our arithmetic and of the mechanisms
@@ -1343,7 +1344,11 @@ and it is recorded here rather than left as a footnote.
 
 ---
 
-## 14. The second comparison: `ip-forward-chain`, and what a capture is worth (2026-12-10)
+## 14. The IP forwarding comparison: `ip-forward-chain`, and what a capture is worth (2026-12-10)
+
+(The second one *on this branch*. Other cases were being captured in parallel on their own
+branches the same day, so the integration branch may hold more by the time this is read; what is
+written below is about this case and does not depend on the order.)
 
 The coax case compared one MAC on one shared medium. This one compares the **IP forwarding path**:
 one constant-bit-rate flow over four point-to-point hops and three statically routed routers,
