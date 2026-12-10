@@ -6,10 +6,10 @@ Status: **implemented** = same name and observable semantics; **adapted** = C++-
 
 | status | count |
 |---|---|
-| implemented | 207 |
+| implemented | 208 |
 | adapted | 40 |
 | partial | 4 |
-| unimplemented | 76 |
+| unimplemented | 75 |
 | total | 327 |
 
 Provenance (so that name fidelity is not taken on trust): `kernel name` is yes when the simulation kernel of the studied installation exports that name (704 of them); `model uses` counts the call sites in the shipped model library. A procedure that is not a kernel name is ours, and its note says so.
