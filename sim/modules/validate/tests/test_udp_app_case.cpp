@@ -1,0 +1,225 @@
+// Case `udp-app-throughput`: the parameters recomputed by hand, the analytic reference file
+// checked against them, and the UDP transport bridge the scenario needs tested on its own.
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include <cmath>
+#include <filesystem>
+#include <string>
+
+#include "netlab/validate/case.hpp"
+#include "netlab/validate/reference.hpp"
+#include "netlab/validate/runner.hpp"
+#include "../src/case_udp_app_throughput.hpp"
+#include "../src/udp_app_bridge.hpp"
+
+using namespace netlab;
+using namespace netlab::validate;
+using Catch::Matchers::WithinAbs;
+using Catch::Matchers::WithinRel;
+
+namespace {
+
+const ValidationCase& the_case() {
+    static const ValidationCase c = udp_app_throughput();
+    return c;
+}
+
+double param(const char* k) { return param_or(the_case().model.params, k, 0.0); }
+
+}  // namespace
+
+TEST_CASE("udp-app-throughput: the case definition is structurally sound", "[udpapp]") {
+    const ValidationCase& c = the_case();
+    REQUIRE(c.validate());
+    CHECK(c.id == "udp-app-throughput");
+    CHECK(c.state == CaseState::Ready);
+    CHECK(c.model.builder == "udp-app-throughput");
+    CHECK(c.stats.size() == 9);
+    CHECK(c.seeds.size() == 10);
+    // Every statistic declares a band and a reference-side pattern: without the pattern the
+    // capture step has nothing to match and the number can never move past `no-reference`.
+    for (const StatTarget& t : c.stats) {
+        INFO(t.key.to_string());
+        CHECK_FALSE(t.derived);
+        CHECK_FALSE(t.opnet_unreachable);
+        CHECK_FALSE(t.opnet_pattern.empty());
+        CHECK_FALSE(t.comment.empty());
+        CHECK((t.band.absolute > 0 || t.band.relative > 0));
+    }
+    // A probe route is declared, because the eight local statistics are unreachable without one.
+    CHECK_FALSE(c.opnet_scenario.empty());
+    CHECK_FALSE(c.opnet_probe.empty());
+    CHECK_FALSE(c.opnet_record_gstats);
+    // MEASURED (sim/docs/validation.md section 12): `-probe` takes a result-set NAME.
+    CHECK(c.opnet_probe.find('\\') == std::string::npos);
+    CHECK(c.opnet_probe.find('/') == std::string::npos);
+    CHECK(c.opnet_probe.find(".pb.m") == std::string::npos);
+}
+
+TEST_CASE("udp-app-throughput: the window is off the source's write instants", "[udpapp]") {
+    const ValidationCase& c = the_case();
+    const double interval = param("frame_interval_s");
+    const double start = param("start_s");
+    // The rule of sim/docs/validation.md section 8 step 4: a window edge must not coincide with
+    // a write instant, and the window length must stay a whole number of intervals so that
+    // every sum is exact.
+    const double length = c.duration_s - c.warmup_s;
+    CHECK_THAT(length, WithinAbs(90.0, 1e-12));
+    // A whole number of intervals: tested on the quotient, not with fmod, which answers
+    // 0.09999999999999501 for (90, 0.1) and would make the check meaningless either way.
+    const double frames = length / interval;
+    CHECK_THAT(frames, WithinAbs(900.0, 1e-6));
+    CHECK_THAT(frames - std::round(frames), WithinAbs(0.0, 1e-6));
+    // Distance from each edge to the nearest write instant, which are at start + k * interval.
+    const auto edge_margin = [&](double edge) {
+        const double k = (edge - start) / interval;
+        const double phase = (k - std::floor(k)) * interval;
+        return std::min(phase, interval - phase);
+    };
+    CHECK(edge_margin(c.warmup_s) > 1e-3);
+    CHECK(edge_margin(c.duration_s) > 1e-3);
+}
+
+TEST_CASE("udp-app-throughput: every expected number recomputed from the parameters", "[udpapp]") {
+    const UdpAppExpect e = udp_app_expectations(the_case().model.params);
+    // The frame the application produces, and the three rate statistics it drives.
+    CHECK_THAT(e.frame_bytes, WithinAbs(1000.0, 0.0));
+    CHECK_THAT(e.frame_interval_s, WithinAbs(0.1, 0.0));
+    CHECK_THAT(e.app_bytes_per_s, WithinAbs(10000.0, 1e-9));
+    CHECK_THAT(e.app_packets_per_s, WithinAbs(10.0, 1e-12));
+    // UDP counts its own 8-byte header: 1008 bytes per datagram.
+    CHECK_THAT(e.udp_bytes_per_s, WithinAbs(10080.0, 1e-9));
+    CHECK_THAT(e.udp_packets_per_s, WithinAbs(10.0, 1e-12));
+    // The frame on the reference's wire: 1000 payload + 8 UDP + 20 IP bytes, then the 208-bit
+    // MAC overhead the coax case pinned (the 64-bit preamble included).
+    CHECK_THAT(e.wire_bits, WithinAbs(8432.0, 0.0));
+    CHECK_THAT(e.wire_bits, WithinAbs((1000.0 + 8 + 20) * 8 + 208, 0.0));
+    // One hop: transmission at 100 Mbit/s plus the link's own 100 us.
+    CHECK_THAT(e.hop_latency_s, WithinAbs(8432.0 / 1e8 + 1e-4, 1e-18));
+    CHECK_THAT(e.hop_latency_s, WithinAbs(1.8432e-4, 1e-18));
+    // End to end: two hops plus one forwarding time at the 50000 packets/s router.
+    CHECK_THAT(e.e2e_delay_s, WithinAbs(2 * 1.8432e-4 + 2e-5, 1e-18));
+    CHECK_THAT(e.e2e_delay_s, WithinAbs(3.8864e-4, 1e-18));
+    // The operating point the exactness rests on: one TPAL segment and one IP datagram per frame,
+    // and a hop that clears long before the next frame.
+    CHECK(e.frame_bytes * 8 <= 64000);
+    CHECK(e.frame_bytes + 28 <= 1500);
+    CHECK(e.hop_latency_s * 10 < e.frame_interval_s);
+}
+
+TEST_CASE("udp-app-throughput: the delay band is 2 * ulp(duration) and nothing tighter", "[udpapp]") {
+    const ValidationCase& c = the_case();
+    // Both sides difference two absolute simulation times held as doubles, so a sample carries
+    // up to ulp(t) and a window mean up to ulp(duration); see sim/docs/validation.md section 6.
+    const double ulp = std::nextafter(c.duration_s, 1e30) - c.duration_s;
+    const double bound = 2 * ulp;
+    for (const StatTarget& t : c.stats) {
+        if (t.unit != "sec") continue;
+        INFO(t.key.to_string());
+        CHECK(t.band.absolute >= bound);
+        // and not a band so wide that it would accept a modelling difference: our own time grid
+        // is 1 ps, so anything at or above that must still be refused.
+        CHECK(t.band.absolute < 1e-12);
+        CHECK(t.band.relative == 0.0);
+    }
+}
+
+TEST_CASE("udp-app-throughput: the statistic names are the reference's, byte for byte", "[udpapp]") {
+    const ValidationCase& c = the_case();
+    // The two layers spell their rate statistics differently and the difference is real: the UDP
+    // process registers `Packets/Sec` and `Bytes/Sec` with capitals, the application layer
+    // `packets/sec` and `bytes/sec` (sim/docs/spec-udp-apps.md section 16). A case that spelled
+    // either of them the other way would match nothing in a real export.
+    bool saw_udp = false, saw_app = false, saw_session = false;
+    for (const StatTarget& t : c.stats) {
+        const std::string& n = t.key.name;
+        if (n.rfind("UDP.Traffic", 0) == 0) {
+            saw_udp = true;
+            CHECK((n.find("(Bytes/Sec)") != std::string::npos || n.find("(Packets/Sec)") != std::string::npos));
+        }
+        if (n.rfind("UDP.Session", 0) == 0) saw_session = true;
+        if (n.rfind("Video Conferencing.", 0) == 0) {
+            saw_app = true;
+            CHECK(n.find("(Bytes/Sec)") == std::string::npos);
+            CHECK(n.find("(Packets/Sec)") == std::string::npos);
+        }
+        // A local pattern must name the module, which is what MEASURED on 2026-12-10 puts in the
+        // hierarchical name; the one global statistic carries no node path at all.
+        if (t.key.owner == "(global)") {
+            CHECK(t.opnet_pattern == t.key.name);
+        } else {
+            CHECK(t.opnet_pattern.rfind("...", 0) == 0);
+            const std::string module = t.key.owner.substr(t.key.owner.find('.') + 1);
+            CHECK(t.opnet_pattern.find("." + module + ".") != std::string::npos);
+        }
+    }
+    CHECK(saw_udp);
+    CHECK(saw_app);
+    CHECK(saw_session);
+}
+
+TEST_CASE("udp-app-throughput: the analytic reference matches the recomputed numbers", "[udpapp]") {
+    const std::filesystem::path root = NETLAB_VALIDATE_REFERENCE_DIR;
+    const std::filesystem::path file = root / "udp-app-throughput" / "analytic.ref";
+    if (!std::filesystem::exists(file)) {
+        WARN("no analytic.ref for udp-app-throughput yet");
+        return;
+    }
+    auto ref = load_reference(file);
+    REQUIRE(ref);
+    CHECK(ref->kind == ReferenceKind::Analytic);
+    CHECK(ref->case_id == "udp-app-throughput");
+    CHECK_FALSE(ref->meta.empty());
+    const UdpAppExpect e = udp_app_expectations(the_case().model.params);
+    const auto expected = [&](const StatTarget& t) -> double {
+        const std::string& n = t.key.name;
+        if (n.find("End-to-End Delay") != std::string::npos) return e.e2e_delay_s;
+        if (n.find("Session Delay") != std::string::npos) return e.e2e_delay_s;
+        if (n.rfind("UDP.Traffic", 0) == 0) return e.udp_bytes_per_s;
+        if (n.find("(packets/sec)") != std::string::npos) return e.app_packets_per_s;
+        return e.app_bytes_per_s;
+    };
+    for (const StatTarget& t : the_case().stats) {
+        const std::string key = t.key.to_string();
+        INFO(key);
+        const auto* entry = ref->find(key);
+        REQUIRE(entry != nullptr);
+        REQUIRE(entry->value.has_value());
+        CHECK_THAT(*entry->value, WithinRel(expected(t), 1e-12));
+    }
+}
+
+// ---- the UDP transport bridge ------------------------------------------------------------------
+
+TEST_CASE("the TPAL address book maps both ways and refuses what it does not hold", "[udpapp]") {
+    TpalAddressBook b;
+    b.bind("client", "10.0.1.2");
+    b.bind("server", "10.0.2.2");
+    REQUIRE(b.ip_of("client") != nullptr);
+    CHECK(*b.ip_of("client") == "10.0.1.2");
+    REQUIRE(b.name_of("10.0.2.2") != nullptr);
+    CHECK(*b.name_of("10.0.2.2") == "server");
+    CHECK(b.ip_of("router") == nullptr);
+    CHECK(b.name_of("10.0.3.1") == nullptr);
+    // Rebinding a name moves it; the reverse direction follows.
+    b.bind("client", "10.0.9.9");
+    CHECK(*b.ip_of("client") == "10.0.9.9");
+    REQUIRE(b.name_of("10.0.9.9") != nullptr);
+    CHECK(*b.name_of("10.0.9.9") == "client");
+}
+
+TEST_CASE("the udp transport names itself udp and claims only its own module", "[udpapp]") {
+    auto book = std::make_shared<TpalAddressBook>();
+    book->bind("client", "10.0.1.2");
+    UdpDelivery t(/*udp_module=*/42, book);
+    CHECK(t.protocol() == "udp");
+    CHECK(t.owns_input(42));
+    CHECK_FALSE(t.owns_input(41));
+    CHECK_FALSE(t.owns_input(process::kInvalidObjId));
+    // Nothing has happened yet, so every counter is zero: a test that asserted on them after a
+    // run would otherwise not be able to tell "never used" from "used and silent".
+    CHECK(t.sends() == 0);
+    CHECK(t.ports_bound() == 0);
+    CHECK(t.unknown_peers() == 0);
+}

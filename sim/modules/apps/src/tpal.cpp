@@ -82,6 +82,17 @@ void write_rate(const Stathandle& h, double v) {
 
 }  // namespace
 
+// ---- the transport interface ------------------------------------------------------------------
+
+TpalTransport::Arrival TpalTransport::read_arrival(const packet::Ici& ici) const {
+    Arrival a;
+    a.src_address = ici_str(ici, "src_addr");
+    a.src_port = static_cast<std::int32_t>(ici_int(ici, "src_port", kPortUnspec));
+    a.dest_port = static_cast<std::int32_t>(ici_int(ici, "dest_port", kPortUnspec));
+    a.tos = static_cast<std::int32_t>(ici_int(ici, "Type of Service"));
+    return a;
+}
+
 // ---- Direct Delivery --------------------------------------------------------------------------
 
 bool DirectDelivery::open(TpalRoot& root, Session& s) {
@@ -253,6 +264,11 @@ TpalTransport* TpalRoot::transport(std::string_view protocol) {
     return nullptr;
 }
 
+void TpalRoot::attach_transport(std::unique_ptr<TpalTransport> t) {
+    if (!t || transport(t->protocol())) return;
+    transports_.push_back(std::move(t));
+}
+
 std::int32_t TpalRoot::next_local_port() {
     // Spec 5.3: scan from the current ephemeral counter (post-increment, start 1024); a port is
     // usable if no OPEN session uses it.
@@ -321,6 +337,7 @@ void TpalRoot::wait_exit() {
     ev_ici_.reset();
     ev_session_ = kSessionNil;
     ev_strm_ = -1;
+    ev_transport_ = nullptr;
     const auto type = kp::op_intrpt_type().value_or(IntrptType::Invalid);
     const packet::Ici* ici = kp::op_intrpt_ici().value_or(nullptr);
     if (ici) ev_ici_ = *ici;
@@ -339,8 +356,25 @@ void TpalRoot::wait_exit() {
         }
     } else if (type == IntrptType::Stream) {
         ev_strm_ = kp::op_intrpt_strm().value_or(-1);
-        const bool from_peer =
+        bool from_peer =
             std::find(peer_in_streams_.begin(), peer_in_streams_.end(), ev_strm_) != peer_in_streams_.end();
+        // A transport whose peer module sits in this node (UDP, TCP) claims its own input
+        // stream: without this the datagram coming back up from `udp` would be taken for an
+        // application's send request.
+        if (!from_peer) {
+            if (auto* m = kp::op_kp_module()) {
+                const auto& ins = m->in_streams();
+                if (ev_strm_ >= 0 && static_cast<std::size_t>(ev_strm_) < ins.size()) {
+                    const ObjId src = ins[static_cast<std::size_t>(ev_strm_)].src_module;
+                    for (auto& t : transports_)
+                        if (t->owns_input(src)) {
+                            ev_transport_ = t.get();
+                            from_peer = true;
+                            break;
+                        }
+                }
+            }
+        }
         if (from_peer) {
             event_ = Ev::DataReceive;
         } else {
@@ -565,10 +599,18 @@ void TpalRoot::data_receive_enter() {
     std::string src_addr;
     std::int32_t src_port = kPortUnspec, dest_port = kPortUnspec, tos = 0;
     if (ev_ici_) {
-        src_addr = ici_str(*ev_ici_, "src_addr");
-        src_port = static_cast<std::int32_t>(ici_int(*ev_ici_, "src_port", kPortUnspec));
-        dest_port = static_cast<std::int32_t>(ici_int(*ev_ici_, "dest_port", kPortUnspec));
-        tos = static_cast<std::int32_t>(ici_int(*ev_ici_, "Type of Service"));
+        // The owning transport reads its own ICI layout; with no transport this is a Direct
+        // Delivery peer and the default `tpal_ddp_cmd` reading applies.
+        const TpalTransport::Arrival a = ev_transport_ != nullptr
+                                             ? ev_transport_->read_arrival(*ev_ici_)
+                                             : TpalTransport::Arrival{ici_str(*ev_ici_, "src_addr"),
+                                                   static_cast<std::int32_t>(ici_int(*ev_ici_, "src_port", kPortUnspec)),
+                                                   static_cast<std::int32_t>(ici_int(*ev_ici_, "dest_port", kPortUnspec)),
+                                                   static_cast<std::int32_t>(ici_int(*ev_ici_, "Type of Service"))};
+        src_addr = a.src_address;
+        src_port = a.src_port;
+        dest_port = a.dest_port;
+        tos = a.tos;
     }
     Session* s = session_for_incoming(dest_port, src_port, src_addr);
     if (!s) {

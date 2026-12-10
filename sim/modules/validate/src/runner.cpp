@@ -27,6 +27,8 @@
 #include "netlab/results/writer.hpp"
 #include "netlab/rng/distributions.hpp"
 
+#include "case_udp_app_throughput.hpp"
+
 namespace netlab::validate {
 namespace {
 
@@ -66,7 +68,9 @@ Result<void> ensure_dir(const fs::path& p) {
     return {};
 }
 
-Result<results::RunWriter> make_writer(const RunRequest& rq) {
+}  // namespace
+
+Result<results::RunWriter> make_run_writer(const RunRequest& rq) {
     if (auto r = ensure_dir(rq.out_dir); !r) return std::unexpected(r.error());
     results::RunMeta meta;
     meta.run_id = rq.seed;
@@ -76,6 +80,8 @@ Result<results::RunWriter> make_writer(const RunRequest& rq) {
     if (!w) return fail(Errc::Io, "cannot create run directory " + rq.out_dir.string() + ": " + w.error().message);
     return std::move(*w);
 }
+
+namespace {
 
 // ---- a Poisson traffic source for the harness ------------------------------------------------
 // This is a measurement instrument, not a protocol model: it offers packets to a transmitter at
@@ -114,7 +120,7 @@ Result<RunOutcome> finish_netmodel_run(netmodel::Network& net, const RunRequest&
     kernel::Simulation sim(kernel::Config{.partitions = rq.partitions, .threads = rq.threads});
     if (auto r = net.attach(sim, parts); !r) return fail(Errc::Run, "attach failed: " + r.error().message);
     if (auto r = net.run(sim, until); !r) return fail(Errc::Run, "run failed: " + r.error().message);
-    auto w = make_writer(rq);
+    auto w = make_run_writer(rq);
     if (!w) return std::unexpected(w.error());
     if (auto r = net.write_results(*w); !r) return fail(Errc::Io, "writing results failed: " + r.error().message);
     if (auto r = w->close(); !r) return fail(Errc::Io, "closing the run directory failed: " + r.error().message);
@@ -335,7 +341,7 @@ Result<RunOutcome> run_mm1(const RunRequest& rq) {
     const auto errors = net.errors();
     if (!errors.empty()) return fail(Errc::Run, "the M/M/1 run reported an error: " + errors.front().message);
 
-    auto w = make_writer(rq);
+    auto w = make_run_writer(rq);
     if (!w) return std::unexpected(w.error());
     if (auto r = net.write_results(*w); !r) return fail(Errc::Io, "writing results failed: " + r.error().message);
     if (auto r = w->close(); !r) return fail(Errc::Io, "closing the run directory failed: " + r.error().message);
@@ -530,7 +536,7 @@ Result<RunOutcome> run_eth_coax_bus(const RunRequest& rq) {
     const auto errors = net.errors();
     if (!errors.empty()) return fail(Errc::Run, "the coax bus run reported an error: " + errors.front().message);
 
-    auto w = make_writer(rq);
+    auto w = make_run_writer(rq);
     if (!w) return std::unexpected(w.error());
     if (auto r = net.write_results(*w); !r) return fail(Errc::Io, "writing results failed: " + r.error().message);
     if (auto r = w->close(); !r) return fail(Errc::Io, "closing the run directory failed: " + r.error().message);
@@ -565,6 +571,7 @@ RunnerRegistry builtin_runners() {
     r.add("mm1-queue", run_mm1);
     r.add("aloha-bus", run_aloha_bus);
     r.add("eth-coax-bus", run_eth_coax_bus);
+    r.add("udp-app-throughput", run_udp_app_throughput);
     r.add("nlm", run_nlm_file);
     return r;
 }

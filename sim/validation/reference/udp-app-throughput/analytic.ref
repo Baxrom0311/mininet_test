@@ -1,0 +1,33 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case udp-app-throughput
+source analytic
+meta derivation Closed form. One video-conferencing application sends a constant 1000-byte frame every 100 ms over TPAL, UDP and IP to a peer application two 100 Mbit/s hops away, through one router. Nothing in the scenario is random: the interarrival and the frame size are constants, the reverse stream is switched off, and 10 frames/s of 8432 wire bits is 0.084 % of the link, so nothing ever queues. All nine numbers are therefore exact rather than statistical, and the ten seeds give bit-identical results (verified: sd = 0 on every one).
+meta frame geometry A 1000-byte application frame is one TPAL segment (the default Application Segment Size is 64000 bits = 8000 bytes), so it becomes exactly one UDP datagram of 1000 + 8 = 1008 bytes, one IP datagram of 1008 + 20 = 1028 bytes - under the 1500-byte MTU, so IP does not fragment - and one Ethernet frame of 1028 * 8 + 208 = 8432 bits on the wire. The 208-bit MAC overhead with the 64-bit preamble inside it is the number eth-coax-bus-csmacd pinned against the reference simulator.
+meta rates The application statistics count the complete application frame, so 1000 bytes / 0.1 s = 10000 bytes/s and 1 / 0.1 s = 10 packets/s. UDP counts the datagram including its own 8-byte header: 1008 / 0.1 = 10080 bytes/s. TPAL's session send rate counts the application packet handed to the transport, so it is the application's own 10000 bytes/s - equal only because the frame is not segmented, which is this operating point's choice. The window holds exactly 900 frames over 90 s whatever the signalling round trip at the start happened to cost, because the window length is a whole number of frame intervals and no write instant sits near an edge.
+meta delay 2 * (8432 bits / 1e8 + 1e-4 s) + 1/50000 s = 2 * 184.32 us + 20 us = 388.64 us. Each hop is the transmission of the 8432-bit frame at 100 Mbit/s plus the link's own `delay` attribute of 100 us; the router adds one service time of its Central Processing forwarding CPU, whose `Datagram Forwarding Rate` is MEASURED to be 50000 packets/s in the reference's `ethernet2_gtwy_adv`, while both reference host models declare `Infinity` (Efficiency Mode, no CPU delay) and our two hosts are configured the same way. TPAL's `UDP.Session Delay (sec)` is the same number: the wrapper packet is stamped in the same event in which the application stamps the frame and read in the same event in which the frame is delivered up, so a difference between the two would mean the application layer itself held the frame.
+meta non-correspondence One parameter cannot be made to correspond object for object, and it is declared rather than hidden: our side joins the three IP modules with pure-delay streams, while the reference carries the datagram over an Ethernet MAC on a 100BaseT link. For a CONSTANT frame size the two are the same number, and the number our side uses is DERIVED from the frame geometry above (payload + 8 + 20 bytes, then 208 bits), not measured from the reference. What it costs: this case cannot catch a link-model error. It can catch a header-size error, because the application, UDP and TPAL rate statistics above differ from each other by exactly the header sizes the delay arithmetic assumes. The full argument is in sim/validation/cases/udp-app-throughput.md.
+meta bands The bands are numerical, not statistical: the case is deterministic on both sides and the ten paired seeds give bit-identical numbers, so the comparison takes the exact branch |d| <= band. The seven rates carry 1e-6 absolute plus 1e-12 relative, which is 10 orders of magnitude below one frame per window (a single frame more or less moves the byte rate by 11.1) and still refuses any real difference. The two delays carry 3e-14 s absolute and no relative term, which is the 2 * ulp(duration_s) bound eth-coax-bus-csmacd argued: both simulators form the delay as the difference of two absolute simulation times held as doubles, so each sample lands on the double grid at its own instant and a window mean carries up to ulp(duration). 3e-14 s still refuses 1 ps - the finest difference our own time grid can represent - by a factor of 33, and the smallest modelling difference this case could make (one byte of header, 80 ns per hop) by six orders of magnitude.
+meta not captured yet Nothing here is a measurement of the reference simulator. When the scenario NLUDP-vconf is captured, opnet.ref beside this file takes precedence for every statistic it contains and this file stays as the closed-form cross-check underneath it.
+meta checked-by sim/modules/validate/tests/test_udp_app_case.cpp recomputes all nine numbers from the case parameters and checks this file against them.
+meta author netlab validate module, 2026-12-10
+
+value "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 0.00038864000000000005
+
+value "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 10000
+
+value "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 10
+
+value "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 10000
+
+value "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 10080
+
+value "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 10000
+
+value "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 10
+
+value "server.tpal|UDP.Session Delay (sec)|mean" 0.00038864000000000005
+
+value "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 10080

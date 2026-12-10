@@ -6,13 +6,15 @@ add_library(netlab_validate
   src/opnet_export.cpp
   src/case.cpp
   src/cases.cpp
+  src/case_udp_app_throughput.cpp
+  src/udp_app_bridge.cpp
   src/runner.cpp
   src/report.cpp
   src/vm.cpp)
 target_include_directories(netlab_validate PUBLIC include)
 target_link_libraries(netlab_validate PUBLIC
   netlab_core netlab_kernel netlab_rng netlab_results netlab_model netlab_packet netlab_netmodel netlab_process
-  netlab_ethernet
+  netlab_ethernet netlab_apps netlab_udp netlab_ip
   netlab_warnings)
 
 # Default locations of the checked-in reference tree and of the OPNET-side scripts, so the CLI
@@ -34,6 +36,7 @@ add_executable(netlab_validate_tests
   tests/test_reference.cpp
   tests/test_opnet_export.cpp
   tests/test_cases.cpp
+  tests/test_udp_app_case.cpp
   tests/test_report.cpp
   tests/test_endtoend.cpp
   tests/test_vm.cpp)
@@ -54,7 +57,8 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # sim/validation/reference/, or a stale NETLAB_VALIDATE_REFERENCE in the environment, turns every
 # comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
 # compared nothing at all. The number is the total of the ready cases' statistics:
-#   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4 = 12.
+#   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4
+#   + udp-app-throughput 9 = 21.
 # Adding a ready case (or a statistic to one) means raising it, which is the point.
 add_test(NAME netlab_validate_suite
   COMMAND netlab-validate run
@@ -62,7 +66,7 @@ add_test(NAME netlab_validate_suite
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          --require-pass 12)
+          --require-pass 21)
 # The server is shared by many agents, so the wall-clock budget is generous: the suite itself runs
 # in about 90 s on an idle machine.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)
