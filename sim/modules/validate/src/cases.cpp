@@ -18,12 +18,11 @@
 namespace netlab::validate {
 namespace {
 
-std::vector<std::uint64_t> seed_range(std::uint64_t first, std::size_t n) {
-    std::vector<std::uint64_t> out;
-    out.reserve(n);
-    for (std::size_t i = 0; i < n; ++i) out.push_back(first + i);
-    return out;
-}
+// `seed_range(first, n)` used to live here and built an arithmetic seed ladder. It has no caller
+// left: section 12.1 measured that such a ladder makes the reference simulator's first draw a
+// rank-1 lattice, and the captures of 2026-12-10 and -11 moved the last case off it. A case that
+// wants a seed list writes a sampled one and says in `seeds_arithmetic_ok` why, or it does not
+// use one at all. Reviving this helper means reviving that bias with it.
 
 StatTarget stat(std::string owner, std::string name, Reduction red, std::string title, std::string unit,
                 EquivalenceBand band, std::string opnet_pattern = {}, std::string comment = {}) {
