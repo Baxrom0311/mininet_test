@@ -68,7 +68,11 @@ std::string fingerprint(Scenario& s, const std::vector<StationNode>& nodes) {
     for (const std::string_view name :
          {stat::kGlobalThroughput, stat::kGlobalDelay, stat::kGlobalLoad,
           stat::kGlobalMediaAccessDelay, stat::kGlobalRetransmissionAttempts,
-          stat::kGlobalDroppedRetryBits, stat::kGlobalDroppedOverflowBits}) {
+          stat::kGlobalDroppedRetryBits, stat::kGlobalDroppedOverflowBits,
+          // The filler load's globals. These are the ones that really are merged from several
+          // partitions, so leaving them out of the fingerprint left the merge uncompared.
+          std::string_view("Traffic Sink.Traffic Received (bits)"),
+          std::string_view("Traffic Sink.Traffic Received (packets)")}) {
         const auto values = s.global_values(name);
         out << "global|" << name << '|' << values.size() << '\n';
         for (const double v : values) {
@@ -89,31 +93,39 @@ std::string fingerprint(Scenario& s, const std::vector<StationNode>& nodes) {
 // partition and the other partitions sit empty, which would make a partition-count sweep prove
 // nothing at all.
 //
-// This load fixes that: a chain of simple_source -> sink pairs, one per non-radio partition, all
-// writing the SAME global statistic the MACs write. The partitions then genuinely advance
-// together, their windows genuinely interact, and the global statistic genuinely has to be
-// merged from several partitions in a defined order. If that merge depended on which partition
-// got there first, the fingerprint would catch it.
-// The same THREE filler pairs are always created, whatever the partition count: only which
-// partition each one lands in changes. Creating a different number of nodes per configuration
+// This load fixes that: three simple_source -> sink pairs, with the source and the sink of each
+// pair in DIFFERENT nodes, so the stream between them really can be a cross-partition link. That
+// detail is the whole point and an earlier version of this helper got it wrong: it put the source
+// and its sink in the same node, so the network had no cross-partition link at all,
+// `min_cross_lookahead()` stayed at SimTime::max(), each partition ran the entire simulation in
+// one window, and the sweep proved nothing beyond "the partition count does not move an object
+// id". With the pair split, every partition count above one has real links, real lookahead-bounded
+// windows that have to be re-synchronised, and `Traffic Sink.*` global statistics that really are
+// merged from several partitions in a defined order - which `assert_really_parallel` below checks
+// rather than assumes.
+//
+// The same THREE pairs (six nodes) are always created, whatever the partition count: only which
+// partition each node lands in changes. Creating a different number of nodes per configuration
 // would shift every object id, and with it every per-process RNG stream, so the runs would
 // differ for a reason that has nothing to do with scheduling - which is exactly what the first
 // version of this helper did, and what the fingerprint caught.
 constexpr std::uint32_t kFillerPairs = 3;
+constexpr SimTime kFillerDelay = SimTime::from_ps(1'000'000'000);  // 1 ms: the links' lookahead
 
 std::size_t add_cross_partition_load(Scenario& s, std::uint32_t partitions) {
     std::size_t added = 0;
     for (std::uint32_t i = 0; i < kFillerPairs; ++i) {
-        const auto pid = static_cast<kernel::PartitionId>((i + 1) % partitions);
-        const std::string name = "filler" + std::to_string(i);
-        auto node = s.n().add_node(name, pid);
-        if (!node) continue;
+        const auto src_pid = static_cast<kernel::PartitionId>((2 * i) % partitions);
+        const auto snk_pid = static_cast<kernel::PartitionId>((2 * i + 1) % partitions);
+        auto src_node = s.n().add_node("filler_src" + std::to_string(i), src_pid);
+        auto snk_node = s.n().add_node("filler_snk" + std::to_string(i), snk_pid);
+        if (!src_node || !snk_node) continue;
         process::ModuleAttrs src;
         src.process_model = "simple_source";
-        auto source = s.n().add_module(*node, "src", process::ModuleKind::Processor, src);
+        auto source = s.n().add_module(*src_node, "src", process::ModuleKind::Processor, src);
         process::ModuleAttrs snk;
         snk.process_model = "sink";
-        auto sink = s.n().add_module(*node, "snk", process::ModuleKind::Processor, snk);
+        auto sink = s.n().add_module(*snk_node, "snk", process::ModuleKind::Processor, snk);
         if (!source || !sink) continue;
         // A different rate for each, so they do not advance in lockstep.
         s.n().set_attr(*source, "Packet Interarrival Time",
@@ -122,10 +134,18 @@ std::size_t add_cross_partition_load(Scenario& s, std::uint32_t partitions) {
                                           ")"});
         s.n().set_attr(*source, "Packet Size", process::AttrValue{std::string("constant (512)")});
         s.n().set_attr(*source, "Start Time", process::AttrValue{0.1});
-        (void)s.n().add_stream(*source, *sink, process::StreamAttrs{0, 0, {}});
+        if (!s.n().add_stream(*source, *sink,
+                              process::StreamAttrs{0, 0, kFillerDelay, process::IntrptMethod::Scheduled}))
+            continue;
         ++added;
     }
     return added;
+}
+
+// The load is only worth having if the kernel really is running in parallel over it.
+void assert_really_parallel(Scenario& s, std::uint32_t partitions) {
+    if (partitions <= 1) return;
+    REQUIRE(s.n().sim().min_cross_lookahead() == kFillerDelay);
 }
 
 struct Shape {
@@ -140,6 +160,7 @@ std::string run_once(const Shape& shape, std::uint32_t partitions, std::uint32_t
     Scenario s(1, partitions, threads);
     const std::size_t filler = add_cross_partition_load(s, partitions);
     CHECK(filler == kFillerPairs);
+    assert_really_parallel(s, partitions);
     std::vector<StationNode> nodes;
     const std::int64_t ap_addr = 100;
     if (shape.infrastructure) {
@@ -182,6 +203,8 @@ std::string run_once(const Shape& shape, std::uint32_t partitions, std::uint32_t
     }
     REQUIRE(s.n().run_until(SimTime::from_seconds(shape.seconds)).has_value());
     CHECK(s.n().errors().empty());
+    if (partitions > 1) CHECK(s.n().sim().windows_executed() > 1);
+    CHECK(s.n().late_cancels() == 0);
     return fingerprint(s, nodes);
 }
 

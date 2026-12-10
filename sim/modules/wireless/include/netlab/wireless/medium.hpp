@@ -22,6 +22,7 @@
 // is tested.
 #include <cstdint>
 #include <deque>
+#include <expected>
 #include <map>
 #include <memory>
 #include <optional>
@@ -95,9 +96,25 @@ public:
     // Installs `s` in `net` so every process of the network can find it. The simulation
     // attribute holds a small integer handle into a private table, never an address: the same
     // rule EthShared follows, for the same reason.
+    //
+    // One WirelessShared belongs to ONE network and ONE run: it holds the radio registry, the
+    // receiver-group cache, every receiver's reception state and every receiver's RNG. Installing
+    // it into a second network would carry all of that over, and the second run's answer would
+    // then depend on what the first run did - a cached value surviving across runs, which is
+    // exactly what the determinism contract forbids. `try_install` refuses that; `install`
+    // refuses it too and reports the refusal on the network, so a run built that way fails
+    // loudly instead of being quietly wrong. `reset()` makes the object reusable on purpose.
+    static std::expected<void, std::string> try_install(process::Network& net, WirelessShared& s);
     static void install(process::Network& net, WirelessShared& s);
     static WirelessShared* of(const process::Network& net);
     static constexpr std::string_view kSimAttr = "wireless shared state";
+
+    // Drops every piece of per-run state (radios, groups, receptions, RNG streams, counters, the
+    // pending hand-over) and detaches the object from the network it was installed in. The
+    // pipeline, the antenna registry and the modulation table are configuration and are kept.
+    void reset();
+    // The network this object was installed into, or null.
+    const process::Network* installed_in() const { return installed_in_; }
 
     // The transmission a transmitter has handed over and the medium has not consumed yet.
     struct PendingTransmission {
@@ -193,6 +210,7 @@ private:
     std::map<std::size_t, std::vector<ChannelRef>> groups_;
     std::map<std::size_t, RxState> rx_states_;
     std::map<std::size_t, std::unique_ptr<rng::Rng>> rx_rngs_;
+    const process::Network* installed_in_ = nullptr;
     std::uint64_t seed_ = 1;
     std::uint64_t reception_counter_ = 0;
     std::uint64_t transmissions_ = 0, receptions_begun_ = 0;

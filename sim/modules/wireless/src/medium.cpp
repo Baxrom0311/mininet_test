@@ -38,6 +38,29 @@ std::uint64_t bits_arrived(const TransmissionData& td, SimTime now) {
 std::mutex g_instances_mu;
 std::vector<WirelessShared*> g_instances;
 
+// Every radio node must share the medium's partition. The transmitter reaches the medium with a
+// FORCED remote interrupt and the medium reaches a receiver with a scheduled one whose delay is
+// the propagation delay - a few nanoseconds, and a function of positions that move - so neither
+// can be given a lookahead a conservative window could use. The kernel refuses both across a
+// boundary, but it refuses them during the run: the forced one fails silently at the call site
+// (its status is a KpStatus the caller has to look at), so a scenario built that way would
+// otherwise produce a run with no radio traffic and no complaint. This checks it at INIT, before
+// a single frame moves, and names the cause.
+bool check_medium_partition(process::ProcessorModule& me, const WirelessShared& shared,
+                            std::string_view model) {
+    const process::ProcessorModule* medium = me.network().module(shared.medium());
+    if (medium == nullptr || medium->partition() == me.partition()) return true;
+    me.network().report({process::RunError::Kind::Kp, me.objid(),
+                         std::string(model) +
+                             ": this radio is in partition " + std::to_string(me.partition()) +
+                             " but the radio medium is in partition " +
+                             std::to_string(medium->partition()) +
+                             "; every radio node must share the medium's partition (the "
+                             "propagation delay gives a partition boundary no usable lookahead)",
+                         me.now()});
+    return false;
+}
+
 }  // namespace
 
 // ---- WirelessShared --------------------------------------------------------------------------
@@ -59,19 +82,54 @@ void WirelessShared::install_standard_pipeline(PipelineDefaults d) {
     pipeline_ = RadioPipeline::standard(d);
 }
 
-void WirelessShared::install(process::Network& net, WirelessShared& s) {
+void WirelessShared::reset() {
+    radios_.clear();
+    by_module_.clear();
+    by_ref_.clear();
+    all_rx_.clear();
+    groups_.clear();
+    rx_states_.clear();
+    rx_rngs_.clear();
+    medium_ = process::kInvalidObjId;
+    installed_in_ = nullptr;
+    reception_counter_ = 0;
+    transmissions_ = receptions_begun_ = receptions_accepted_ = receptions_rejected_ = 0;
+    pending_ = PendingTransmission{};
+}
+
+std::expected<void, std::string> WirelessShared::try_install(process::Network& net, WirelessShared& s) {
+    if (s.installed_in_ != nullptr && s.installed_in_ != &net)
+        return std::unexpected(
+            "this WirelessShared is already installed in another network: its radio registry, "
+            "receiver groups, reception state and per-receiver RNG streams would carry over into "
+            "the new run. Use a fresh WirelessShared, or call reset() first.");
     std::int64_t handle = 0;
     {
         std::lock_guard lk(g_instances_mu);
         for (std::size_t i = 0; i < g_instances.size() && handle == 0; ++i)
             if (g_instances[i] == &s) handle = static_cast<std::int64_t>(i) + 1;
+        // Reuse a slot a destroyed instance left behind, so the table cannot grow without bound
+        // over a process that builds many scenarios in sequence.
+        for (std::size_t i = 0; i < g_instances.size() && handle == 0; ++i)
+            if (g_instances[i] == nullptr) {
+                g_instances[i] = &s;
+                handle = static_cast<std::int64_t>(i) + 1;
+            }
         if (handle == 0) {
             g_instances.push_back(&s);
             handle = static_cast<std::int64_t>(g_instances.size());
         }
     }
+    s.installed_in_ = &net;
     s.set_seed(net.config().seed);
     net.set_sim_attr(kSimAttr, handle);
+    return {};
+}
+
+void WirelessShared::install(process::Network& net, WirelessShared& s) {
+    if (auto r = try_install(net, s); !r)
+        net.report({process::RunError::Kind::Kp, process::kInvalidObjId,
+                    "WirelessShared::install: " + r.error(), SimTime{}});
 }
 
 WirelessShared* WirelessShared::of(const process::Network& net) {
@@ -204,6 +262,7 @@ void RadioTransmitter::init_enter() {
     }
     radio_ = *r;
     registered_ = true;
+    (void)check_medium_partition(module(), *shared_, "wlan_radio_tx");
     if (auto h = op_stat_reg(stat::kRadioTxBusy, process::kStatIndexNone, StatScope::Local)) {
         busy_stat_ = *h;
         op_stat_write(busy_stat_, 0.0);
@@ -260,7 +319,18 @@ void RadioTransmitter::start_next() {
     ++sent_;
     // Forced, so the medium fans the transmission out inside this same event: the receivers'
     // boundary interrupts are posted before anything else at this time can run.
-    op_intrpt_force_remote(kTxStart, shared_->medium());
+    if (auto st = op_intrpt_force_remote(kTxStart, shared_->medium()); !st) {
+        // The medium did not take it. Without this the frame would vanish without a word and
+        // `pending()` would stay valid, so the NEXT transmitter to come along would fan out this
+        // frame instead of its own.
+        p.valid = false;
+        module().network().report(
+            {process::RunError::Kind::Kp, self_,
+             "wlan_radio_tx: the radio medium refused the transmission (" +
+                 std::string(process::to_string(st.error())) +
+                 "); the medium must be reachable and in this node's partition",
+             now});
+    }
     if (auto h = op_intrpt_schedule_self(p.end_tx, kTxEnd)) done_ = *h;
 }
 
@@ -419,6 +489,7 @@ void RadioReceiver::init_enter() {
     }
     radio_ = *r;
     registered_ = true;
+    (void)check_medium_partition(module(), *shared_, "wlan_radio_rx");
     if (auto h = op_stat_reg(stat::kRadioRxPower, process::kStatIndexNone, StatScope::Local)) {
         power_stat_ = *h;
         op_stat_write(power_stat_, 0.0);
