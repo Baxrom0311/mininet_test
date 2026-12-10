@@ -125,6 +125,7 @@ const HostConnection* AtmUniProcess::connection_for(const packet::Packet& sdu) c
     for (const HostConnection& c : setup_->connections) {
         if (c.is_default) return &c;
     }
+    if (setup_->strict_mapping) return nullptr;
     return &setup_->connections.front();
 }
 
@@ -161,6 +162,7 @@ void AtmUniProcess::from_higher_enter() {
 
     const HostConnection* c = connection_for(sdu);
     if (c == nullptr || cell_fmt_ == nullptr || pdu_fmt_ == nullptr) {
+        if (c == nullptr) ++sdus_unroutable_;
         (void)op_pk_destroy(sdu);
         return;
     }

@@ -44,10 +44,14 @@ SwitchNode AtmBuilder::add_switch(const std::string& name, int ports, const Swit
 }
 
 HostNode AtmBuilder::add_host(const std::string& name, const HostOptions& opt, kernel::PartitionId partition) {
-    HostNode h;
     auto node = net_.add_node(name, partition);
-    if (!node) return h;
-    h.node = *node;
+    if (!node) return HostNode{};
+    return attach_host(*node, opt);
+}
+
+HostNode AtmBuilder::attach_host(process::ObjId node, const HostOptions& opt) {
+    HostNode h;
+    h.node = node;
     process::ModuleAttrs a;
     a.process_model = std::string(model::atm_uni);
     auto mod = net_.add_module(h.node, "aal5", process::ModuleKind::Processor, a);
@@ -137,6 +141,23 @@ std::int32_t AtmBuilder::add_host_connection(HostNode& host, std::uint32_t vpi, 
     const std::int32_t ref = c.conn_ref;
     it->second.connections.push_back(c);
     return ref;
+}
+
+bool AtmBuilder::set_host_connection_next_hop(HostNode& host, std::size_t index,
+                                              netaddr::Ipv4Address next_hop) {
+    auto it = host_setups_.find(host.module);
+    if (it == host_setups_.end() || index >= it->second.connections.size()) return false;
+    it->second.connections[index].next_hop = next_hop;
+    // A connection that serves a named next hop is no longer the catch-all: otherwise naming
+    // one would have no effect at all, since the default is consulted first.
+    it->second.connections[index].is_default = false;
+    return true;
+}
+
+void AtmBuilder::set_host_strict_mapping(HostNode& host, bool strict) {
+    auto it = host_setups_.find(host.module);
+    if (it == host_setups_.end()) return;
+    it->second.strict_mapping = strict;
 }
 
 void AtmBuilder::add_host_termination(HostNode& host, std::uint32_t vpi, std::uint32_t vci,

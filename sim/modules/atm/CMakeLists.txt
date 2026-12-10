@@ -22,7 +22,10 @@ add_executable(netlab_atm_tests
     tests/test_switching.cpp
     tests/test_queueing.cpp
     tests/atmnet.cpp
-    tests/test_endtoend.cpp)
-target_include_directories(netlab_atm_tests PRIVATE tests)
+    tests/test_endtoend.cpp
+    tests/test_ipoveratm.cpp)
+# The IP module's own test harness is reused as it is for the IP-over-ATM test, so that the
+# integration is tested against the real ip module rather than against a stub of it.
+target_include_directories(netlab_atm_tests PRIVATE tests ${CMAKE_CURRENT_SOURCE_DIR}/../ip/tests)
 target_link_libraries(netlab_atm_tests PRIVATE netlab_atm Catch2::Catch2WithMain)
 add_test(NAME netlab_atm_tests COMMAND netlab_atm_tests)

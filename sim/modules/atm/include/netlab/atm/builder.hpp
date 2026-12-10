@@ -82,6 +82,10 @@ public:
                           kernel::PartitionId partition = 0);
     HostNode add_host(const std::string& name, const HostOptions& opt = {}, kernel::PartitionId partition = 0);
 
+    // The same ATM-attached host, but on a node that already exists - a node that already
+    // carries an IP stack, for instance, so that IP can run over the ATM cloud.
+    HostNode attach_host(process::ObjId node, const HostOptions& opt = {});
+
     // Duplex attachment: a.out -> b.in and b.out -> a.in, both with `delay`.
     void connect(const AtmPort& a, const AtmPort& b, SimTime delay);
 
@@ -98,6 +102,13 @@ public:
                                      const TrafficDescriptor& contract = {}, std::uint32_t weight = 1);
     void add_host_termination(HostNode& host, std::uint32_t vpi, std::uint32_t vci,
                               ServiceCategory category = ServiceCategory::Ubr);
+
+    // The next hop a host's n-th outgoing connection serves. This is the whole of address
+    // resolution for IP over ATM here: a static table, as the reference's example model has.
+    // Naming a next hop also stops the connection being the host's default.
+    bool set_host_connection_next_hop(HostNode& host, std::size_t index, netaddr::Ipv4Address next_hop);
+    // Drop an SDU whose next hop no connection serves, instead of using the first one.
+    void set_host_strict_mapping(HostNode& host, bool strict);
 
     // Builds a whole PVC from `src` to `dst` through `hops`, in one call: the two host ends and
     // every cross-connect in between. The hops must be given in the direction src -> dst.
