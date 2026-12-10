@@ -279,6 +279,22 @@ Every figure here came out of a run of this branch's tests; nothing is estimated
 | Determinism | bit-identical digest of every statistic sample, scalar, global series and log line for (partitions, threads) ∈ {1,2,4} × {1,4}, on a 4-FRAD / 3-switch network with a DS0 bottleneck, a policed PVC above CIR, a zero-CIR PVC and a shaped PVC | `tests/test_determinism.cpp` |
 | Module test suite | 61 cases, 115 674 assertions, all passing | `netlab_framerelay_tests` |
 
+The whole repository's test suite, from this branch, with ASan and UBSan on (the default):
+
+```
+GCC 100% tests passed, 0 tests failed out of 30      Total Test time (real) = 1592.46 sec
+Clang 100% tests passed, 0 tests failed out of 30    Total Test time (real) = 1042.57 sec
+```
+
+Both builds are warning-free under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`.
+A thread-sanitizer build was **not** run; the determinism test's four-thread runs were made with
+ASan and UBSan.
+
+A clean-room self-check compared every file of the module and this document against every file of
+the reference's Frame Relay directory, 8-grams of identifier tokens with comments and string
+literals included: 23 669 module 8-grams against 94 576 reference 8-grams, **one** shared — two
+consecutive switch attribute names in a list, which are facts and are meant to match.
+
 ---
 
 ## 8. Deviations from the reference
@@ -362,3 +378,10 @@ Plainly, so that nobody has to discover it from a failing run:
    reference's ordering across simultaneous ports was not established, and no test here can tell
    the difference because no test offers two ports' frames at exactly the same picosecond.
 8. **SVCs, ATM interworking and FRF.12**, none of which this module models at all.
+9. **A thread-sanitizer run.** The determinism test passes under ASan and UBSan with four
+   threads, which shows the results agree but does not prove the absence of a benign-looking
+   race. TSAN needs its own build (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`) and has not been
+   run against this module.
+10. **`sim/HANDOFF.md` has not been updated** with this module. It is a shared file and other
+    branches were being written at the same time; whoever integrates this branch should add the
+    line rather than resolve a conflict over it.
