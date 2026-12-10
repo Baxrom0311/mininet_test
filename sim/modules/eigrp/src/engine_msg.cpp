@@ -336,14 +336,18 @@ void AsEngine::rtp_send_next(Neighbour& n, std::int32_t intf_index) {
     OutMessage next = n.queue.front();
     n.queue.erase(n.queue.begin());
     ++n.last_seq_sent;
-    ParametersTlv p;
-    p.value = ifaces_.valid(intf_index) ? ifaces_.at(intf_index).hold_time : kDefaultHoldTime;
-    p.sequence = n.last_seq_sent;
-    p.ack = n.last_seq_received;
-    next.params = p;
-    next.total_bits = message_bits(next, dev_.rfc_external_tlv) + kSequenceTlvSize;
+    // The sequence and ack ride in the 120-bit header field, which already reserves 32 bits for
+    // each, so a reliable Update is exactly the size of an unreliable one. They used to travel in
+    // a Parameters TLV plus a Sequence TLV, which added 160 bits per packet to every traffic
+    // statistic although the Parameters TLV is Hello-only in the reference format (spec 14.1) and
+    // RFC 7868's Sequence TLV carries the conditional-receive address list, which this model has
+    // no multicast to gate.
+    next.sequence = n.last_seq_sent;
+    next.ack = n.last_seq_received;
+    next.total_bits = message_bits(next, dev_.rfc_external_tlv);
     n.awaiting_ack = true;
     n.retries = 0;
+    n.outstanding = next;  // retained so a timeout can re-emit it
     const auto nbr_index = ifaces_.at(intf_index).neighbour_index(n.address).value_or(0);
     n.retransmit_timer = host_->schedule(host_->now() + SimTime::from_seconds(dev_.rtp_retransmit_timeout),
                                          rtp_code(intf_index, nbr_index));
@@ -353,12 +357,33 @@ void AsEngine::rtp_send_next(Neighbour& n, std::int32_t intf_index) {
     host_->send(next);
 }
 
+void AsEngine::rtp_ack_send(const Neighbour& n, std::int32_t intf_index) {
+    // RFC 7868 section 5.3.3: an acknowledgement is a unicast Hello with a non-zero ack field
+    // and no sequence number of its own, so it is never itself acknowledged. Without it nothing
+    // in this mode ever acknowledged anything, because a Hello does not go through the RTP queue
+    // and a data packet only leaves when the protocol has something to say.
+    if (!ifaces_.valid(intf_index)) return;
+    const Interface& f = ifaces_.at(intf_index);
+    OutMessage m;
+    m.opcode = Opcode::Hello;
+    m.as = as_id();
+    m.dest_addr = n.address;
+    m.out_intf = intf_index;
+    m.multicast = false;
+    ParametersTlv p;
+    p.value = f.hold_time;
+    m.params = p;
+    m.ack = n.last_seq_received;
+    pk_send(std::move(m));
+}
+
 void AsEngine::rtp_ack_received(Neighbour& n, std::int32_t intf_index, std::uint32_t ack) {
     if (!dev_.reliable_transport) return;
     if (!n.awaiting_ack || ack < n.last_seq_sent) return;
     if (n.retransmit_timer.valid()) host_->cancel(n.retransmit_timer);
     n.retransmit_timer = Timer{};
     n.awaiting_ack = false;
+    n.outstanding.reset();
     n.retries = 0;
     // The next queued packet goes out in order; it is not re-queued, so the order is kept.
     rtp_send_next(n, intf_index);
@@ -375,6 +400,15 @@ void AsEngine::rtp_retransmit(int code) {
     Neighbour& n = f.neighbours[nbr_index];
     if (!n.awaiting_ack) return;
     ++n.retries;
+    if (n.retries <= dev_.rtp_max_retries && n.outstanding.has_value()) {
+        // RFC 7868 section 5.3: the unacknowledged packet is sent again, unchanged, so the peer
+        // sees the same sequence number.
+        const OutMessage again = *n.outstanding;
+        ++messages_sent_;
+        host_->stat(AsStat::SentBits, static_cast<double>(again.total_bits));
+        host_->stat(AsStat::SentPkts, 1.0);
+        host_->send(again);
+    }
     if (n.retries > dev_.rtp_max_retries) {
         // The adjacency is reset after the retry limit, as RFC 7868 requires.
         Indices updated, dual, replied, deleted, summary;

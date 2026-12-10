@@ -416,8 +416,20 @@ RxPrepared AsEngine::prepare_receive(const RxMessage& rx) {
     p.params = rx.params;
     p.have_neighbour = ni.has_value();
     p.neighbour_index = ni.value_or(0);
-    if (dev_.reliable_transport && rx.params.has_value() && ni.has_value()) {
-        rtp_ack_received(f.neighbours[*ni], intf, rx.params->ack);
+    if (dev_.reliable_transport && ni.has_value()) {
+        // The peer's sequence number is recorded BEFORE the ack is processed, so the next packet
+        // out -- which `rtp_ack_received` may send straight away -- acknowledges it. Without
+        // this every ack this node emitted was 0, every peer rejected it, and both adjacencies
+        // were torn down once the retry limit ran out.
+        const bool sequenced = rx.opcode != Opcode::Hello && rx.sequence != 0;
+        if (rx.sequence > f.neighbours[*ni].last_seq_received) {
+            f.neighbours[*ni].last_seq_received = rx.sequence;
+        }
+        const std::uint64_t sent_before = messages_sent_;
+        rtp_ack_received(f.neighbours[*ni], intf, rx.ack);
+        // The ack rides on whatever `rtp_ack_received` released from the queue; if that was
+        // nothing, it needs a packet of its own.
+        if (sequenced && messages_sent_ == sent_before) rtp_ack_send(f.neighbours[*ni], intf);
     }
     if ((rx.opcode == Opcode::Update || rx.opcode == Opcode::Query || rx.opcode == Opcode::Reply) &&
         host_->trace_active(trace::msg)) {

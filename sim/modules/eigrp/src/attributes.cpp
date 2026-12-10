@@ -154,6 +154,10 @@ void apply_config(Network& net, ObjId eigrp_module, const NodeConfig& cfg) {
     net.set_attr(eigrp_module, "rtp max retries", AttrValue{static_cast<std::int64_t>(dv.rtp_max_retries)});
     net.set_attr(eigrp_module, "stub routing", AttrValue{to_i(dv.stub_routing)});
     net.set_attr(eigrp_module, "opnet summary ext data", AttrValue{to_i(dv.opnet_summary_ext_data)});
+    net.set_attr(eigrp_module, "opnet summary replace no upward",
+                 AttrValue{to_i(dv.opnet_summary_replace_no_upward)});
+    net.set_attr(eigrp_module, "opnet recovery head insert",
+                 AttrValue{to_i(dv.opnet_recovery_head_insert)});
 
     auto params = net.add_compound(eigrp_module, std::string(attr::parameters));
     if (!params) return;
@@ -321,6 +325,8 @@ NodeConfig read_config(ObjId eigrp_module) {
         get_int(eigrp_module, "rtp max retries", static_cast<std::int64_t>(dv.rtp_max_retries)));
     dv.stub_routing = flag("stub routing", false);
     dv.opnet_summary_ext_data = flag("opnet summary ext data", false);
+    dv.opnet_summary_replace_no_upward = flag("opnet summary replace no upward", false);
+    dv.opnet_recovery_head_insert = flag("opnet recovery head insert", false);
 
     auto params = op_ima_obj_attr_get_objid(eigrp_module, attr::parameters);
     if (!params) return cfg;

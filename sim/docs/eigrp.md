@@ -119,7 +119,11 @@ which is unreliable and carries no sequence number, and every Update, Query and 
 datagram per neighbour (§6.5, deviation 19.22). The reliable-transport mode above keeps that
 addressing and makes each unicast reliable, which is the same guarantee by a different route and
 needs no flow control: there is at most one packet outstanding per neighbour, so a slow neighbour
-can only delay its own queue. A faithful multicast mode would have to change the addressing first —
+can only delay its own queue. Its sequence and ack numbers ride in the 120-bit `header` field,
+which already reserves 32 bits for each, so switching the mode on does not change a single packet
+size or traffic figure; an ack with nothing to carry is a unicast Hello with a non-zero ack field,
+and the Sequence TLV is never emitted because its payload is exactly the conditional-receive list
+this model has no multicast to gate. A faithful multicast mode would have to change the addressing first —
 multicast the Update, keep a per-neighbour unacknowledged set, carry the Sequence TLV with the
 addresses that must switch to unicast, and gate the next multicast on that set emptying — and it
 would no longer be comparable against the reference at all, which is why it is not built.

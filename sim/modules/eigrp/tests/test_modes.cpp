@@ -84,13 +84,18 @@ TEST_CASE("19.22 the reliable transport mode numbers, acknowledges and retransmi
         if (m.opcode == Opcode::Update) update = &m;
     }
     REQUIRE(update != nullptr);
-    REQUIRE(update->params.has_value());
-    CHECK(update->params->sequence == 1);
-    CHECK(update->params->ack == 0);
-    // The packet is bigger: the Sequence TLV rides along.
-    CHECK(update->total_bits == message_bits(*update, false) + kSequenceTlvSize);
+    CHECK(update->sequence == 1);
+    CHECK(update->ack == 0);
+    // The numbers ride in the 120-bit header field, which already reserves 32 bits for each, so
+    // the reliable Update is exactly the size of an unreliable one: no Parameters TLV and no
+    // Sequence TLV are added to an Update.
+    CHECK_FALSE(update->params.has_value());
+    CHECK(update->total_bits == message_bits(*update, false));
+    CHECK(update->total_bits == kPacketHeaderSize + kInternalRouteTlvSize * update->tlvs.size());
     const Neighbour& n = f.eng->interfaces().at(0).neighbours.front();
     CHECK(n.awaiting_ack);
+    REQUIRE(n.outstanding.has_value());
+    CHECK(n.outstanding->sequence == 1);
     CHECK(n.retransmit_timer.valid());
     CHECK(n.retransmit_timer.at.seconds() == 4.0);
 
@@ -101,11 +106,33 @@ TEST_CASE("19.22 the reliable transport mode numbers, acknowledges and retransmi
         rx.iface_received = addr("10.0.0.1");
         ParametersTlv p;
         p.value = kDefaultHoldTime;
-        p.sequence = 5;
-        p.ack = 1;
         rx.params = p;
+        rx.sequence = 5;
+        rx.ack = 1;
         (void)f.eng->prepare_receive(rx);
-        CHECK_FALSE(f.eng->interfaces().at(0).neighbours.front().awaiting_ack);
+        const Neighbour& after = f.eng->interfaces().at(0).neighbours.front();
+        CHECK_FALSE(after.awaiting_ack);
+        CHECK_FALSE(after.outstanding.has_value());
+        // The peer's sequence number was recorded, so the next packet out acknowledges it.
+        CHECK(after.last_seq_received == 5);
+    }
+    SECTION("an unacknowledged packet is sent again, unchanged") {
+        const std::size_t before = f.host.sent.size();
+        const OutMessage expected = *f.eng->interfaces().at(0).neighbours.front().outstanding;
+        const int code = f.eng->rtp_code(0, 0);
+        f.eng->rtp_retransmit(code);
+        REQUIRE(f.host.sent.size() == before + 1);
+        const OutMessage& again = f.host.sent.back();
+        CHECK(again.opcode == expected.opcode);
+        CHECK(again.sequence == expected.sequence);
+        CHECK(again.dest_addr == expected.dest_addr);
+        CHECK(again.tlvs.size() == expected.tlvs.size());
+        CHECK(again.total_bits == expected.total_bits);
+        CHECK(f.eng->interfaces().at(0).neighbours.front().retries == 1);
+        // And again, with the same sequence number.
+        f.eng->rtp_retransmit(code);
+        REQUIRE(f.host.sent.size() == before + 2);
+        CHECK(f.host.sent.back().sequence == expected.sequence);
     }
     SECTION("the retry limit resets the adjacency") {
         const int code = f.eng->rtp_code(0, 0);
@@ -113,10 +140,72 @@ TEST_CASE("19.22 the reliable transport mode numbers, acknowledges and retransmi
         CHECK(f.eng->interfaces().at(0).neighbours.front().retries == 1);
         f.eng->rtp_retransmit(code);
         CHECK(f.eng->interfaces().at(0).neighbours.front().retries == 2);
+        const std::size_t sent = f.host.sent.size();
         f.eng->rtp_retransmit(code);
-        // The third expiry is past the limit: the neighbour is gone.
+        // The third expiry is past the limit: the neighbour is gone and nothing was re-emitted.
         CHECK(f.eng->interfaces().at(0).neighbours.empty());
+        bool resent = false;
+        for (std::size_t i = sent; i < f.host.sent.size(); ++i) {
+            if (f.host.sent[i].sequence == 1) resent = true;
+        }
+        CHECK_FALSE(resent);
     }
+}
+
+TEST_CASE("19.22 two reliable-transport peers keep their adjacency", "[eigrp][rtp]") {
+    // Each side's ack used to be hard-wired to 0, because `last_seq_received` was never written;
+    // the peer rejected every ack, never cleared `awaiting_ack` and tore the adjacency down once
+    // the retry limit ran out. The two engines here exchange real packets, with each side's
+    // output fed to the other as input.
+    Deviations dev;
+    dev.reliable_transport = true;
+    dev.rtp_retransmit_timeout = 4.0;
+    dev.rtp_max_retries = 2;
+    AsConfig cfg;
+    cfg.auto_summary = false;
+    Fixture a{{iface(0, "10.0.0.1", 24, 10'000'000.0)}, cfg, dev};
+    Fixture b{{iface(0, "10.0.0.2", 24, 10'000'000.0)}, cfg, dev};
+    a.start();
+    b.start();
+    a.discover(0, "10.0.0.2");
+    b.discover(0, "10.0.0.1");
+
+    // Deliver everything each side sent to the other, in order, three rounds.
+    auto deliver = [](Fixture& from, Fixture& to, std::string_view src, std::string_view dst) {
+        std::vector<OutMessage> out = from.host.sent;
+        from.host.clear_sent();
+        for (const OutMessage& m : out) {
+            RxMessage rx;
+            rx.opcode = m.opcode;
+            rx.src_addr = addr(src);
+            rx.iface_received = addr(dst);
+            rx.params = m.params;
+            rx.tlvs = m.tlvs;
+            rx.sequence = m.sequence;
+            rx.ack = m.ack;
+            rx.total_bits = m.total_bits;
+            const RxPrepared r = to.eng->prepare_receive(rx);
+            if (r.opcode == Opcode::Update && r.have_neighbour) {
+                to.eng->update_process(r.tlvs, r.intf_index, r.neighbour_index);
+            }
+        }
+    };
+    for (int round = 0; round < 3; ++round) {
+        deliver(a, b, "10.0.0.1", "10.0.0.2");
+        deliver(b, a, "10.0.0.2", "10.0.0.1");
+    }
+    REQUIRE(a.eng->interfaces().at(0).neighbours.size() == 1);
+    REQUIRE(b.eng->interfaces().at(0).neighbours.size() == 1);
+    const Neighbour& na = a.eng->interfaces().at(0).neighbours.front();
+    const Neighbour& nb = b.eng->interfaces().at(0).neighbours.front();
+    CHECK_FALSE(na.awaiting_ack);
+    CHECK_FALSE(nb.awaiting_ack);
+    CHECK_FALSE(na.outstanding.has_value());
+    CHECK_FALSE(nb.outstanding.has_value());
+    CHECK(na.last_seq_received >= 1);
+    CHECK(nb.last_seq_received >= 1);
+    CHECK(na.queue.empty());
+    CHECK(nb.queue.empty());
 }
 
 TEST_CASE("without the reliable transport mode nothing is numbered or retransmitted",
@@ -128,14 +217,17 @@ TEST_CASE("without the reliable transport mode nothing is numbered or retransmit
     f.discover(0, "10.0.0.2");
     for (const OutMessage& m : f.host.sent) {
         if (m.opcode == Opcode::Hello) continue;
-        // An Update/Query/Reply carries no Parameters TLV at all, so no sequence and no ack.
+        // An Update/Query/Reply carries no Parameters TLV at all, and no sequence or ack.
         CHECK_FALSE(m.params.has_value());
+        CHECK(m.sequence == 0);
+        CHECK(m.ack == 0);
         CHECK_FALSE(m.multicast);  // one unicast datagram per neighbour (19.22)
     }
     const Neighbour& n = f.eng->interfaces().at(0).neighbours.front();
     CHECK_FALSE(n.awaiting_ack);
     CHECK_FALSE(n.retransmit_timer.valid());
     CHECK(n.queue.empty());
+    CHECK_FALSE(n.outstanding.has_value());
     for (const FakeTimer& t : f.host.timers) CHECK_FALSE(AsEngine::is_rtp_code(t.code));
 }
 
@@ -378,4 +470,39 @@ TEST_CASE("19.12 the reference's module-wide auto summary flag lets the last AS 
     REQUIRE(e100 != nullptr);
     // The last AS read set the module-wide flag, so AS 100 now reports it too.
     CHECK(e100->auto_summary_enabled());
+}
+
+TEST_CASE("19.22 reliable transport over the real packet keeps two routers adjacent",
+          "[eigrp][rtp][network]") {
+    // The same thing through the process models, so the sequence and ack really travel in the
+    // 120-bit header field and the retransmission timer really fires. The run is longer than
+    // rtp_max_retries x rtp_retransmit_timeout, so a mode that never acknowledged anything would
+    // have reset both adjacencies by the end.
+    NodeConfig cfg = no_sim_efficiency();
+    cfg.deviations.reliable_transport = true;
+    cfg.deviations.rtp_retransmit_timeout = 4.0;
+    cfg.deviations.rtp_max_retries = 3;
+    Topology topo;
+    topo.add("A", {nif("10.0.0.1"), nif("10.1.0.1")}, 100, cfg);
+    topo.add("B", {nif("10.0.0.2"), nif("10.2.0.1")}, 100, cfg);
+    topo.connect("A", 0, "B", 0, SimTime::from_ms(1));
+    REQUIRE(topo.run(sec(120)).has_value());
+
+    for (const char* name : {"A", "B"}) {
+        AsEngine* e = topo.engine(name);
+        REQUIRE(e != nullptr);
+        REQUIRE(e->interfaces().at(0).neighbours.size() == 1);
+        const Neighbour& n = e->interfaces().at(0).neighbours.front();
+        CHECK_FALSE(n.awaiting_ack);
+        CHECK_FALSE(n.outstanding.has_value());
+        CHECK(n.queue.empty());
+        CHECK(n.retries == 0);
+        CHECK(n.last_seq_received >= 1);
+    }
+    // Both learned the other's far network, so the queue really drained.
+    CHECK(topo.engine("A")->topology().find(Ipv4Prefix::parse("10.2.0.0/24").value(),
+                                            DestType::Explicit) != std::nullopt);
+    CHECK(topo.engine("B")->topology().find(Ipv4Prefix::parse("10.1.0.0/24").value(),
+                                            DestType::Explicit) != std::nullopt);
+    CHECK(topo.invariant_violations() == std::vector<std::string>{});
 }

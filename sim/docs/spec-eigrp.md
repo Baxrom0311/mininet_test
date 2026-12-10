@@ -3216,6 +3216,15 @@ the single largest behavioural difference and it changes the packet counts, the 
 the convergence time. *Port:* reproduce OPNET as the default so comparison runs match, and keep a
 `reliable_transport` switch for a future RFC-faithful mode. **VERIFIED** `[as.c]`, `[msg.h]`, `[pk]`.
 
+In that switched-on mode the sequence and acknowledgement numbers travel in the 120-bit `header`
+field, which §14.1 shows already reserves 32 bits for each, so a reliable Update is exactly the size
+of an unreliable one. They are deliberately *not* put in a Parameters TLV (Hello-only in this
+format) nor in a Sequence TLV (RFC 7868's Sequence TLV carries the conditional-receive address list
+of the multicast flow-control rule, which this model has no multicast to gate), because either
+would inflate every traffic statistic by bits the real format does not spend. An acknowledgement
+with nothing to carry is a unicast Hello with a non-zero ack field and no sequence number of its
+own, so it is never itself acknowledged (RFC 7868 §5.3.3).
+
 **19.23 No per-interface bandwidth limit on EIGRP traffic.** `Bandwidth Percent` is inert.
 **VERIFIED** `[attr]`.
 

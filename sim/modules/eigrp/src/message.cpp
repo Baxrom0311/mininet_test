@@ -176,9 +176,27 @@ packet::Bytes encode_parameters(const ParametersTlv& p) {
     put_dbl(b, p.value);
     put_u32(b, p.stub_flags);
     put_u8(b, p.has_stub ? 1u : 0u);
-    put_u32(b, p.sequence);
-    put_u32(b, p.ack);
     return b;
+}
+
+packet::Bytes encode_header(std::uint32_t sequence, std::uint32_t ack) {
+    // spec 14.1: flags 32, sequence 32, ack 32 of the 120-bit header field. The declared size is
+    // the format's, so what is written here costs no bits of its own.
+    packet::Bytes b;
+    put_u32(b, 0u);  // flags: not modelled
+    put_u32(b, sequence);
+    put_u32(b, ack);
+    return b;
+}
+
+void decode_header(const packet::Bytes& b, std::uint32_t& sequence, std::uint32_t& ack) {
+    Reader r{&b};
+    (void)r.u32();
+    const std::uint32_t seq = r.u32();
+    const std::uint32_t a = r.u32();
+    if (!r.ok) return;
+    sequence = seq;
+    ack = a;
 }
 
 std::optional<ParametersTlv> decode_parameters(const packet::Bytes& b) {
@@ -189,8 +207,6 @@ std::optional<ParametersTlv> decode_parameters(const packet::Bytes& b) {
     p.value = r.dbl();
     p.stub_flags = r.u32();
     p.has_stub = r.u8() != 0;
-    p.sequence = r.u32();
-    p.ack = r.u32();
     if (!r.ok || r.pos != b.size()) return std::nullopt;
     return p;
 }

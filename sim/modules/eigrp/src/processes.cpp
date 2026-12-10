@@ -605,6 +605,11 @@ RxMessage EigrpAs::read_message(packet::Packet& pk, const packet::Ici* ici) cons
         s.valid = true;
         rx.sample = s;
     }
+    if (auto v = op_pk_nfd_get(pk, kFieldHeader)) {
+        if (const auto* b = std::get_if<packet::Bytes>(&*v); b != nullptr && !b->empty()) {
+            decode_header(*b, rx.sequence, rx.ack);
+        }
+    }
     if (auto v = op_pk_nfd_get(pk, kFieldParametersTlv)) {
         if (const auto* b = std::get_if<packet::Bytes>(&*v); b != nullptr && !b->empty()) {
             rx.params = decode_parameters(*b);
@@ -815,6 +820,9 @@ void EigrpAs::send(const OutMessage& m) {
     if (!pk) return;
     (void)op_pk_nfd_set_int32(*pk, kFieldOpcode, static_cast<std::int32_t>(m.opcode));
     (void)op_pk_nfd_set_int32(*pk, kFieldAs, m.as);
+    if (m.sequence != 0 || m.ack != 0) {
+        (void)op_pk_nfd_set(*pk, kFieldHeader, packet::Value{encode_header(m.sequence, m.ack)});
+    }
     if (m.params) {
         (void)op_pk_nfd_set(*pk, kFieldParametersTlv, packet::Value{encode_parameters(*m.params)});
     }

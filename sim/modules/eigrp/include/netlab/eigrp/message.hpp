@@ -39,10 +39,6 @@ struct ParametersTlv {
     // Only in `stub_routing` mode: the Stub TLV's flags travel with the Hello (19.25).
     std::uint32_t stub_flags = 0;
     bool has_stub = false;
-    // Only in `reliable_transport` mode: the sequence number of this packet and the number the
-    // sender is acknowledging (19.22).
-    std::uint32_t sequence = 0;
-    std::uint32_t ack = 0;
     bool operator==(const ParametersTlv&) const = default;
 };
 
@@ -89,8 +85,18 @@ struct OutMessage {
     bool multicast = false;         // true => the ICI carries multicast_major_port
     std::optional<ParametersTlv> params;  // Hello only
     std::vector<RouteTlv> tlvs;     // Update / Query / Reply
+    // The sequence and acknowledgement numbers of the 120-bit header field (spec 14.1), written
+    // only in `reliable_transport` mode (19.22). They cost no extra bits: the header already
+    // reserves 32 for each.
+    std::uint32_t sequence = 0;
+    std::uint32_t ack = 0;
     std::uint64_t total_bits = 0;   // what the packet's total size must be
 };
+
+// The 120-bit `header` field, as the reference lays it out: flags 32, sequence 32, ack 32,
+// version 8, checksum 16. Only the sequence and ack are modelled.
+packet::Bytes encode_header(std::uint32_t sequence, std::uint32_t ack);
+void decode_header(const packet::Bytes& b, std::uint32_t& sequence, std::uint32_t& ack);
 
 // Total size of a message in bits (spec 14.1): 160 + 96 for a Hello, 160 + sum(tlv) otherwise.
 std::uint64_t message_bits(const OutMessage& m, bool rfc_external_tlv);

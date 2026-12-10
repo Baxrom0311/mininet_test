@@ -180,11 +180,18 @@ TEST_CASE("the TLV list round-trips through its encoding", "[eigrp][message]") {
     p.value = 9.5;
     p.has_stub = true;
     p.stub_flags = stub_flag::connected;
-    p.sequence = 42;
-    p.ack = 41;
     const auto pback = decode_parameters(encode_parameters(p));
     REQUIRE(pback.has_value());
     CHECK(*pback == p);
+
+    // The sequence and ack numbers live in the 120-bit `header` field, not in a TLV, so they
+    // cost no bits of their own (19.22).
+    std::uint32_t seq = 0;
+    std::uint32_t ack = 0;
+    decode_header(encode_header(42, 41), seq, ack);
+    CHECK(seq == 42);
+    CHECK(ack == 41);
+    CHECK(encode_header(42, 41).size() * 8 <= 120);
 }
 
 TEST_CASE("21.10 MTU-driven message splitting", "[eigrp][message][acceptance]") {

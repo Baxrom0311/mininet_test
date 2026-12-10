@@ -56,6 +56,10 @@ struct RxMessage {
     IfaceSample sample{};
     std::optional<ParametersTlv> params;
     std::vector<RouteTlv> tlvs;
+    // The sequence and acknowledgement numbers the 120-bit header field carried (spec 14.1),
+    // read only in `reliable_transport` mode (19.22).
+    std::uint32_t sequence = 0;
+    std::uint32_t ack = 0;
     std::uint64_t total_bits = 0;
 };
 
@@ -264,6 +268,8 @@ private:
     void rtp_enqueue(Neighbour& n, std::int32_t intf_index, OutMessage m);
     void rtp_send_next(Neighbour& n, std::int32_t intf_index);
     void rtp_ack_received(Neighbour& n, std::int32_t intf_index, std::uint32_t ack);
+    // RFC 7868 section 5.3.3: an acknowledgement is a unicast Hello carrying the ack number.
+    void rtp_ack_send(const Neighbour& n, std::int32_t intf_index);
     double redist_metric_resolve(Route& route, const MetricComponents& set, const RedistRoute& r);
     bool stub_suppresses_query(const Neighbour& n) const;
     bool stub_allows_advertise(const Destination& d) const;

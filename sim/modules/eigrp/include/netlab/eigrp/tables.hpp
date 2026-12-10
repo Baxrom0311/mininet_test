@@ -39,6 +39,8 @@ struct Neighbour {
     // `reliable_transport` mode only (19.22): the per-neighbour transmit queue the reference
     // declares and never uses, plus the sequence-number state of RFC 7868 section 5.3.
     std::vector<OutMessage> queue;
+    // The packet that has been sent and not yet acknowledged; a retransmission re-emits it.
+    std::optional<OutMessage> outstanding;
     std::uint32_t last_seq_sent = 0;      // sequence number of the packet awaiting an ack
     std::uint32_t last_seq_received = 0;  // highest sequence number accepted from the neighbour
     std::uint32_t retries = 0;

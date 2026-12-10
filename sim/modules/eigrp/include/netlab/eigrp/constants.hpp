@@ -48,7 +48,10 @@ inline constexpr std::uint64_t kInternalRouteTlvSize = 224;    // EIGRPC_INTERNA
 inline constexpr std::uint64_t kMaxIpHeaderSize = 32;          // EIGRPC_MAX_IP_HEADER_SIZE, bytes
 // The real external-route TLV of RFC 7868, available only in `rfc_external_tlv` mode (19.16).
 inline constexpr std::uint64_t kExternalRouteTlvSize = 352;
-// The Sequence and Stub TLVs of RFC 7868, used only by the optional RTP and stub modes.
+// The Stub TLV of RFC 7868, used by the optional stub mode. The Sequence TLV's size is part of
+// the format inventory of spec 14.2 and nothing emits one: the reliable-transport mode carries its
+// numbers in the 120-bit header field, and the conditional-receive address list the real Sequence
+// TLV exists for presupposes a multicast Update this model never sends (19.22).
 inline constexpr std::uint64_t kSequenceTlvSize = 64;
 inline constexpr std::uint64_t kStubTlvSize = 48;
 
