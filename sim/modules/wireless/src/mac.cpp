@@ -115,9 +115,9 @@ const FsmDef& WlanMac::table() {
             {std::string(attr::kPhysicalCharacteristics), std::string("Direct Sequence"), "", "PHY technology", {}},
             {std::string(attr::kDataRate), 1'000'000.0, "bps", "data-frame rate", {}},
             {std::string(attr::kRtsThreshold), kDefaultRtsThresholdOctets, "octets",
-             "frames above this use RTS/CTS; 0 = never", {}},
+             "MSDUs whose size plus the MPDU header exceeds this use RTS/CTS; -1 = None", {}},
             {std::string(attr::kFragThreshold), kDefaultFragThresholdOctets, "octets",
-             "MSDUs above this are fragmented", {}},
+             "MSDUs above this are fragmented; -1 = None", {}},
             {std::string(attr::kShortRetryLimit), std::int64_t{kDefaultShortRetryLimit}, "", "", {}},
             {std::string(attr::kLongRetryLimit), std::int64_t{kDefaultLongRetryLimit}, "", "", {}},
             {std::string(attr::kRxPowerThreshold), kDefaultRxPowerThresholdDbm, "dBm",
@@ -185,6 +185,20 @@ void WlanMac::read_attributes() {
     // fragmentation threshold is, with the same -1 ("None") sentinel.
     rts_threshold_octets_ = attr_int(self_, attr::kRtsThreshold, kDefaultRtsThresholdOctets);
     frag_threshold_octets_ = attr_int(self_, attr::kFragThreshold, kDefaultFragThresholdOctets);
+    // -1 is the only non-positive value either threshold may take. A zero or negative threshold
+    // is not "never" - it would make every MSDU exceed it, and for the fragmentation threshold
+    // the fragment count is `size / threshold`, so zero is a division by zero. The reference's
+    // attribute range does not admit it; here it is refused loudly instead of crashing.
+    auto sane_threshold = [this](std::int64_t v, std::string_view name) {
+        if (v == kThresholdNone || v > 0) return v;
+        module().network().report({process::RunError::Kind::Kp, self_,
+                                   std::string(name) + " must be positive or -1 (None), not " +
+                                       std::to_string(v) + "; treating it as None",
+                                   module().now()});
+        return static_cast<std::int64_t>(kThresholdNone);
+    };
+    rts_threshold_octets_ = sane_threshold(rts_threshold_octets_, attr::kRtsThreshold);
+    frag_threshold_octets_ = sane_threshold(frag_threshold_octets_, attr::kFragThreshold);
     short_retry_limit_ = static_cast<int>(attr_int(self_, attr::kShortRetryLimit, kDefaultShortRetryLimit));
     long_retry_limit_ = static_cast<int>(attr_int(self_, attr::kLongRetryLimit, kDefaultLongRetryLimit));
     // MEASURED (fact 7): the threshold is an attribute in dBm and the model converts it with
@@ -292,6 +306,15 @@ void WlanMac::schedule_deference() {
         return;
     }
     const SimTime t = deference_target();
+    // MEASURED (fact 32): the EIFS flag is consumed here, and the station needs a backoff after
+    // an EIFS. Consuming it is safe because `note_bad_frame` also pushed the NAV out to
+    // `rcv_idle + EIFS - DIFS`, so the `nav + DIFS` term of the deference target keeps the same
+    // absolute answer on every later recomputation - which is exactly the device the reference
+    // uses for it.
+    if (wait_eifs_) {
+        wait_eifs_ = false;
+        need_backoff_ = true;
+    }
     if (auto h = op_intrpt_schedule_self(t, kDeferenceOff)) defer_ev_ = *h;
 }
 
@@ -373,7 +396,6 @@ void WlanMac::accept_from_higher() {
         if (auto v = op_ici_attr_get_int64(*in.ici, "dest_addr")) dest = *v;
         if (auto v = op_ici_attr_get_int64(*in.ici, "protocol_type")) protocol = static_cast<int>(*v);
     }
-    (void)protocol;
 
     if (buffer_bits_ != 0) {
         std::uint64_t queued = 0;
@@ -406,6 +428,8 @@ void WlanMac::accept_from_higher() {
     m.arrival = module().now();
     m.bits = bits;
     m.id = ++msdu_counter_;
+    m.protocol = static_cast<std::int32_t>(protocol);
+    m.origin = my_address_;
     hld_.push_back(std::move(m));
     if (queue_size_.valid()) op_stat_write(queue_size_, static_cast<double>(hld_.size()));
 }
@@ -427,12 +451,44 @@ void WlanMac::write_load(std::uint64_t bits) {
 
 // ---- reception -------------------------------------------------------------------------------
 
+void WlanMac::note_bad_frame() {
+    // MEASURED (fact 32): a reception the ecc stage could not accept makes the station defer for
+    // an EIFS rather than a DIFS (802.11 9.2.3.4: the EIFS protects the ACK that may follow a
+    // frame this station could not decode). The reference sets a flag AND pushes the NAV to
+    // `rcv_idle_time + EIFS - DIFS`, so the EIFS survives the flag being consumed; it then needs
+    // a backoff before transmitting again.
+    ++bad_frames_;
+    wait_eifs_ = true;
+    need_backoff_ = true;
+    // The frame is handed up at the instant its last bit arrived, which is the instant the
+    // receiver's power falls, so `now` is the receiver's idle time.
+    const SimTime target = module().now() + eifs(phy_) - phy_.difs();
+    if (target > nav_) nav_ = target;
+}
+
 void WlanMac::accept_from_phy() {
     auto got = op_pk_get(kStrmFromPhy);
     if (!got) return;
     packet::Packet pk = std::move(*got);
+    const std::string fmt_of_pk = pk.format() ? pk.format()->name() : std::string{};
+    // MEASURED (fact 32): the receiver hands up an erroneous frame too, with the ecc stage's
+    // `Accept` field cleared, and the MAC discards it without processing - but not before
+    // arming the EIFS. A station that never learns a reception failed waits only a DIFS after a
+    // collision, which is both wrong and cheaper than the standard.
+    const std::string_view accept_field =
+        fmt_of_pk == fmt_name::kWlanControl ? cfd::kAccept : fd::kAccept;
+    if (pk.get_int(accept_field).value_or(1) == 0) {
+        note_bad_frame();
+        op_pk_destroy(pk);
+        return;
+    }
+    // An error-free frame ends an EIFS that is still running (802.11 9.2.3.4).
+    if (wait_eifs_) {
+        wait_eifs_ = false;
+        nav_ = module().now();
+    }
     ++frames_received_;
-    const std::string name = pk.format() ? pk.format()->name() : std::string{};
+    const std::string& name = fmt_of_pk;
     const bool control = name == fmt_name::kWlanControl;
     const auto type_v = control ? pk.get_uint(cfd::kType) : pk.get_uint(fd::kType);
     const auto type = static_cast<FrameType>(type_v.value_or(static_cast<std::uint64_t>(FrameType::None)));
@@ -558,6 +614,13 @@ void WlanMac::process_data_frame(packet::Packet& pk, FrameType type) {
     const SimTime arrival = SimTime::from_seconds(pk.get_double(fd::kArrivalTime).value_or(0.0));
     const std::uint64_t msdu_bits = pk.get_uint(fd::kMsduBits).value_or(0);
     const std::uint64_t msdu_id = pk.get_uint(fd::kMsduId).value_or(0);
+    const std::int32_t protocol = static_cast<std::int32_t>(pk.get_int(fd::kProtocolType).value_or(-1));
+    // Who sent the MSDU, as against who transmitted this frame: on the second hop of a relay
+    // address_2 is the access point and the origin field is the station.
+    const std::int64_t origin = pk.get_int(fd::kOriginAddr).value_or(a2);
+    // The sequence-control field holds the sequence number above the 4-bit fragment number.
+    const std::uint32_t frag_num = seq & kFragNumMask;
+    const std::uint32_t seq_num = seq >> kFragNumBits;
 
     // An access point whose BSS holds the final destination relays the MSDU instead of handing
     // it up: in an infrastructure BSS every frame between two members crosses the air twice.
@@ -566,25 +629,58 @@ void WlanMac::process_data_frame(packet::Packet& pk, FrameType type) {
                        a3 != kUnsetAddr && a3 != kBroadcastAddr;
 
     if (body) {
-        if (more_frag || !reassembly_[a2].empty()) {
-            auto& buf = reassembly_[a2];
-            buf.push_back(std::move(*body));
+        // A partial reassembly is only usable for the MSDU it was started for. Anything else -
+        // a fragment number 0 (a new MSDU began, so the held fragments can never be completed),
+        // a different sequence number, a gap in the fragment numbers, or a buffer older than
+        // `Max Receive Lifetime` (fact 34) - makes it rubbish, and keeping it would deliver the
+        // WRONG packet to the higher layer the next time an unfragmented frame arrived from this
+        // source: the first held fragment would be handed up as if it were the whole MSDU.
+        auto it = reassembly_.find(a2);
+        if (it != reassembly_.end()) {
+            Reassembly& r = it->second;
+            const bool expired =
+                max_receive_lifetime_.ps() > 0 && now - r.first_seen > max_receive_lifetime_;
+            if (r.frags.empty() || frag_num == 0 || r.seq != seq_num || frag_num != r.next_frag ||
+                expired) {
+                for (packet::Packet& f : r.frags) op_pk_destroy(f);
+                if (!r.frags.empty()) ++reassembly_discards_;
+                reassembly_.erase(it);
+                it = reassembly_.end();
+            }
+        }
+        const bool continuing = it != reassembly_.end();
+        if (more_frag || continuing) {
+            Reassembly& r = reassembly_[a2];
+            if (r.frags.empty()) {
+                r.seq = seq_num;
+                r.first_seen = now;
+            }
+            r.next_frag = frag_num + 1;
+            r.frags.push_back(std::move(*body));
             if (!more_frag) {
                 // The whole MSDU has arrived; the first fragment carries the original packet.
-                packet::Packet whole = std::move(buf.front());
-                for (std::size_t i = 1; i < buf.size(); ++i) op_pk_destroy(buf[i]);
-                buf.clear();
+                packet::Packet whole = std::move(r.frags.front());
+                for (std::size_t i = 1; i < r.frags.size(); ++i) op_pk_destroy(r.frags[i]);
                 reassembly_.erase(a2);
+                // Fragment 0 carries the real MSDU with its abstract size cut down to the
+                // fragment's share, so reassembly has to put the MSDU's size back. Clearing the
+                // override is not enough: an MSDU from a traffic source is a FORMAT-LESS
+                // abstract packet, whose record size is 0, so clearing it handed the higher
+                // layer a packet of ZERO bits - invisible in `Delay` and `Throughput`, which are
+                // written from the frame's own `msdu_bits`, and fatal to any higher layer that
+                // reads the size it was given.
                 whole.set_abstract_size(std::nullopt);
+                if (msdu_bits != 0 && whole.size_bits() != msdu_bits)
+                    whole.set_abstract_size(msdu_bits);
                 if (relay)
-                    enqueue_relay(std::move(whole), a3, arrival, msdu_bits);
+                    enqueue_relay(std::move(whole), a3, arrival, msdu_bits, origin, protocol);
                 else
-                    deliver_to_higher(std::move(whole), arrival, msdu_bits);
+                    deliver_to_higher(std::move(whole), arrival, msdu_bits, origin, protocol);
             }
         } else if (relay) {
-            enqueue_relay(std::move(*body), a3, arrival, msdu_bits);
+            enqueue_relay(std::move(*body), a3, arrival, msdu_bits, origin, protocol);
         } else {
-            deliver_to_higher(std::move(*body), arrival, msdu_bits);
+            deliver_to_higher(std::move(*body), arrival, msdu_bits, origin, protocol);
         }
     }
     (void)msdu_id;
@@ -592,7 +688,7 @@ void WlanMac::process_data_frame(packet::Packet& pk, FrameType type) {
 }
 
 void WlanMac::enqueue_relay(packet::Packet body, std::int64_t final_dest, SimTime arrival,
-                            std::uint64_t bits) {
+                            std::uint64_t bits, std::int64_t origin, std::int32_t protocol) {
     const std::uint64_t n = bits != 0 ? bits : body.size_bits();
     // The relayed MSDU keeps the ORIGINAL sender's stamp, so the Delay statistic the receiving
     // station writes measures the whole path - station to AP to station - and not just the
@@ -621,16 +717,23 @@ void WlanMac::enqueue_relay(packet::Packet body, std::int64_t final_dest, SimTim
     q.bits = n;
     q.id = ++msdu_counter_;
     q.relayed = true;
+    // The relay keeps the ORIGINAL sender's address and protocol number, so the station that
+    // finally receives the MSDU is told who sent it and what it is - the reference's relay path
+    // passes the originating station's address through its queue entry the same way.
+    q.origin = origin;
+    q.protocol = protocol;
     hld_.push_back(std::move(q));
     ++relayed_;
     if (queue_size_.valid()) op_stat_write(queue_size_, static_cast<double>(hld_.size()));
 }
 
-void WlanMac::deliver_to_higher(packet::Packet body, SimTime arrival, std::uint64_t bits) {
+void WlanMac::deliver_to_higher(packet::Packet body, SimTime arrival, std::uint64_t bits,
+                                std::int64_t src, std::int32_t protocol) {
     const SimTime now = module().now();
     const std::uint64_t n = bits != 0 ? bits : body.size_bits();
     ++msdus_delivered_;
     bits_delivered_ += n;
+    body_bits_delivered_ += body.size_bits();
     // MEASURED (fact 12/13): Throughput is the bits handed to the higher layer, written as the
     // value then 0.0; Delay is now - the stamp the sending MAC put on the packet.
     if (throughput_.valid()) {
@@ -647,10 +750,16 @@ void WlanMac::deliver_to_higher(packet::Packet body, SimTime arrival, std::uint6
     if (delay_.valid()) op_stat_write(delay_, d);
     if (g_delay_.valid()) op_stat_write(g_delay_, d);
 
+    // MEASURED (fact 33): the indication carries dest_addr, the ORIGINATING station's address
+    // and the higher layer's protocol number. `arp` demultiplexes on protocol_type and learns
+    // the neighbour's hardware address from src_addr, so neither may be a placeholder: before
+    // this they were -1 and 0, which is why the IP-over-WLAN claim in section 7 could not have
+    // held.
+    last_indication_ = Indication{my_address_, src, protocol};
     if (auto ici = op_ici_create(ici_name::kEthMacInd)) {
         (void)op_ici_attr_set_int64(*ici, "dest_addr", my_address_);
-        (void)op_ici_attr_set_int64(*ici, "src_addr", kBroadcastAddr);
-        (void)op_ici_attr_set_int32(*ici, "protocol_type", 0);
+        (void)op_ici_attr_set_int64(*ici, "src_addr", src);
+        (void)op_ici_attr_set_int32(*ici, "protocol_type", protocol);
         (void)op_ici_install(std::move(*ici));
     }
     (void)op_pk_send(std::move(body), kStrmToHigher);
@@ -748,8 +857,13 @@ void WlanMac::start_backoff(bool fresh) {
         backoff_slots_ = std::floor(u);
         if (backoff_slots_ < 0.0) backoff_slots_ = 0.0;
         drawn_backoffs_.push_back(backoff_slots_);
-        if (backoff_stat_.valid()) op_stat_write(backoff_stat_, backoff_slots_);
     }
+    // MEASURED (fact 14, corrected): the statistic write sits OUTSIDE the "draw a fresh value"
+    // branch in the reference, next to the timer, so it records the slot count of EVERY arming -
+    // a resumed backoff reports the slots that are left. Writing only the fresh draws makes this
+    // statistic a sample of the uniform distribution, which it is not; `drawn_backoffs()` is
+    // what a test wanting the draws should read.
+    if (backoff_stat_.valid()) op_stat_write(backoff_stat_, backoff_slots_);
     backoff_target_ = now + SimTime::from_ps(static_cast<std::int64_t>(backoff_slots_) * phy_.slot_time.ps());
     backoff_pending_ = true;
     backoff_frozen_ = false;
@@ -807,7 +921,7 @@ void WlanMac::transmit_enter() {
         packet::Packet pk = build_control_frame(t, response_to_, dur);
         const std::uint64_t bits = t == FrameType::Cts ? kCtsBits : kAckBits;
         sending_response_ = true;
-        send_frame(std::move(pk), true, bits, 0, control_rate_);
+        send_frame(std::move(pk), true, bits, control_rate_);
         note_sent(t, bits);
         return;
     }
@@ -817,7 +931,7 @@ void WlanMac::transmit_enter() {
         packet::Packet pk = build_beacon();
         ++beacons_sent_;
         const std::uint64_t bits = kDataHeaderBits + kBeaconDsParamSetBits + kBeaconSupportedRatesBits;
-        send_frame(std::move(pk), false, bits, 0, control_rate_);
+        send_frame(std::move(pk), false, bits, control_rate_);
         note_sent(FrameType::Beacon, bits);
         return;
     }
@@ -826,7 +940,7 @@ void WlanMac::transmit_enter() {
         sending_association_ = false;
         packet::Packet pk = build_association();
         const std::uint64_t bits = kDataHeaderBits + 8;
-        send_frame(std::move(pk), false, bits, 0, control_rate_);
+        send_frame(std::move(pk), false, bits, control_rate_);
         note_sent(FrameType::Action, bits);
         return;
     }
@@ -851,7 +965,7 @@ void WlanMac::transmit_enter() {
         rts_in_flight_ = true;
         expected_ = FrameType::Cts;
         ++rts_sent_;
-        send_frame(std::move(pk), true, kRtsBits, 0, control_rate_);
+        send_frame(std::move(pk), true, kRtsBits, control_rate_);
         note_sent(FrameType::Rts, kRtsBits);
         return;
     }
@@ -879,15 +993,14 @@ void WlanMac::transmit_enter() {
 
     expected_ = current_->dest == kBroadcastAddr ? FrameType::None : FrameType::Ack;
     ++fragments_sent_;
-    send_frame(std::move(pk), false, mac_bits, 0, data_rate_);
+    send_frame(std::move(pk), false, mac_bits, data_rate_);
     note_sent(FrameType::Data, mac_bits);
 }
 
 void WlanMac::transmit_exit() { handle_common_interrupt(); }
 
-void WlanMac::send_frame(packet::Packet pk, bool control, std::uint64_t mac_bits,
-                         std::uint64_t payload_bits, double rate) {
-    charge_air_time(pk, phy_, mac_bits, payload_bits, rate, channel_rate_, control);
+void WlanMac::send_frame(packet::Packet pk, bool control, std::uint64_t mac_bits, double rate) {
+    charge_air_time(pk, phy_, mac_bits, rate, channel_rate_, control);
     tx_busy_ = true;
     tx_complete_seen_ = false;
     ++frames_sent_;
@@ -915,15 +1028,21 @@ void WlanMac::fragment_current() {
     rts_required_ = false;
     if (!current_) return;
     const std::uint64_t total = current_->bits;
-    // MEASURED (fact 30): (MSDU size + MPDU header) > threshold, the threshold in octets times 8
-    // with -1 meaning never, and never for a broadcast MSDU - there is nobody to send the CTS.
-    rts_required_ = rts_threshold_octets_ >= 0 && current_->dest >= 0 &&
+    // MEASURED (facts 29 and 30, corrected): the reference applies both thresholds when the
+    // MSDU's destination is unicast OR the station is a non-AP member of an infrastructure BSS,
+    // because such a station sends even a broadcast MSDU to its access point - a unicast MAC
+    // destination that acknowledges it. This module sends a broadcast MSDU straight onto the air
+    // in every role, so it exempts it in every role; the two agree for an ad-hoc station and an
+    // access point and differ for a BSS member's broadcast. Open item 14.
+    const bool unicast_on_air = current_->dest >= 0;
+    rts_required_ = rts_threshold_octets_ > 0 && unicast_on_air &&
                     total + kDataHeaderBits > static_cast<std::uint64_t>(rts_threshold_octets_) * 8;
     // MEASURED (fact 29): the threshold is an attribute in OCTETS which the model
     // multiplies by 8 to get bits, -1 means "None", the comparison is against the MSDU's own size
-    // and NOT against the MAC frame's, each fragment but the last carries exactly the threshold
-    // in bits, and a broadcast MSDU is never fragmented whatever its size.
-    const bool fragmenting = frag_threshold_octets_ >= 0 && current_->dest >= 0 &&
+    // and NOT against the MAC frame's, and each fragment but the last carries exactly the
+    // threshold in bits. `read_attributes` has already refused a non-positive threshold that is
+    // not the sentinel, so `limit` below cannot be zero.
+    const bool fragmenting = frag_threshold_octets_ > 0 && unicast_on_air &&
                              total > static_cast<std::uint64_t>(frag_threshold_octets_) * 8;
     if (!fragmenting) {
         fragments_.push_back(current_->body);
@@ -991,6 +1110,11 @@ packet::Packet WlanMac::build_data_frame(const packet::Packet& body, std::int64_
     (void)pk.set_uint(fd::kMsduId, current_ ? current_->id : 0);
     (void)pk.set_uint(fd::kMsduBits, current_ ? current_->bits : 0);
     (void)pk.set_double(fd::kArrivalTime, current_ ? current_->arrival.seconds() : 0.0);
+    (void)pk.set_int(fd::kProtocolType, current_ ? current_->protocol : -1);
+    (void)pk.set_int(fd::kOriginAddr,
+                     (current_ && current_->origin != kUnsetAddr) ? current_->origin : my_address_);
+    // Every frame leaves with Accept set: it is the receiver's ecc stage that clears it.
+    (void)pk.set_int(fd::kAccept, 1);
     (void)pk.set_packet(fd::kFrameBody, body);
     return pk;
 }
@@ -1004,6 +1128,7 @@ packet::Packet WlanMac::build_control_frame(FrameType type, std::int64_t rx_addr
     (void)pk.set_uint(cfd::kDuration, duration_us(duration));
     (void)pk.set_int(cfd::kRxAddr, rx_addr);
     (void)pk.set_int(cfd::kTxAddr, my_address_);
+    (void)pk.set_int(cfd::kAccept, 1);
     return pk;
 }
 
@@ -1018,6 +1143,7 @@ packet::Packet WlanMac::build_beacon() {
     (void)pk.set_int(fd::kAddress3, bss_id_);
     (void)pk.set_double(fd::kBeaconTimestamp, module().now().seconds());
     (void)pk.set_double(fd::kBeaconInterval, beacon_interval_.seconds());
+    (void)pk.set_int(fd::kAccept, 1);
     return pk;
 }
 
@@ -1027,7 +1153,9 @@ packet::Packet WlanMac::build_association() {
                                                module().now(), fmt);
     (void)pk.set_uint(fd::kPlcp, kPlcpOverheadBits);
     (void)pk.set_uint(fd::kType, static_cast<std::uint64_t>(FrameType::Action));
-    (void)pk.set_uint(fd::kAccept, static_cast<std::uint64_t>(kAssociationBit));
+    // The association bit goes in its own field: `Accept` belongs to the ecc stage (fact 32).
+    (void)pk.set_uint(fd::kAssociation, static_cast<std::uint64_t>(kAssociationBit));
+    (void)pk.set_int(fd::kAccept, 1);
     (void)pk.set_int(fd::kAddress1, ap_address_);
     (void)pk.set_int(fd::kAddress2, my_address_);
     (void)pk.set_int(fd::kAddress3, bss_id_);

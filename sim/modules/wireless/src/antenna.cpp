@@ -22,9 +22,14 @@ double angular_distance(double az1, double el1, double az2, double el2) {
     return std::acos(c);
 }
 
+// Azimuth folded into (-180, 180]. `fmod` rather than a subtract-in-a-loop: a boresight of
+// 1e300 (nothing validates an orientation) would spin that loop for the rest of the run, and a
+// NaN would spin it for ever.
 double wrap_azimuth(double deg) {
-    while (deg > 180.0) deg -= 360.0;
-    while (deg < -180.0) deg += 360.0;
+    if (!std::isfinite(deg)) return 0.0;
+    deg = std::fmod(deg, 360.0);
+    if (deg > 180.0) deg -= 360.0;
+    if (deg < -180.0) deg += 360.0;
     return deg;
 }
 

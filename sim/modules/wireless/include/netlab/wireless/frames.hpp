@@ -72,6 +72,10 @@ inline constexpr std::string_view kAddress3 = "address_3";
 inline constexpr std::string_view kSequenceControl = "sequence_control";
 inline constexpr std::string_view kFrameBody = "Frame Body";
 inline constexpr std::string_view kFcs = "FCS";
+// MEASURED (fact 32): `Accept` is the field the ecc pipeline stage writes - the reference's own
+// documentation of it is "enabled by the pipeline stage when the received frame is an erroneous
+// frame" - and the MAC reads it to decide whether the reception was decodable. It is NOT a
+// general-purpose flag: the association bit has its own field below.
 inline constexpr std::string_view kAccept = "Accept";
 inline constexpr std::string_view kDataPacketId = "Data Packet ID";
 // Beacon body fields (the subset an infrastructure BSS needs).
@@ -83,6 +87,19 @@ inline constexpr std::string_view kMsduId = "msdu_id";
 inline constexpr std::string_view kMsduBits = "msdu_bits";
 inline constexpr std::string_view kArrivalTime = "arrival_time";
 inline constexpr std::string_view kAirBits = "air_bits";
+// The higher layer's protocol number, carried from the sending MAC's request ICI to the
+// receiving MAC's indication. Width 0, so it costs nothing: the reference carries its own
+// simulation-only values (`Tx Data Rate`, `PHY Info`) in 0-bit fields the same way, and keeps
+// the protocol number in the per-MSDU queue entry rather than in a standard header field.
+inline constexpr std::string_view kProtocolType = "protocol_type";
+// The address of the station the MSDU came FROM, which is not address_2 on the second hop of a
+// relay: there address_2 is the access point. The reference keeps it as `origination_address` in
+// its own per-MSDU queue entry; this module keeps it in the frame, in a 0-bit field, because
+// address_3 is already spoken for by the final destination.
+inline constexpr std::string_view kOriginAddr = "origin_addr";
+// The association bit (0x01) of a minimal association exchange. Its own field, because
+// `Accept` belongs to the ecc stage.
+inline constexpr std::string_view kAssociation = "association";
 }  // namespace fd
 
 // Field names of `wlan_control`.
@@ -95,6 +112,8 @@ inline constexpr std::string_view kRxAddr = "rx_addr";
 inline constexpr std::string_view kTxAddr = "tx_addr";
 inline constexpr std::string_view kFcs = "FCS";
 inline constexpr std::string_view kAirBits = "air_bits";
+// MEASURED (fact 32): the control format carries an `Accept` field too, for the same reason.
+inline constexpr std::string_view kAccept = "Accept";
 }  // namespace cfd
 
 // MAC header bits of a data/management frame, FCS and the 6-bit Type field included: 224, which
@@ -131,10 +150,15 @@ std::uint64_t bits_for_air_time(SimTime t, double channel_rate_bps);
 SimTime air_time(const PhyParams& phy, std::uint64_t mac_bits, double frame_rate_bps, bool control);
 
 // Sets the frame's charged size so that `size_bits / channel_rate` equals its air time, and
-// records the result in the frame's `air_bits` field. `payload_bits` is the size of the nested
-// frame body (0 for a control frame), which the packet already counts.
+// records the result in the frame's `air_bits` field.
+//
+// The abstract size REPLACES this layer's whole record size, nested `Frame Body` included
+// (`Record::size_bits` counts a Packet-kind field as the nested packet's size, and
+// `Packet::own_size_bits` returns the abstract size instead of the record's whenever one is
+// set). So the charged total is what goes in, with nothing subtracted for the body: an earlier
+// `payload_bits` parameter here invited exactly that subtraction and would have undercharged
+// every data frame by the size of its MSDU.
 void charge_air_time(packet::Packet& pk, const PhyParams& phy, std::uint64_t mac_bits,
-                     std::uint64_t payload_bits, double frame_rate_bps, double channel_rate_bps,
-                     bool control);
+                     double frame_rate_bps, double channel_rate_bps, bool control);
 
 }  // namespace netlab::wireless

@@ -64,8 +64,13 @@ TEST_CASE("the backoff draw is uniform over 0..CW and written to the measured st
     (void)s.b().add_station("b", quiet(100.0, 2, 1));
     REQUIRE(s.n().run_until(SimTime::from_seconds(5.0)).has_value());
 
-    const auto draws = s.stat_values(a.mac, stat::kBackoffSlots);
+    // The DRAWS, not the statistic. `Wireless Lan.Backoff Slots (slots)` records every arming
+    // of the timer, resumes of a frozen backoff included, which is the reference's semantics
+    // (fact 14) and is deliberately NOT a sample of the uniform distribution. The statistic's
+    // own shape is pinned in test_review_fidelity.cpp; what belongs here is the generator.
+    const std::vector<double> draws = s.mac_of(a)->drawn_backoffs();
     REQUIRE(draws.size() > 1500);
+    CHECK(s.stat_count(a.mac, stat::kBackoffSlots) >= draws.size());
     std::map<int, int> hist;
     for (const double v : draws) {
         CHECK(v == std::floor(v));  // whole slots, never a fraction

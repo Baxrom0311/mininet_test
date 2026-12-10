@@ -1,5 +1,6 @@
 #include "netlab/wireless/builder.hpp"
 
+#include <cmath>
 #include <utility>
 
 #include "netlab/process/models.hpp"
@@ -180,6 +181,11 @@ StationNode WlanBuilder::add_station(const std::string& name, const StationOptio
     rxreg.initial_position = opt.position;
     rxreg.trajectory = opt.trajectory;
     rxreg.rx = rxc;
+    // MEASURED (fact 7): the same number the MAC compares its carrier sense against also bounds
+    // what the ecc stage will accept, because the reference copies it into the receiver channel's
+    // state. Without this the field was dead and every builder-made scenario ran with a 0 W
+    // reception threshold, so a station would decode a frame at any power the SNR curve allowed.
+    rxreg.rx_power_threshold_w = std::pow(10.0, opt.rx_power_threshold_dbm / 10.0) / 1000.0;
     st.rx_radio = shared_->add_radio(std::move(rxreg));
 
     if (opt.antenna) {

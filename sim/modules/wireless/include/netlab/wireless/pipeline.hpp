@@ -149,8 +149,13 @@ struct PipelineDefaults {
     const AntennaRegistry* antennas = nullptr;
     // Receptions whose received power never reaches this are not accepted by `ecc`, whatever
     // their bit-error ratio. MEASURED (fact 7): the reference reads it from the MAC attribute
-    // "Packet Reception-Power Threshold" in dBm and converts with 10^(dBm/10)/1000.
+    // "Packet Reception-Power Threshold" in dBm, converts with 10^(dBm/10)/1000, and copies it
+    // into the RECEIVER CHANNEL's own state, so it is per receiver rather than per network.
+    // `rx_power_threshold_of` is that per-receiver lookup; this value is the fallback for a
+    // receiver it does not know. WirelessShared installs a lookup over its radio registry, so a
+    // station built by WlanBuilder gets the threshold of its own attribute.
     double rx_power_threshold_w = 0.0;
+    std::function<double(const ChannelRef&)> rx_power_threshold_of;
     // Closure: a hard range beyond which two radios do not interact at all.
     double max_range_m = std::numeric_limits<double>::infinity();
     // Spherical-Earth horizon test when both altitudes are above 0.
@@ -267,8 +272,10 @@ Stage ber();
 Stage error();
 
 // accept = match == Valid && !node_failed && received power >= the reception power threshold &&
-// num_errors / size_bits <= the receiver's ecc threshold.
-Stage ecc(double rx_power_threshold_w);
+// num_errors / size_bits <= the receiver's ecc threshold. The threshold is the receiver's own
+// when `threshold_of` answers for it, and `rx_power_threshold_w` otherwise.
+Stage ecc(double rx_power_threshold_w,
+          std::function<double(const ChannelRef&)> threshold_of = {});
 
 // ---- helpers the stages and the tests share --------------------------------------------------
 

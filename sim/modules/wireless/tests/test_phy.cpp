@@ -160,7 +160,7 @@ TEST_CASE("the charged size reproduces the reference's PLCP-as-bits trick", "[wi
         // The body travels in the `Frame Body` packet field, which the charged size replaces, so
         // the whole frame is charged at once and `payload_bits` is 0 (see wireless.md 5.3).
         (void)pk.set_packet(fd::kFrameBody, body);
-        charge_air_time(pk, ds, kDataHeaderBits + 1024, 0, 11'000'000.0, 11'000'000.0, false);
+        charge_air_time(pk, ds, kDataHeaderBits + 1024, 11'000'000.0, 11'000'000.0, false);
         CHECK(pk.size_bits() == 3360);
         CHECK(pk.get_uint(fd::kAirBits).value() == 3360);
         CHECK(netmodel::stages::transmission_delay(pk.size_bits(), 11'000'000.0).ps() ==
@@ -172,7 +172,7 @@ TEST_CASE("the charged size reproduces the reference's PLCP-as-bits trick", "[wi
     // case the reference's preamble-only trick does not cover and ours does.
     {
         packet::Packet ack = packet::Packet::create(ids, SimTime{}, reg.find(fmt_name::kWlanControl));
-        charge_air_time(ack, ds, kAckBits, 0, 1'000'000.0, 11'000'000.0, true);
+        charge_air_time(ack, ds, kAckBits, 1'000'000.0, 11'000'000.0, true);
         CHECK(ack.size_bits() == 3344);
         CHECK(ack.get_uint(cfd::kAirBits).value() == 3344);
         CHECK(netmodel::stages::transmission_delay(3344, 11'000'000.0).ps() == 304'000'000);
@@ -181,7 +181,7 @@ TEST_CASE("the charged size reproduces the reference's PLCP-as-bits trick", "[wi
     // At 1 Mbit/s everything is 1 bit per microsecond, so the charged size is the air time in us.
     {
         packet::Packet pk = packet::Packet::create(ids, SimTime{}, reg.find(fmt_name::kWlanMac));
-        charge_air_time(pk, ds, kDataHeaderBits + 1024, 0, 1'000'000.0, 1'000'000.0, false);
+        charge_air_time(pk, ds, kDataHeaderBits + 1024, 1'000'000.0, 1'000'000.0, false);
         CHECK(pk.size_bits() == 1440);
     }
 }

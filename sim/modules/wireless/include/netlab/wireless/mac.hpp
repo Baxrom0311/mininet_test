@@ -96,6 +96,23 @@ public:
     std::uint64_t relayed() const { return relayed_; }
     std::uint64_t backoff_freezes() const { return backoff_freezes_; }
     std::uint64_t backoff_completions() const { return backoff_completions_; }
+    // Frames the ecc stage marked undecodable, which is what makes the station wait an EIFS.
+    std::uint64_t bad_frames() const { return bad_frames_; }
+    bool waiting_eifs() const { return wait_eifs_; }
+    // Partial reassembly buffers thrown away because a new MSDU started or the one in the buffer
+    // outlived `Max Receive Lifetime`.
+    std::uint64_t reassembly_discards() const { return reassembly_discards_; }
+    // Sum of the sizes of the MSDU bodies actually handed to the higher layer. It must equal
+    // `bits_delivered()`, which counts what the sender said the MSDU was; a mismatch means a
+    // reassembly delivered the wrong packet.
+    std::uint64_t body_bits_delivered() const { return body_bits_delivered_; }
+    // The indication the MAC last installed for the higher layer (what `ip` and `arp` read).
+    struct Indication {
+        std::int64_t dest_addr = kUnsetAddr;
+        std::int64_t src_addr = kUnsetAddr;
+        std::int32_t protocol_type = -1;
+    };
+    const Indication& last_indication() const { return last_indication_; }
     bool associated() const { return ap_address_ != kApUnconnected; }
     std::int64_t ap_address() const { return ap_address_; }
     const std::vector<double>& drawn_backoffs() const { return drawn_backoffs_; }
@@ -135,14 +152,16 @@ private:
     void accept_from_phy();
     void process_data_frame(packet::Packet& pk, FrameType type);
     void process_control_frame(packet::Packet& pk, FrameType type);
-    void deliver_to_higher(packet::Packet body, SimTime arrival, std::uint64_t bits);
+    // An erroneous reception: the station must wait an EIFS instead of a DIFS.
+    void note_bad_frame();
+    void deliver_to_higher(packet::Packet body, SimTime arrival, std::uint64_t bits,
+                           std::int64_t src, std::int32_t protocol);
     void enqueue_relay(packet::Packet body, std::int64_t final_dest, SimTime arrival,
-                       std::uint64_t bits);
+                       std::uint64_t bits, std::int64_t origin, std::int32_t protocol);
     void prepare_next_frame();
     void fragment_current();
     void report_fragment_overflow(std::uint64_t wanted);
-    void send_frame(packet::Packet pk, bool control, std::uint64_t mac_bits, std::uint64_t payload_bits,
-                    double rate);
+    void send_frame(packet::Packet pk, bool control, std::uint64_t mac_bits, double rate);
     packet::Packet build_data_frame(const packet::Packet& body, std::int64_t dest, std::int64_t final_dest,
                                     bool more_frag, int frag_number, bool retry, SimTime duration);
     packet::Packet build_control_frame(FrameType type, std::int64_t rx_addr, SimTime duration);
@@ -212,6 +231,13 @@ private:
         // Set when this MSDU came off the air and is being relayed by an access point, so its
         // arrival time (and so the Delay it eventually produces) is the original sender's.
         bool relayed = false;
+        // MEASURED (fact 33): the higher layer's protocol number travels with the MSDU in the
+        // queue entry (the reference's own queue entry carries `protocol_type` and
+        // `origination_address` the same way) and is handed back to the receiving higher layer
+        // in the indication. Without them `arp` cannot tell an ARP frame from an IP one and
+        // cannot learn who sent it.
+        std::int32_t protocol = -1;
+        std::int64_t origin = kUnsetAddr;   // kUnsetAddr = this station
     };
     std::deque<Msdu> hld_;                  // higher-layer data queue
     std::optional<Msdu> current_;           // the MSDU being transmitted
@@ -256,7 +282,17 @@ private:
     std::uint64_t backoff_freezes_ = 0;
     std::uint64_t backoff_completions_ = 0;
     SimTime cts_duration_{};                // the reservation a CTS we owe must carry
-    std::map<std::int64_t, std::vector<packet::Packet>> reassembly_;  // per source
+    // Per-source reassembly. A buffer belongs to exactly one MSDU: it is thrown away when a
+    // fragment number 0 arrives (a new MSDU has started, so whatever is held can never be
+    // completed), when the sequence number changes, and when it has been held longer than
+    // `Max Receive Lifetime` - which is what that measured attribute is for (fact 34).
+    struct Reassembly {
+        std::vector<packet::Packet> frags;
+        std::uint32_t seq = 0;
+        std::uint32_t next_frag = 0;
+        SimTime first_seen;
+    };
+    std::map<std::int64_t, Reassembly> reassembly_;  // per source
     bool sending_response_ = false;
     bool sending_beacon_ = false;
     bool sending_association_ = false;
@@ -271,6 +307,9 @@ private:
     std::uint64_t acks_sent_ = 0, rts_sent_ = 0, cts_sent_ = 0, beacons_sent_ = 0;
     std::uint64_t retry_events_ = 0, dropped_retry_ = 0, dropped_overflow_ = 0;
     std::uint64_t msdus_delivered_ = 0, bits_delivered_ = 0, msdu_counter_ = 0;
+    std::uint64_t body_bits_delivered_ = 0;
+    std::uint64_t bad_frames_ = 0, reassembly_discards_ = 0;
+    Indication last_indication_{};
     std::vector<double> drawn_backoffs_;
 
     Stathandle load_bits_, load_pk_, throughput_, delay_, mac_delay_, retrans_, backoff_stat_;

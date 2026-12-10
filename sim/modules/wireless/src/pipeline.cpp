@@ -65,7 +65,7 @@ RadioPipeline RadioPipeline::standard(const PipelineDefaults& d) {
     p.stages_[stage_order(StageId::Snr)] = netmodel::stages::radio_snr();
     p.stages_[stage_order(StageId::Ber)] = netmodel::stages::radio_ber();
     p.stages_[stage_order(StageId::Error)] = netmodel::stages::radio_error();
-    p.stages_[stage_order(StageId::Ecc)] = stages::ecc(d.rx_power_threshold_w);
+    p.stages_[stage_order(StageId::Ecc)] = stages::ecc(d.rx_power_threshold_w, d.rx_power_threshold_of);
     return p;
 }
 
@@ -212,12 +212,14 @@ Stage snr() { return netmodel::stages::radio_snr(); }
 Stage ber() { return netmodel::stages::radio_ber(); }
 Stage error() { return netmodel::stages::radio_error(); }
 
-Stage ecc(double rx_power_threshold_w) {
-    return [rx_power_threshold_w](TransmissionData& td, const StageContext&) {
+Stage ecc(double rx_power_threshold_w, std::function<double(const ChannelRef&)> threshold_of) {
+    return [rx_power_threshold_w, threshold_of = std::move(threshold_of)](
+               TransmissionData& td, const StageContext&) {
         td.actual_ber = td.size_bits ? static_cast<double>(td.num_errors) / static_cast<double>(td.size_bits) : 0.0;
         const double thresh = td.rx_attrs ? td.rx_attrs->ecc_threshold : 0.0;
         const bool errors_ok = td.size_bits == 0 || td.actual_ber <= thresh;
-        const bool power_ok = td.rcvd_power_w >= rx_power_threshold_w;
+        const double power_thresh = threshold_of ? threshold_of(td.rx) : rx_power_threshold_w;
+        const bool power_ok = td.rcvd_power_w >= power_thresh;
         td.accept = td.match == MatchStatus::Valid && !td.node_failed && power_ok && errors_ok;
     };
 }

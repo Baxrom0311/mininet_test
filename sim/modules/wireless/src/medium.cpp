@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "netlab/wireless/constants.hpp"
+#include "netlab/wireless/frames.hpp"
 
 namespace netlab::wireless {
 
@@ -35,6 +36,12 @@ std::uint64_t bits_arrived(const TransmissionData& td, SimTime now) {
 #endif
 }
 
+// Which format's `Accept` field a frame carries. Both WLAN formats declare one (fact 32).
+std::string_view accept_field_of(const packet::Packet& pk) {
+    const bool control = pk.format() && pk.format()->name() == fmt_name::kWlanControl;
+    return control ? cfd::kAccept : fd::kAccept;
+}
+
 std::mutex g_instances_mu;
 std::vector<WirelessShared*> g_instances;
 
@@ -43,9 +50,7 @@ std::vector<WirelessShared*> g_instances;
 // ---- WirelessShared --------------------------------------------------------------------------
 
 WirelessShared::WirelessShared() : modulations_(ModulationTable::standard()) {
-    PipelineDefaults d;
-    d.antennas = &antennas_;
-    pipeline_ = RadioPipeline::standard(d);
+    install_standard_pipeline(PipelineDefaults{});
 }
 
 WirelessShared::~WirelessShared() {
@@ -56,6 +61,19 @@ WirelessShared::~WirelessShared() {
 
 void WirelessShared::install_standard_pipeline(PipelineDefaults d) {
     d.antennas = &antennas_;
+    // The reception-power threshold is the RECEIVER's, not the network's (fact 7): the reference
+    // copies each MAC's "Packet Reception-Power Threshold" into its own receiver channel's
+    // state. Registering the lookup here is what makes a station built by WlanBuilder use its
+    // own attribute instead of a single global number that nothing set.
+    if (!d.rx_power_threshold_of) {
+        const double fallback = d.rx_power_threshold_w;
+        d.rx_power_threshold_of = [this, fallback](const ChannelRef& c) {
+            const auto r = radio_of(c);
+            if (!r) return fallback;
+            const double t = radios_[*r].rx_power_threshold_w;
+            return t > 0.0 ? t : fallback;
+        };
+    }
     pipeline_ = RadioPipeline::standard(d);
 }
 
@@ -551,9 +569,25 @@ void RadioReceiver::end_reception() {
     // The frame reaches the MAC BEFORE the falling edge of the received-power statistic, which
     // is the event order a MAC reading carrier sense off that statistic relies on (the same
     // order netmodel's own radio receiver produces).
+    //
+    // MEASURED (fact 32): the `Accept` field of both WLAN formats is the ecc stage's verdict -
+    // the reference's own description of it is "enabled by the pipeline stage when the received
+    // frame is an erroneous frame" - and a reception the receiver LOCKED ON TO (channel match
+    // Valid) is handed up either way, with the field cleared when it could not be decoded. The
+    // MAC needs that: 802.11 9.2.3.4 makes a station defer for an EIFS rather than a DIFS after
+    // a reception it could not decode, and a receiver that quietly destroys the frame leaves the
+    // MAC unable to know. A reception whose match is only Noise (a foreign channel, or this
+    // node's own transmitter) was never locked on to and is still destroyed here.
+    const bool locked_on = rec.td.match == MatchStatus::Valid;
     if (rec.td.accept) {
         ++accepted_;
         shared_->count_accept();
+        (void)rec.pk.set_int(accept_field_of(rec.pk), 1);
+        (void)op_pk_send(std::move(rec.pk), 0);
+    } else if (locked_on) {
+        ++rejected_;
+        shared_->count_reject();
+        (void)rec.pk.set_int(accept_field_of(rec.pk), 0);
         (void)op_pk_send(std::move(rec.pk), 0);
     } else {
         ++rejected_;

@@ -54,8 +54,11 @@ FormatDef wlan_mac_format() {
         FieldDef::real(std::string(fd::kBeaconTimestamp)),
         FieldDef::real(std::string(fd::kBeaconInterval)),
         // Simulation-only bookkeeping, width 0 = adds nothing to the size.
-        FieldDef::uint_(std::string(fd::kAccept), 0),
+        FieldDef::int_(std::string(fd::kAccept), 0),
         FieldDef::uint_(std::string(fd::kDataPacketId), 0),
+        FieldDef::int_(std::string(fd::kProtocolType), 0),
+        FieldDef::int_(std::string(fd::kOriginAddr), 0),
+        FieldDef::uint_(std::string(fd::kAssociation), 0),
         FieldDef::uint_(std::string(fd::kMsduId), 0),
         FieldDef::uint_(std::string(fd::kMsduBits), 0),
         FieldDef::real(std::string(fd::kArrivalTime)),
@@ -77,6 +80,7 @@ FormatDef wlan_control_format() {
         FieldDef::int_(std::string(cfd::kTxAddr), 48),
         FieldDef::uint_(std::string(cfd::kFcs), 32),
         FieldDef::uint_(std::string(cfd::kAirBits), 0),
+        FieldDef::int_(std::string(cfd::kAccept), 0),
     };
     return d;
 }
@@ -139,15 +143,13 @@ SimTime air_time(const PhyParams& phy, std::uint64_t mac_bits, double frame_rate
 }
 
 void charge_air_time(packet::Packet& pk, const PhyParams& phy, std::uint64_t mac_bits,
-                     std::uint64_t payload_bits, double frame_rate_bps, double channel_rate_bps,
-                     bool control) {
+                     double frame_rate_bps, double channel_rate_bps, bool control) {
     if (!pk.valid()) return;
     const SimTime t = air_time(phy, mac_bits, frame_rate_bps, control);
     const std::uint64_t total = bits_for_air_time(t, channel_rate_bps);
-    // `set_abstract_size` replaces this layer's own size; the nested frame body still counts, so
-    // the layer is charged the remainder.
-    const std::uint64_t own = total > payload_bits ? total - payload_bits : 0;
-    pk.set_abstract_size(own);
+    // The abstract size replaces the whole record size, the nested `Frame Body` included, so the
+    // charged total goes in unmodified.
+    pk.set_abstract_size(total);
     const std::string_view air = pk.format() && pk.format()->name() == fmt_name::kWlanControl
                                      ? cfd::kAirBits
                                      : fd::kAirBits;
