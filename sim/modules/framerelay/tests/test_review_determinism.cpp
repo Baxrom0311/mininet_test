@@ -528,3 +528,38 @@ TEST_CASE("IP over Frame Relay is bit-identical across partitions and threads",
         }
     }
 }
+
+// ---- a PVC that cannot encode its DLCI must not lose frames silently ---------------------------
+
+TEST_CASE("frames offered to a PVC with no usable DLCI are counted, not silently lost",
+          "[framerelay][access]") {
+    // `DLC Identifier` defaults to the reference's auto-assign value of -1, and this module has no
+    // signalling to assign one with (open item 1). A PVC left at the default therefore cannot
+    // build a frame at all. `init_enter` warns about it once; every frame it costs has to show up
+    // in a counter and in the log, because a frame that leaves no trace anywhere is the one kind
+    // of loss a validation run cannot explain.
+    for (const std::int32_t dlci : {kDlciAutoAssign, std::int32_t{4096}}) {
+        AccessConfig ca;
+        ca.pvcs = {pvc(dlci, 0, 0, 0, 0, "unusable")};
+        ca.default_rate_bps = kRateT1;
+        Net net(process::NetworkConfig{7, 1, 1, SimTime::max()});
+        const ObjId a = net.add_access("a", ca, 1, {SendSpec{0.1, 5, 0.01, 928, 0}}, 0).fr;
+        REQUIRE(a != kInvalidObjId);
+        REQUIRE(net.run(sec(1.0)));
+        const FrAccess* fa = net.access_process("a");
+        REQUIRE(fa != nullptr);
+        const AccessPvcCounters& c = fa->counters(0);
+        INFO("DLCI " << dlci);
+        CHECK(c.frames_offered == 5);
+        CHECK(c.frames_sent == 0);
+        CHECK(c.frames_bad_dlci == 5);
+        // Every offered frame is accounted for by exactly one outcome.
+        CHECK(c.frames_sent + c.frames_discarded + c.frames_oversize + c.frames_queue_full +
+                  c.frames_bad_dlci ==
+              c.frames_offered);
+        const std::vector<std::string> logs = net.network().logs();
+        CHECK(std::count_if(logs.begin(), logs.end(), [](const std::string& l) {
+                  return l.find("no encodable DLCI") != std::string::npos;
+              }) == 5);
+    }
+}
