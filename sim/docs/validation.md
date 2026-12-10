@@ -1054,7 +1054,10 @@ window, captured through the same script (`~/netlab-oracles/opnet/coax-lan-sprea
 | lag-1 serial correlation, seed order | +0.557 | +0.555 |
 | mean delay vs offered frame rate | r = +0.934 | r = +0.986 |
 
-Conclusion: **no seed-stream dependence is detectable, and the harness keeps `seed_range()`.** The
+Conclusion: **no seed-stream dependence is detectable in the output, and the harness keeps
+`seed_range()`.** CORRECTED 2026-12-10 - this check settled on "widely separated seeds", and that
+is the choice that creates a lattice in the reference's *first draws*: see section 12.1, which
+measures it and replaces the recommendation. The
 monotone run of six does not recur with separated seeds (longest run 2), so it was a coincidence of
 ordering. The lag-1 correlation is *the same* in a set whose consecutive seeds are 8000 apart as in
 the consecutive set, which is the decisive point: at n = 10 that estimator is dominated by the
@@ -1103,6 +1106,92 @@ Cross-checks that now hold on real data:
   provenance inside each file. The bucketed one carries our own network and node names - the
   layout and the numbers are measured, the example project's object names are its model content
   and are not reproduced.
+
+### 12.1 "Widely separated seeds" is a LATTICE, not a sample (2026-12-10, correction)
+
+The check above looked for a seed-stream effect in the *output* of ten runs, found none, and
+settled on **widely separated seeds** - in practice an arithmetic progression with step 8000. That
+recommendation is wrong at the only place it matters, and this subsection is the correction. The
+statement it replaces is "no seed-stream dependence is detectable": that remains true of what it
+measured (the per-run mean delay, at n = 10, where the lag-1 estimator is dominated by the shape
+of the distribution). It is not true of the *draws*.
+
+**Measured, from the 20 checked-in staging exports of `rip-convergence`.** That case's reference
+side draws each router's RIP start time once, from uniform(5, 10) s, as the first draw of the run;
+it is observable as the instant that router's `RIP.Traffic Sent (packets/sec)` series first goes
+non-zero. Normalising to `u = (t - 5)/5` and taking the successive differences in seed order, over
+seeds 1, 9001, 17001, ..., 153001:
+
+| router | successive difference in `u`, seeds 9001..153001 | distinct values |
+|---|---|---|
+| `r0` | +0.6054, eighteen times | 1 |
+| `r1` | +0.9695, eighteen times | 1 |
+| `r3` | +0.2134, eighteen times | 1 |
+
+Eighteen consecutive increments that agree to four decimals is not a sample from a continuous
+distribution. The reference's seeding is **affine in the seed** over this range, so an arithmetic
+seed list produces an arithmetic progression of first draws modulo the support: a rank-1 lattice.
+(Seed 1 is off the line - its increment to 9001 is +0.7156 where every later one is +0.9695 - so
+the map is affine over the separated range but not through the small seeds.)
+
+What that costs is not academic. `r1`'s step is -0.0305 per 8000 seeds, so its twenty draws walk
+monotonically 7.0947 -> 5.1099 s, wrap, and walk 9.9572 -> 9.3465 s: the interval (7.10, 9.35) s
+of its own uniform(5, 10) support is **never sampled**, the sample covers 61 % of the support, and
+the twenty-run sample mean start time is 7.11 s against the model's 7.50 s. A 0.39 s bias in one
+router's start time is the same order as the differences of means the case reports (0.12 - 0.63 s).
+A lattice sample also has nothing like `n - 1` degrees of freedom: its mean is a stratified
+estimate when it covers the support and a biased one when it does not, and the Welch/TOST pair of
+section 2 - which assumes independent replications on both sides - is not computing what its
+`p` says it is.
+
+**Two rules follow, and they are now checked rather than recommended.**
+
+1. A case that has a reference scenario must not use a seed list in arithmetic progression.
+   `ValidationCase::validate()` refuses one unless the case fills in `seeds_arithmetic_ok` with
+   the reason it is harmless there, which is honest only when every compared statistic of that
+   case is deterministic on both sides. `eth-coax-bus-csmacd` fills it in for exactly that reason;
+   `rip-convergence` does not and must not.
+2. `build_reference` warns when a captured sample's successive values in seed order have a
+   constant difference (the same signature at one remove), so a lattice that reaches the
+   *statistic* is visible in the capture rather than in a review six weeks later.
+
+#### The replacement seed list for `rip-convergence`: declared here BEFORE it was measured
+
+This subsection is committed before the first new reference run of the re-capture, so that the
+order of events is in the history and not in anybody's word (the problem finding 5 of the review
+raises about the equivalence band). What follows is fixed from this commit on.
+
+* **The equivalence band does not move.** It stays 2.5 s absolute for the five convergence times,
+  whatever the re-capture turns out to say. A band is never widened to make a case pass; if the
+  new reference spread makes 2.5 s inconclusive by construction, that is reported as the result.
+* **The only diagnostic the seed choice may look at is the first draw** - the start-time instants
+  above - measured by `~/netlab-oracles/opnet/ema/src/nlrip_startdraw_probe.sh` in a **12 s** run
+  per seed. Twelve seconds is after the start times (support ends at 10 s) and 48 s before the
+  break; no compared statistic of the case exists in such a run. No convergence time, no routing
+  table and no traffic figure is looked at before the list is fixed.
+* **Candidate lists, in this order.** The first one that passes the criterion below is the case's
+  new seed list. Every candidate measured is written up here with its numbers, whether it passed
+  or failed.
+  1. `C1`, "nothing up my sleeve": the first twenty four-digit blocks of the decimal expansion of
+     pi after the point - 1415 9265 3589 7932 3846 2643 3832 7950 2884 1971 6939 9375 1058 2097
+     4944 5923 783 1640 6286 2089. Not an arithmetic progression at any lag, fixed by a definition
+     outside this project, and reproducible by anyone.
+  2. `C2`: the first twenty primes - 2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 61 67 71.
+  3. `C3`: twenty consecutive seeds, 1..20.
+* **The criterion**, applied to all five routers' draws `u = (t - 5)/5` in seed-list order:
+  * **L1, no lattice**: no run of five or more consecutive successive differences
+    (`u[i+1] - u[i]` mod 1) that agree within 1e-3. The present list fails this with a run of 18.
+  * **L2, coverage**: every gap between adjacent order statistics of the twenty `u` values,
+    counting the wrap-around gap, is at most 0.30 of the support. An iid sample of 20 passes this
+    about 98 % of the time (`P(max gap > x) ~ n(1-x)^(n-1)`); the present list fails it at `r1`
+    with a gap of 0.45.
+  * Nothing else. In particular the sample mean of the draws is *reported* but is not a criterion,
+    because a criterion on the mean of the draws would be a criterion on a strong predictor of the
+    compared statistic.
+* If all three candidates fail, the list is **not** chosen by searching further: that outcome
+  would mean the reference's seeding cannot produce twenty draws that behave like a sample, which
+  is a result about the reference simulator and would be written up as one, with the case's
+  distributional comparison narrowed to say so.
 
 ---
 
