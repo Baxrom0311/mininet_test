@@ -780,7 +780,12 @@ Said as plainly as what is.
     id.** The entry is erased when the cell's last bit leaves, so the map is bounded by the cells
     inside the switch - but a cell still queued when the run ends leaves its entry behind, and
     the per-cell `std::map` insert and erase is one allocation each on the hot path. A small
-    ring indexed by a per-cell slot would cost nothing.
+    ring indexed by a per-cell slot would cost nothing. Related: now that a configured lookup
+    delay really is charged, a cell waiting for its lookup when the run ends is in neither a
+    queue nor `in_flight_`, so `AtmSwitchProcess::cells_in_flight()` does not see it and the
+    per-port identity `cells_in == cells_sent + cells_dropped` can be short by the cells in
+    lookup. With the default zero lookup delay there are none, which is why the end-to-end
+    conservation test still balances exactly.
 23. **The input port of an arriving cell is found by a linear scan of the port table.**
     `arrival_enter` walks `setup_->in_strm` looking for the stream the interrupt came in on, so a
     32-port switch compares up to 32 entries per cell. Measured per-cell cost does not blow up
@@ -803,7 +808,23 @@ Said as plainly as what is.
     instant whether another cell arrives or not. The lazy form is better for determinism — it
     creates no event at all — and worse for fidelity, and the module document previously called it
     a timer.
-26. **The AAL5 CRC serialises the whole SDU twice per PDU, once on each side.** `crc_image`
+26. **Five of the eleven `ATM Switch.*` statistic names are ours, not the reference's, and the
+    other six are dimensioned differently.** Fact F14 says all eleven were read off the install.
+    A grep of the whole extracted library for the literal `ATM Switch.` returns exactly **six**
+    names: `Cell Latency (secs)`, and `Traffic Sent` / `Traffic Received` / `Traffic Dropped`
+    — and of those three, only `Traffic Dropped (packets/sec)` exists, not a bits/sec twin. The
+    remaining four names this module registers under the `ATM Switch.` group — `Buffer Usage
+    (packets)`, `Buffer Usage (bytes)`, `Queuing Delay (sec)` and `Queue Delay Deviation (sec)` —
+    do exist in the reference, in the **IP Interface** group (`ip_output_iface`), not in the ATM
+    switch's. Dimensioning differs too: the reference registers `Cell Latency (secs)` with no
+    index (one per switch, which we match) and the five traffic counters with dimension index
+    **0** — one set for the whole switch — where we register one set per port. Since the only
+    reason to copy a name is that the validation harness compares by name, five of our eleven
+    will never match anything on the reference side and the six that do will be compared against
+    a different dimension. Renaming or re-dimensioning a statistic changes every series the
+    harness reads, so it is not done by a determinism review; it is recorded with the evidence so
+    the fidelity owner can decide.
+27. **The AAL5 CRC serialises the whole SDU twice per PDU, once on each side.** `crc_image`
     calls `Packet::to_bytes()`, which allocates and fills a byte vector of the SDU, and the pad
     octets are fed to `crc32_update` one byte at a time in up to 47 separate calls. It is O(SDU)
     per PDU in each direction rather than O(1), which for a 1500-octet SDU is 1500 bytes copied
