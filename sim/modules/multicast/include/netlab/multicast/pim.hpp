@@ -82,7 +82,8 @@ public:
     std::uint64_t rpf_updates() const { return rpf_updates_; }
     std::uint64_t data_rate_ticks() const { return data_rate_ticks_; }
     std::uint64_t convergence_events() const { return convergence_events_; }
-    // The join/prune messages this router put on the wire, for packet-level assertions.
+    // The join/prune messages this router put on the wire, for packet-level assertions. Only
+    // recorded while `McastSetup::trace_sends` is set; see there.
     struct SentJoinPrune {
         SimTime time{};
         std::int32_t iface = kIfaceUndef;

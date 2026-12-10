@@ -644,21 +644,25 @@ bool McastDispatch::forward_out(packet::Packet& dgram, std::int32_t major_port) 
     }
     ++n.datagrams_sent;
     write_rate(n.stats.sent, 1);
-    McastNode::SentRecord rec;
-    rec.time = op_sim_time().value_or(SimTime{});
-    rec.iface = i;
-    rec.dest = d ? d->dest : netaddr::Ipv4Address{};
-    rec.next_hop = next_hop;
-    rec.protocol = d ? d->protocol : 0;
-    rec.bits = dgram.size_bits();
-    if (const packet::Packet* payload = dgram.payload(); payload != nullptr) {
-        if (const auto m = igmp_get(*payload); m.has_value()) {
-            rec.msg_type = static_cast<std::int32_t>(m->type);
-        } else if (const auto h = pim_header_get(*payload); h.has_value()) {
-            rec.msg_type = static_cast<std::int32_t>(h->type);
+    // The per-packet trace is diagnostics for the tests and is unbounded, so it is written only
+    // when it was asked for; the payload decode below has no other reader.
+    if (n.setup.trace_sends) {
+        McastNode::SentRecord rec;
+        rec.time = op_sim_time().value_or(SimTime{});
+        rec.iface = i;
+        rec.dest = d ? d->dest : netaddr::Ipv4Address{};
+        rec.next_hop = next_hop;
+        rec.protocol = d ? d->protocol : 0;
+        rec.bits = dgram.size_bits();
+        if (const packet::Packet* payload = dgram.payload(); payload != nullptr) {
+            if (const auto m = igmp_get(*payload); m.has_value()) {
+                rec.msg_type = static_cast<std::int32_t>(m->type);
+            } else if (const auto h = pim_header_get(*payload); h.has_value()) {
+                rec.msg_type = static_cast<std::int32_t>(h->type);
+            }
         }
+        n.sent.push_back(rec);
     }
-    n.sent.push_back(rec);
     const auto status = op_pk_send(std::move(dgram), i);
     return status.has_value();
 }

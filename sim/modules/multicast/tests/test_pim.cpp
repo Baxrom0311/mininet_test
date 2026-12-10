@@ -880,6 +880,58 @@ TEST_CASE("29.12: the body store stays bounded when nothing consumes the bodies"
     CHECK(PimBodyStore::instance().size() <= PimBodyStore::kMaxLiveBodiesPerModule);
 }
 
+// The two per-packet traces are diagnostics the tests read, not results, and they are
+// unbounded: `McastNode::sent` grows by one 40-byte record per datagram sent and
+// `PimSm::sent_join_prunes` deep-copies the group list of every join/prune. A production run
+// leaves them off, and then nothing but the counters records a send.
+TEST_CASE("the per-packet send traces are off unless a run asks for them") {
+    const auto run = [](bool trace) {
+        Net net;
+        net.trace_sends = trace;
+        McastSetup r = router_setup({{"10.0.5.1", 24}, {"10.0.6.1", 24}});
+        r.pim_sim_efficiency = false;
+        add_static_rp(r, "10.0.9.9");
+        add_route(r, "10.0.9.9", 32, "10.0.6.9", 1);
+        net.add_node("R", r);
+        McastSetup h = host_setup({{"10.0.5.2", 24}});
+        net.add_node("H", h);
+        net.link("R", 0, "H", 0);
+        AppConfig c;
+        c.src_addr = a4("10.0.5.2");
+        c.requests = {AppRequest{20.0, a4(kGroup), 0, 1000, false}};
+        net.add_app("H", std::move(c));
+        net.run(200.0);
+        struct Out {
+            std::uint64_t datagrams_sent = 0;
+            std::size_t sent_records = 0;
+            std::uint64_t join_prunes_sent = 0;
+            std::size_t jp_records = 0;
+        } out;
+        McastNode* d = net.data("R");
+        const PimSm* p = net.pim("R");
+        REQUIRE(d != nullptr);
+        REQUIRE(p != nullptr);
+        out.datagrams_sent = d->datagrams_sent;
+        out.sent_records = d->sent.size();
+        out.join_prunes_sent = p->join_prunes_sent();
+        out.jp_records = p->sent_join_prunes().size();
+        return out;
+    };
+
+    const auto traced = run(true);
+    const auto plain = run(false);
+    // The run itself is unchanged: the same datagrams and the same join/prune messages.
+    CHECK(traced.datagrams_sent > 0);
+    CHECK(traced.join_prunes_sent > 0);
+    CHECK(plain.datagrams_sent == traced.datagrams_sent);
+    CHECK(plain.join_prunes_sent == traced.join_prunes_sent);
+    // Only the traces differ, and a traced run keeps one record per datagram.
+    CHECK(traced.sent_records == traced.datagrams_sent);
+    CHECK(traced.jp_records == traced.join_prunes_sent);
+    CHECK(plain.sent_records == 0);
+    CHECK(plain.jp_records == 0);
+}
+
 // Correction 29.14 in a live network: an (S,G) entry whose oif list was inherited from the
 // (*,G) entry must still go away when the inherited oif's own holdtime runs out, or the router
 // replicates every datagram of the group onto a branch nobody has joined for the rest of the run.

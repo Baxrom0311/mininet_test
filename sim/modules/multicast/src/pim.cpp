@@ -1133,16 +1133,20 @@ void PimSm::create_and_send_join_prune_msg(JoinPruneBody body, std::int32_t ifac
     h.type = PimType::JoinPrune;
     (void)pim_header_set(*pk, h);
     const std::uint64_t bits = join_prune_bits(body);
-    SentJoinPrune rec;
-    rec.time = now_time();
-    rec.iface = iface;
-    rec.upstream = body.upstream_neighbor_addr;
-    rec.hold_time = body.hold_time;
-    rec.bits = bits;
-    rec.groups = body.groups;
+    // The trace deep-copies the group list, so it is built only when it was asked for
+    // (`McastSetup::trace_sends`); `join_prunes_sent_` counts unconditionally.
+    if (node_->setup.trace_sends) {
+        SentJoinPrune rec;
+        rec.time = now_time();
+        rec.iface = iface;
+        rec.upstream = body.upstream_neighbor_addr;
+        rec.hold_time = body.hold_time;
+        rec.bits = bits;
+        rec.groups = body.groups;
+        sent_jp_.push_back(std::move(rec));
+    }
     (void)pim_body_set(*pk, node_->module, std::move(body));
     ++join_prunes_sent_;
-    sent_jp_.push_back(std::move(rec));
     send_pkt(std::move(*pk), bits, kPimControlTtl, kAllPimRouters, iface, kPimTos, false);
 }
 

@@ -352,11 +352,18 @@ struct Net {
     Net(const Net&) = delete;
     Net& operator=(const Net&) = delete;
 
+    // `McastSetup::trace_sends` for every node this fixture builds.
+    bool trace_sends = true;
+
     Node& add_node(const std::string& name, McastSetup setup, kernel::PartitionId partition = 0) {
         Node n;
         n.node = *net->add_node(name, partition);
         n.ifaces = setup.ifaces.size();
         setup.node_name = name;
+        // The per-packet send trace is off in a production run; the tests read it, so the
+        // fixture asks for it on every node it builds, unless a test clears `trace_sends`
+        // to check what a production run keeps.
+        setup.trace_sends = trace_sends;
         ModuleAttrs a;
         a.process_model = std::string(kModelDispatch);
         n.mcast = *net->add_module(n.node, "ip_mcast", ModuleKind::Processor, a);

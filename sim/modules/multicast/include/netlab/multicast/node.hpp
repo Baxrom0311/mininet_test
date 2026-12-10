@@ -119,6 +119,11 @@ struct McastSetup {
     // it off (the default) `routes` above is the only source, which is what the module's own
     // tests use.
     bool use_ip_fib = false;
+    // Keep a per-packet trace of what this node sent (`McastNode::sent`) and of the join/prune
+    // messages PIM-SM sent (`PimSm::sent_join_prunes`). It is diagnostics for the tests, not a
+    // result, and it is unbounded -- a 3-node network at 100 datagrams/s retains ~150k records
+    // over an 800 s run -- so a production run leaves it off. The counters are unconditional.
+    bool trace_sends = false;
 };
 
 // ---- the IP <-> child shared memory (spec 8.1) -----------------------------------------------
@@ -302,6 +307,7 @@ public:
     std::uint64_t igmp_dropped_no_igmp = 0;  // IGMP datagram on an interface without the IGMP bit
     std::map<DiscardReason, std::uint64_t> discards;
     // Every datagram this node put on an interface, as (interface, destination, size in bits).
+    // Only recorded while `setup.trace_sends` is set; see there.
     struct SentRecord {
         SimTime time{};
         std::int32_t iface = kIfaceUndef;
