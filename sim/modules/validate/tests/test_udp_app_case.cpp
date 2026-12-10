@@ -4,7 +4,9 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <string>
 
 #include "netlab/validate/case.hpp"
@@ -106,6 +108,67 @@ TEST_CASE("udp-app-throughput: every expected number recomputed from the paramet
     CHECK(e.frame_bytes * 8 <= 64000);
     CHECK(e.frame_bytes + 28 <= 1500);
     CHECK(e.hop_latency_s * 10 < e.frame_interval_s);
+}
+
+TEST_CASE("udp-app-throughput: the application definition is the reference scenario's", "[udpapp]") {
+    // The review of this case found the one attribute that genuinely did not correspond: our
+    // reverse (incoming) frame size was the zero constant while the reference generator writes the
+    // same frame_bytes as the forward stream. Nothing in the nine numbers moved, so only a test on
+    // the scenario itself can hold this - and it has to hold the MEASURED rule as well: on the
+    // reference side a frame size written as the exact text of a zero constant, in EITHER
+    // direction, leaves the whole video application undefined, so a scenario with one runs with no
+    // traffic and no error (issue A-V1 in sim/docs/apps.md: our own parser has no such rule, which
+    // is why ours ran anyway).
+    const UdpAppExpect e = udp_app_expectations(the_case().model.params);
+    const apps::AppDefinition def = udp_app_video_definition(e);
+    CHECK(def.kind == apps::AppKind::Video);
+    CHECK_FALSE(def.symbolic_server.empty());
+    // Both frame sizes are the same frame_bytes, which is what the reference generator writes.
+    CHECK(def.video.outgoing_frame_size == "constant (1000)");
+    CHECK(def.video.incoming_frame_size == def.video.outgoing_frame_size);
+    // Neither of them may be the zero constant, in any spelling our writer can produce.
+    for (const std::string& size : {def.video.incoming_frame_size, def.video.outgoing_frame_size}) {
+        INFO(size);
+        CHECK(size != "constant (0)");
+        CHECK(std::stod(size.substr(size.find('(') + 1)) == e.frame_bytes);
+    }
+    // The reverse stream is switched off by its INTERARRIVAL and by nothing else: longer than any
+    // run this case can be given, so the called party sends one frame at session establishment.
+    CHECK(def.video.outgoing_interarrival == "constant (0.10000000000000001)");
+    const double reverse =
+        std::stod(def.video.incoming_interarrival.substr(def.video.incoming_interarrival.find('(') + 1));
+    CHECK(reverse == kUdpAppLongerThanAnyRunS);
+    CHECK(reverse > the_case().duration_s * 100);
+}
+
+TEST_CASE("udp-app-throughput: the reference-side recipe matches the scenario it describes", "[udpapp]") {
+    // `netlab-validate show udp-app-throughput` prints `opnet_note` verbatim, and it is the only
+    // description of the reference scenario inside this repository. It went stale once (it still
+    // described the zero frame size, an `End of Simulation` duration and a transport both sides
+    // set), and following a stale recipe reproduces a run that records nothing. The parts a reader
+    // would copy are pinned here against the code that builds our own side.
+    const ValidationCase& c = the_case();
+    const UdpAppExpect e = udp_app_expectations(c.model.params);
+    const apps::AppDefinition def = udp_app_video_definition(e);
+    const std::string& note = c.opnet_note;
+    REQUIRE_FALSE(note.empty());
+    const std::string sizes = "Frame Size Information {Incoming " + def.video.incoming_frame_size +
+                              ", Outgoing " + def.video.outgoing_frame_size + "}";
+    INFO(note);
+    CHECK(note.find(sizes) != std::string::npos);
+    // The interarrivals are quoted in the generator's own spelling (`constant (1e+06)` where our
+    // writer prints `constant (1000000)`): the same number, written by two different printers, so
+    // the note is checked against the text and the value against the value (test above).
+    CHECK(note.find("Frame Interarrival Time Information {Incoming constant (1e+06), "
+                    "Outgoing constant (0.1)}") != std::string::npos);
+    // Both Duration fields are a number longer than any run on both sides, not the symbol.
+    CHECK(note.find("Duration fields constant (1e+06)") != std::string::npos);
+    CHECK(note.find("Duration End of Simulation") == std::string::npos);
+    // The two parameters without which the capture is respectively empty and contaminated.
+    CHECK(note.find("Server Address") != std::string::npos);
+    CHECK(note.find("IP Dynamic Routing Protocol") != std::string::npos);
+    // And the scenario name the note is about is the one the case declares.
+    CHECK(c.opnet_scenario == "NLUDP-vconf");
 }
 
 TEST_CASE("udp-app-throughput: the delay band is 2 * ulp(duration) and nothing tighter", "[udpapp]") {
@@ -233,8 +296,33 @@ TEST_CASE("udp-app-throughput: the captured reference agrees with the closed for
         }
     }
     // The seven rates are exactly equal as doubles; only the two delays differ at all, and they
-    // differ by the double-grid artefact the band was sized for (5.3e-15 s against 3e-14 s).
+    // differ by the double-grid artefact the band was sized for (5.2825e-15 s against 3e-14 s).
     CHECK(exact == 7);
+
+    // And the analytic reference's own provenance sentence has to carry that same count. It said
+    // "six" for two commits after the count became seven, and a wrong number in the file that IS
+    // the provenance of these numbers is the least recoverable place to put one - so the sentence
+    // is checked against the count instead of being trusted.
+    const std::filesystem::path afile = dir / "udp-app-throughput" / "analytic.ref";
+    REQUIRE(std::filesystem::exists(afile));
+    auto analytic = load_reference(afile);
+    REQUIRE(analytic);
+    static constexpr const char* kWords[] = {"zero",  "one",   "two",   "three", "four", "five",
+                                             "six",   "seven", "eight", "nine",  "ten"};
+    REQUIRE(exact < std::size(kWords));
+    std::size_t claims = 0;
+    for (const auto& [key, text] : analytic->meta) {
+        const auto at = text.find(" of them exactly as doubles");
+        if (at == std::string::npos) continue;
+        ++claims;
+        INFO(key << ": " << text);
+        REQUIRE(at >= std::strlen(kWords[exact]));
+        // The word immediately before the phrase is the count, spelled out.
+        CHECK(text.compare(at - std::strlen(kWords[exact]), std::strlen(kWords[exact]), kWords[exact]) == 0);
+    }
+    // Exactly one meta line makes that claim: zero would mean the check silently passes on a file
+    // that no longer states the count at all.
+    CHECK(claims == 1);
 }
 
 // ---- the UDP transport bridge ------------------------------------------------------------------

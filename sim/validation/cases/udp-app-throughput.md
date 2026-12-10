@@ -187,6 +187,35 @@ compare and it belongs in a case of its own.
 parameters and checks the checked-in `analytic.ref` against them, so the file cannot drift away from
 its stated derivation.
 
+### How many independent quantities those nine really are
+
+Nine statistics, but not nine independent facts, and the case should not be read as claiming so.
+Three of the nine are arithmetic images of another: the two packet rates are the byte rates divided
+by `frame_bytes`, and `server.tpal UDP.Session Delay` is the end-to-end delay measured one layer
+down (it is the same number by construction, which is exactly why it is worth comparing - a
+difference between the two would locate the holding layer). Counting what can move independently of
+the rest: the **frame rate** (one quantity, in four spellings on two nodes and two layers), the
+**UDP datagram size** (the 80 bytes/s by which the UDP rates exceed the application's), the
+**end-to-end delay**, and the **agreement between the sending and the receiving side** (nothing
+lost, nothing duplicated across the router, which is a real statement even though both sides read
+10000). So: four independent quantities, cross-checked nine ways, over ten paired seeds. The value
+of the layering is not the count - it is that the three rates differ from each other by exactly the
+header sizes the delay arithmetic assumes, so a header-size error cannot pass as a delay error.
+
+### What is not compared, and why
+
+The reverse-direction statistics - `client.udp UDP.Traffic Received`, `server.udp UDP.Traffic
+Sent`, `client.application Video Conferencing.Traffic Received`, `client.tpal`'s receive rates - are
+not in the nine, and the reason is the reference side: the probe list carries one global probe and
+eight node probes, so the reference writes no data for them at all and there is nothing to compare
+against. On our side they are **not** empty, which is worth stating precisely because the obvious
+assumption is wrong: MEASURED (`run-stats --seed 17001`), `client.udp UDP.Traffic Received
+(Bytes/Sec)` and `(Packets/Sec)` carry four samples each, all between t = 0.50077728 s and
+0.50079728 s - the CONNECT and the called party's single reverse frame. They have no sample inside
+`[10.005, 100.005)`, so comparing them would be an empty-window refusal rather than a 0-vs-0
+agreement. Comparing the reverse direction properly needs the reverse stream switched on, which is
+a different case for the reason in "Why one direction and not two".
+
 ### The bands, sized before the comparison was looked at
 
 * the seven rates: `max(1e-6, 1e-12 * |reference|)`. The quantity is a sum of 900 identical doubles
@@ -314,8 +343,8 @@ hundred conversions in ONE VM batch because the VM is shared with the other agen
 
 | statistic | theory | them | us | difference | band |
 |---|---|---|---|---|---|
-| `Video Conferencing.Packet End-to-End Delay (sec)` mean | 0.00038864 | 0.00038864000000527914 | 0.00038864000000000005 | 5.3e-15 s | 3e-14 s |
-| `server.tpal UDP.Session Delay (sec)` mean | 0.00038864 | 0.00038864000000527914 | 0.00038864000000000005 | 5.3e-15 s | 3e-14 s |
+| `Video Conferencing.Packet End-to-End Delay (sec)` mean | 0.00038864000000000005 | 0.00038864000000527914 | 0.00038863999999999663 | -5.2825e-15 s | 3e-14 s |
+| `server.tpal UDP.Session Delay (sec)` mean | 0.00038864000000000005 | 0.00038864000000527914 | 0.00038863999999999663 | -5.2825e-15 s | 3e-14 s |
 | `server.application Video Conferencing.Traffic Received (bytes/sec)` | 10000 | 10000 | 10000 | 0 | 1e-6 |
 | `server.application Video Conferencing.Traffic Received (packets/sec)` | 10 | 10 | 10 | 0 | 1e-6 |
 | `client.application Video Conferencing.Traffic Sent (bytes/sec)` | 10000 | 10000 | 10000 | 0 | 1e-6 |
@@ -324,9 +353,18 @@ hundred conversions in ONE VM batch because the VM is shared with the other agen
 | `server.udp UDP.Traffic Received (Bytes/Sec)` | 10080 | 10080 | 10080 | 0 | 1e-6 |
 | `client.tpal UDP.Session Send Rate (bytes/sec)` | 10000 | 10000 | 10000 | 0 | 1e-6 |
 
-Seven of the nine - every rate - are *exactly* equal as doubles on all three sides. The two delays differ from the
-closed form by 5.3e-15 s on the reference side and by 0 on ours, which is the double-grid artefact
-the band was sized for before any of this was captured: the reference's 900 in-window samples take
+The `theory` column is the closed form as a double, `them` the capture and `us` what our own
+simulator prints (`netlab-validate run-stats udp-app-throughput --seed 17001`, mean of the same
+window); `difference` is ours minus theirs, which is the number the harness reports.
+
+Seven of the nine - every rate - are *exactly* equal as doubles on all three sides. Neither delay
+is exactly the closed form: the reference's mean is 5.27909e-15 s above it and ours
+3.41524e-18 s below it, so the two differ by 5.2825e-15 s against a 3e-14 s band. Both deviations
+are the same double-grid artefact the band was sized for before any of this was captured, three
+orders of magnitude apart only because their time grids are: ours lands a sample on the picosecond
+grid (`SimTime`, int64 ps) and converts once, theirs carries each absolute instant as a double. The
+non-zero mean of our own `Video Conferencing.Packet Delay Variation`, 2.0e-21, is the same artefact
+seen directly - our samples are not all one double either. the reference's 900 in-window samples take
 exactly **three** distinct values - 0.00038863999999705 (219 of them), 0.00038864000000416 (320)
 and 0.00038864000001126 (361) - spanning 1.4209987e-14 s, which is `ulp(100 s)` to seven figures,
 and the window mean is their weighted average. The band is `2 * ulp(duration_s)` = 3e-14 s.
