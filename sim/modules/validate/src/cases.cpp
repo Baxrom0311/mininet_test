@@ -151,37 +151,50 @@ ValidationCase mm1_queue() {
              EquivalenceBand{.relative = 0.01}, "...srv.gen.Generator.Packet Interarrival Time (secs)",
              "1/lambda exactly: the arrival process itself, measured where it is drawn. Both models write this "
              "statistic once per generated packet, carrying the gap that preceded the packet, so the in-window "
-             "samples are the window's own interarrivals. Band 1 % relative = 3 standard errors (3 x 0.115 % at "
-             "n = 60) rounded up; it is the tightest band in the case because the estimator is a mean of ~12650 "
-             "independent exponential draws."),
+             "samples are the window's own interarrivals. MEASURED per-run sd 0.91 % on both sides, so the "
+             "standard error of the difference of the two 60-run means is 0.17 %: band 1 % relative = 4 of them, "
+             "rounded up (the rule is in sim/validation/cases/mm1-queue.md and it was fixed before the reference "
+             "numbers existed)."),
         stat("src.gen", "Generator.Packet Size (bits)", Reduction::Mean, "mean packet size", "bits",
              EquivalenceBand{.relative = 0.01}, "...srv.gen.Generator.Packet Size (bits)",
              "E[ceil(X)] for X exponential with mean 1024 bits = 1 / (1 - exp(-1/1024)) = 1024.50008 bits, NOT "
              "1024: both models round the drawn size up to a whole number of bits (`ceil`), which is what makes "
              "the service time geometric rather than exponential. This statistic is the one that pins that "
-             "rounding, and it pins it on both sides. Band 1 % relative, three standard errors at n = 60."),
+             "rounding, and it pins it on both sides. Per-run sd 0.77 % ours and 0.90 % theirs, so the standard "
+             "error of the difference is 0.15 % and the band is 1 % relative, 4 of them rounded up."),
         stat("srv.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::Mean, "sojourn time", "sec",
              EquivalenceBand{.relative = 0.05}, "...srv.sink.Traffic Sink.End-to-End Delay (seconds)",
-             "the Pollaczek-Khinchine mean plus the 1 ps source->queue stream delay. This is the only compared "
-             "number with a real spread (the per-run mean is a time average of a positively correlated series), "
-             "and the band is sized from it, not from a round number: see the 'bands' meta line of the reference "
-             "file."),
+             "the Pollaczek-Khinchine mean plus the 1 ps source->queue stream delay. This is the compared number "
+             "with a real spread - the per-run mean is a time average of a positively correlated series, so "
+             "MEASURED per-run sd is 6.5 % ours and 6.1 % theirs, 53 times the variance an iid sample of the "
+             "same 12650 sojourn times would have. The standard error of the difference of the two 60-run means "
+             "is 1.15 %, and the band is 5 % relative: 4 of them, rounded up. It is the widest band in the case "
+             "and it is wide because the quantity is hard to estimate, not because the models are allowed to "
+             "differ."),
         stat("srv.sink", "Traffic Sink.Traffic Received (bits/sec)", Reduction::SumPerTime, "throughput", "bits/sec",
-             EquivalenceBand{.relative = 0.03}, "...srv.sink.Traffic Sink.Traffic Received (bits/sec)",
+             EquivalenceBand{.relative = 0.01}, "...srv.sink.Traffic Sink.Traffic Received (bits/sec)",
              "lambda * E[ceil(X)] = 7203.516 bits/s. In steady state everything that arrives departs, so the "
-             "carried bit rate is the offered one."),
+             "carried bit rate is the offered one - which is why this number and the two source statistics are "
+             "not three independent facts but one fact checked where it is drawn, where it is carried and where "
+             "it is counted. Per-run sd 1.23 % ours and 1.26 % theirs, standard error of the difference 0.23 %, "
+             "band 1 % relative."),
         stat("srv.sink", "Traffic Sink.Traffic Received (packets/sec)", Reduction::SumPerTime, "packet rate",
-             "packets/sec", EquivalenceBand{.relative = 0.03},
-             "...srv.sink.Traffic Sink.Traffic Received (packets/sec)", "lambda"),
+             "packets/sec", EquivalenceBand{.relative = 0.01},
+             "...srv.sink.Traffic Sink.Traffic Received (packets/sec)",
+             "lambda exactly, and the losslessness of the queue: the subqueue is unlimited, so a carried packet "
+             "rate below the offered one would mean a drop. Per-run sd 0.89 % ours and 0.93 % theirs, standard "
+             "error of the difference 0.17 %, band 1 % relative."),
         derived_stat("mm1", "Harness.Mean number in system (packets)", Reduction::TimeAverage,
-                     "mean number in system", "packets", EquivalenceBand{.relative = 0.05},
+                     "mean number in system", "packets", EquivalenceBand{.relative = 0.04},
                      "L = lambda * (W + 1 ps) by Little's law, which also counts the packet in transit on the "
                      "stream. The runner computes it as the time average of (packets sent by the generator) - "
                      "(packets received by the sink) over the measurement window, from those two statistics' own "
                      "sample series; no single module publishes it, so it is a derived number and has no "
                      "one-to-one counterpart on the reference side - it is the one statistic of this case that "
-                     "stays analytic-only. Band sized like the sojourn time's, which Little's law makes it "
-                     "proportional to."),
+                     "stays analytic-only - so its band is sized from ONE standard error and not from the "
+                     "difference of two: per-run sd 7.0 %, standard error of the 60-run mean 0.90 %, band 4 % "
+                     "relative. Little's law makes it proportional to the sojourn time, whose own band is 5 % "
+                     "because that comparison has two noisy sides."),
     };
     c.opnet_scenario = "NLMM1-queue";
     c.opnet_probe = "NLMM1-queue";
