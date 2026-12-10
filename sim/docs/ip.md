@@ -154,3 +154,9 @@ digest for 1/2/4 partitions and 1/2/4/8 threads).
 Listed as deviation 20.31 in the spec: the Slot Based processing scheme, the IP cloud, multicast,
 MPLS, VRF, NAT, firewall and ACL/policy routing, compression delays, IPv6, tunnels and background
 traffic. A multicast datagram is dropped with "Routing Blackhole"; the rest is absent.
+
+IGMP and PIM-SM live in `sim/modules/multicast` (see `sim/docs/multicast.md`), under their own
+root process rather than under `ip_dispatch`, so this module's forwarding core still has no
+multicast branch of its own. Adopting it is a matter of calling that module's functions from
+`ip_dispatch`; until then the only thing `ip` carries for it is the `mcast_type` attribute of the
+`ip_rte_req_v4` ICI.

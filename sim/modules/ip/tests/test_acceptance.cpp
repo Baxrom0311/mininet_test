@@ -6,9 +6,12 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "ipnet.hpp"
 #include "netlab/ip/routing_api.hpp"
+#include "netlab/ip/formats.hpp"
 #include "netlab/ip/stats.hpp"
 
 using namespace netlab::ip;
@@ -1085,4 +1088,27 @@ TEST_CASE("every per-queue IP Interface statistic of the specification is writte
         REQUIRE(red.run(sec(3)).has_value());
         CHECK_FALSE(red.stat("R", g + "RED Average Queue Size", 0).empty());
     }
+}
+
+// The `ip_rte_req_v4` ICI carries the attribute that tells `ip_dispatch` which of the two IGMP
+// requests an application is making (spec-ip-multicast.md 7.1, 25.2 item 5).
+TEST_CASE("ip_rte_req_v4 carries mcast_type beside the other multicast attributes") {
+    netlab::packet::FormatRegistry reg;
+    register_formats(reg);
+    const auto fmt = reg.find(fmt_name::rte_req_v4);
+    REQUIRE(fmt != nullptr);
+    const std::vector<std::string_view> names = {"type",
+                                                 "mcast_type",
+                                                 "multicast_group_address",
+                                                 "multicast_major_port",
+                                                 "multicast_minor_port",
+                                                 "multicast_application_port"};
+    for (const std::string_view name : names) CHECK(fmt->index_of(name).has_value());
+    netlab::packet::Ici ici(fmt);
+    CHECK(ici.set_int("mcast_type", 1).has_value());
+    CHECK(ici.get_int("mcast_type").value_or(-1) == 1);
+    // A join is 0 and a leave is 1; a model must set the attribute explicitly, because the
+    // record's own default is 0 and the real ICI's default is "undefined".
+    CHECK(ici.set_int("mcast_type", 0).has_value());
+    CHECK(ici.get_int("mcast_type").value_or(-1) == 0);
 }
