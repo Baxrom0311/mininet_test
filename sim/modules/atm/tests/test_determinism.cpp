@@ -232,6 +232,64 @@ TEST_CASE("a lookup delay does not break determinism over partitions and threads
     }
 }
 
+TEST_CASE("the results do not move when the partitions are allowed to run ahead of each other") {
+    // This is the determinism test with teeth, and the module did not have it.
+    //
+    // `process::NetworkConfig::end_lookahead` defaults to 0, which the process module hands to
+    // the kernel as `max_run_ahead = 0`: partitions then execute only SIMULTANEOUS events
+    // concurrently. Measured on the four-switch, four-flow benchmark in a release build, a
+    // 1-second run is one window at one partition and 446001 windows at two or more - one barrier
+    // per distinct event time - and four threads came out 3.3x SLOWER than one. So a "4 threads"
+    // result at the default setting proves far less than it sounds: there is almost nothing for
+    // two threads to do at the same time.
+    //
+    // With a positive run-ahead below the smallest cross-partition stream delay (the links are
+    // 100 us) the partitions really do work in parallel, and THAT is where a reordering would
+    // show. The answers must not move.
+    ScenarioConfig base = loaded_three_flow();
+    base.horizon = 0.2;
+    base.partitions = 1;
+    base.threads = 1;
+    const std::string want = run_scenario(base).full_signature();
+    REQUIRE(want.size() > 50000);
+
+    for (SimTime ahead : {SimTime::from_us(1), SimTime::from_us(50), SimTime::from_us(100)}) {
+        for (std::uint32_t parts : {2u, 4u, 8u}) {
+            for (std::uint32_t threads : {1u, 4u, 8u}) {
+                ScenarioConfig cfg = base;
+                cfg.end_lookahead = ahead;
+                cfg.partitions = parts;
+                cfg.threads = threads;
+                const ScenarioResult got = run_scenario(cfg);
+                INFO("run-ahead " << ahead.ps() << " ps, partitions " << parts << " threads " << threads);
+                INFO(first_difference(want, got.full_signature()));
+                CHECK(got.errors == 0);
+                CHECK(got.late_cancels == 0);
+                CHECK(first_difference(want, got.full_signature()).empty());
+                // And the run-ahead really did widen the windows, or this is the old test again.
+                CHECK(got.windows > 1);
+            }
+        }
+    }
+}
+
+TEST_CASE("a run-ahead wide enough to overlap the partitions really does fewer windows") {
+    // The companion fact: the number of windows falls sharply once the partitions are allowed to
+    // run ahead. Without this, the test above could be passing because the run-ahead changed
+    // nothing at all.
+    ScenarioConfig base = loaded_three_flow();
+    base.horizon = 0.1;
+    base.partitions = 4;
+    base.threads = 1;
+    const ScenarioResult tight = run_scenario(base);
+    ScenarioConfig wide = base;
+    wide.end_lookahead = SimTime::from_us(100);
+    const ScenarioResult loose = run_scenario(wide);
+    INFO("windows: " << tight.windows << " at run-ahead 0, " << loose.windows << " at 100 us");
+    CHECK(tight.events == loose.events);
+    CHECK(loose.windows < tight.windows / 10);
+}
+
 TEST_CASE("a scenario link with no delay is refused instead of silently vanishing") {
     // Before the fix: `AtmBuilder::connect` discarded the kernel's refusal. With `partitions 1`
     // a delay-less link worked; with `partitions 2` the two ends landed in different partitions,

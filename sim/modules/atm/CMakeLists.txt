@@ -25,6 +25,7 @@ add_executable(netlab_atm_tests
     tests/atmnet.cpp
     tests/test_endtoend.cpp
     tests/test_determinism.cpp
+    tests/test_cost.cpp
     tests/test_ipoveratm.cpp
     tests/test_udpoveratm.cpp
     tests/test_scenario.cpp

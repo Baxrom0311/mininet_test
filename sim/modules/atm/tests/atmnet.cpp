@@ -28,7 +28,7 @@ std::string ScenarioResult::signature() const {
         for (const process::Sample& v : class_cell_cdv[i]) s += std::format("V{}@{}={:a};", i, v.time.ps(), v.value);
     }
     for (std::uint32_t b : switch_backlog) s += std::format("bl{};", b);
-    s += std::format("err={};lf={};", errors, link_failures);
+    s += std::format("err={};lf={};ev={};", errors, link_failures, events);
     return s;
 }
 
@@ -53,7 +53,10 @@ std::string ScenarioResult::full_signature() const {
 
 ScenarioResult run_scenario(const ScenarioConfig& cfg) {
     clear_atm_setups();
-    process::Network net({.seed = cfg.seed, .partitions = cfg.partitions, .threads = cfg.threads});
+    process::Network net({.seed = cfg.seed,
+                          .partitions = cfg.partitions,
+                          .threads = cfg.threads,
+                          .end_lookahead = cfg.end_lookahead});
     process::models::register_std_models(net.models());
     AtmBuilder b(net);
 
@@ -153,6 +156,9 @@ ScenarioResult run_scenario(const ScenarioConfig& cfg) {
     ScenarioResult r;
     r.errors = net.errors().size();
     r.link_failures = link_failures;
+    r.events = net.sim().events_executed();
+    r.windows = net.sim().windows_executed();
+    r.max_outbox = net.sim().max_outbox_events();
     r.late_cancels = net.late_cancels();
     for (int i = 0; i < nflows; ++i) {
         FlowResult fr;

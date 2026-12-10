@@ -45,6 +45,12 @@ struct ScenarioConfig {
     SimTime link_delay = SimTime::from_us(100);
     // Per-switch connection-lookup times. Zero by default, as the module's default is.
     SwitchDelays delays{};
+    // The kernel's run-ahead cap, through process::NetworkConfig::end_lookahead. The process
+    // module's default is zero, which makes the kernel run only SIMULTANEOUS events of different
+    // partitions concurrently - so a multi-threaded run of this module overlaps almost nothing.
+    // A positive value below the smallest cross-partition stream delay is what actually puts two
+    // partitions to work at the same time, and therefore what actually tests determinism.
+    SimTime end_lookahead{};
     std::vector<Flow> flows{Flow{}};
 };
 
@@ -77,6 +83,12 @@ struct ScenarioResult {
     // topology is not the one the configuration asked for.
     std::size_t link_failures = 0;
     std::uint64_t late_cancels = 0;
+    // Kernel counters. `events` is a property of the model and must not move with the partition
+    // count, so it is in the signature; `windows` and `max_outbox` are properties of the
+    // partitioning and are reported for the cost measurements instead.
+    std::uint64_t events = 0;
+    std::uint64_t windows = 0;
+    std::uint64_t max_outbox = 0;
 
     // Every statistic series the module registered, as `owner|name|index` -> samples, in a
     // deterministic order. This is what makes "every statistic, not just the summary" true:
