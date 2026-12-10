@@ -70,7 +70,7 @@ ValidationCase eth_switched_lan() {
     //                      the forwarded count is a sum over flows rather than one flow's count.
     //  data_rate_bps 1e7 - 10BaseT. At 10 Mbit/s the 1208-bit frame takes 120.8 us, so the two
     //                      transmission terms dominate the delay and a one-bit frame-geometry
-    //                      error is 1e-7 s - six orders of magnitude above the band.
+    //                      error is 1e-7 s - 3.3e6 times the 3e-14 band.
     //  link_delay_s 5e-7 - propagation on one link: 500 ns is about 100 m of copper at 2e8 m/s,
     //                      which is the 10BaseT segment limit. Non-zero on purpose, and the delay
     //                      contains exactly TWO of them, which is what distinguishes an
@@ -95,9 +95,16 @@ ValidationCase eth_switched_lan() {
                       {"start_s", 5.0},
                       {"service_rate_pps", 500000.0}};
     // Ten widely separated seeds, the same list as the coax case and the same list on the
-    // reference side, so the two samples are paired. The operating point is deterministic on both
-    // sides - constant interarrivals, no contention, no queueing - so the seeds are there to
-    // PROVE that (all ten identical) rather than to average anything.
+    // reference side, so the two sets of runs are paired. They are NOT ten replications, and that
+    // is measured: the ten reference exports are byte-identical below their provenance header and
+    // all ten of our runs produce 950166 events and an identical statistic listing, so the seed
+    // reaches nothing either side samples and each side carries ONE distinct observation
+    // reproduced ten times. The ten runs therefore buy reproducibility of both pipelines end to
+    // end, not a confidence interval - this case claims none, and its verdict is one comparison of
+    // two deterministic numbers against an arithmetic band. See sim/docs/validation.md section 6,
+    // the `meta seed-sensitivity` line of opnet.ref, and the test in tests/test_cases.cpp that
+    // keeps the ten samples bit-identical so a recapture with real spread cannot inherit this
+    // claim.
     c.seeds = {1, 9001, 17001, 25001, 33001, 41001, 49001, 57001, 65001, 73001};
     // The window is deliberately offset off the source write instants, which is the rule
     // sim/docs/validation.md section 8 step 4 took out of the coax capture: a window edge that

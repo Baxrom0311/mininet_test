@@ -596,9 +596,10 @@ Caveats recorded in the reference files themselves:
 ### The second simulator-vs-simulator comparison: a switched LAN
 
 `eth-switched-lan`, captured 2026-12-10. Ten seeds on each side (1, 9001, 17001, ..., 73001 - the
-same list, so the samples are paired), window [10.0005, 100.0005) s, our side through
-`EthBuilder`, the reference side through `-probe NLSW-lan4` with `capture mode "normal"` on every
-probe:
+same list, so the runs are paired), window [10.0005, 100.0005) s, our side through `EthBuilder`,
+the reference side through `-probe NLSW-lan4` with `capture mode "normal"` on every probe. What
+the ten seeds are, and are not, is measured below: at this operating point the seed is **inert**,
+so they are ten reproductions of one observation, not ten replications.
 
 | statistic | reduction | reference | ours | difference | band | verdict |
 |---|---|---|---|---|---|---|
@@ -610,9 +611,39 @@ probe:
 | `sw.eth_switch` `Bridge.Traffic Forwarded (bits/sec)` | sum/time | 483200 | 483200 | 0, bit-identical | 4.832e-7 | pass |
 
 Both sides are deterministic again - all ten runs of each give the same number to the last bit -
-so the verdict takes the exact branch (`|d| <= Delta`) and no t-test is involved. **No compared
-number disagrees**, five of the six are bit-identical, and what the six together pin is the part of
-the stack the coax case cannot reach: the store-and-forward delay (two transmissions, two
+so the verdict takes the exact branch (`|d| <= Delta`) and no t-test is involved.
+
+**The ten seeds are not ten replications, and that is measured rather than argued.** Stripping the
+provenance header from the ten reference staging files leaves ten byte-identical bodies - one md5
+for all ten, every sample line of all six vectors included - and the files differ only in the
+seed, the date and the seed inside the recorded command. On our side the ten runs are identical in
+the same strong sense: 950166 events each, and `netlab-validate run-stats eth-switched-lan --seed
+<s>` prints a byte-identical statistic listing for every one of the ten. So the seed reaches
+nothing either side samples, and the honest statement of the sample size is **one distinct
+observation per side, reproduced ten times**. What the ten runs establish is that the two
+pipelines are reproducible end to end (the same scenario, converter, parser and reduction, ten
+times); what they cannot establish is any confidence interval, and the case claims none - the
+verdict is a single comparison of two deterministic numbers against a band derived from
+arithmetic. `opnet.ref` carries that statement as a `meta seed-sensitivity` line, and
+`test_cases.cpp` pins it in both directions: every statistic's ten samples must stay bit-identical,
+and the meta line must be there, so a recapture that produced real spread would force the claim to
+be rewritten instead of quietly inheriting this one. The harness's rule (section 2) is satisfied -
+n >= 2 with zero variance on both sides takes the exact branch - and it is satisfied for the right
+reason, not by accident.
+
+**Six statistics, but not six independent numbers.** Each of the six is measured on a different
+object and reaches a different code path, which is the point of comparing all six; but as
+*numbers* the reference values carry two independent scales, one time and one rate. 244.6 us is
+the time. The other five are 400 frames/s through the switch times a known constant: 1000 bits at
+the station MACs (100 kbit/s offered and 100 kbit/s received), 1208 at the port MAC (120.8
+kbit/s), 1 and 1208 at the bridge (400 /s and 483.2 kbit/s). The case's own tests assert those
+ratios on the reference's numbers (1208/1000 and 1208 to within 1e-12), so the relations are
+checked rather than assumed - and the claim to make from the table is "six statistics on five
+objects agree, and they are consistent with one frame rate and one delay", not "six independent
+quantities agree".
+
+**No compared number disagrees**, five of the six are bit-identical, and what the six together pin
+is the part of the stack the coax case cannot reach: the store-and-forward delay (two transmissions, two
 propagations and exactly one relay service time: 244.6 us, and a cut-through or a per-hop delay
 would be 121.3 us), that a bridge port does **not** restart the delay statistic, that `Load` counts
 a payload at the station MAC and a whole frame at the switch's egress port MAC (the ratio
@@ -648,6 +679,13 @@ defect of ours against our own spec, which already asks for the extra zero. That
 time the *shape* of a statistic disagreed while every reduction the case compares agreed, which is
 the lesson of E-V5 repeating itself: a capture should always be read as a series before it is
 reduced.
+
+**And a third one, smaller still**: their station and switch-port MAC rate vectors end with a pair
+of zeros at exactly `t = duration` and ours end at the last real write (issue **E-V8**). It is
+outside the half-open window and inert for every reduction here; one extra VM batch of two 10 s
+runs showed that it is an end-of-run flush of those statistics and not an artefact of the 100 s
+run geometry, and that the bridge's own rate statistics do not do it. With E-V7's extra row it
+accounts for every row of difference between the two sides' series, with nothing left over.
 
 **What this case does NOT compare, measured rather than assumed.**
 `Bridge.Traffic Filtered (packets)` is registered by both sides (identically named, local, on the

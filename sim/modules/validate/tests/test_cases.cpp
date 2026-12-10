@@ -349,6 +349,32 @@ TEST_CASE("the switched-LAN case's captured reference is paired with our seeds a
         }
     }
 
+    // The seed is INERT in this scenario, and that is a measurement rather than a hope: the ten
+    // staging exports are byte-identical below their provenance header, so the file carries one
+    // distinct observation reproduced ten times and not ten independent replications. What that
+    // looks like here is zero spread on every statistic. Pinned, in both directions:
+    //
+    //   * every statistic's ten samples must be bit-identical - if a recapture ever produced real
+    //     spread, the case's claim (an exact comparison against an arithmetic band, no t-test, no
+    //     confidence interval) would no longer be the right one and this test says so;
+    //   * the reference file must carry the `seed-sensitivity` meta line that states it, so the
+    //     numbers cannot be read as ten replications by someone who only has the file.
+    for (const auto& t : c->stats) {
+        const std::string key = t.key.to_string();
+        INFO(key);
+        const ReferenceEntry* e = bundle->opnet->find(key);
+        REQUIRE(e != nullptr);
+        REQUIRE(e->samples.size() == c->seeds.size());
+        for (const auto& [seed, v] : e->samples) {
+            INFO("seed " << seed);
+            CHECK(v == e->samples.front().second);
+        }
+    }
+    const std::string seed_note = bundle->opnet->meta_value("seed-sensitivity");
+    INFO(seed_note);
+    CHECK(seed_note.find("MEASURED") != std::string::npos);
+    CHECK(seed_note.find("not ten independent replications") != std::string::npos);
+
     // The two structural statements of the case, asserted on the REFERENCE's own numbers rather
     // than on ours: the frame carries the 208-bit MAC header across the bridge and not into the
     // station's Load, and the bridge forwards one unchanged copy of each frame.

@@ -16,6 +16,7 @@ meta command cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A
 meta captured-by ~/netlab-oracles/opnet/ema/capture-eth-switched-lan.sh (the same commands fetch_reference.sh builds, in vector_data mode unclipped, submitted as ONE VM batch per seed because the poller is shared with other agents) then netlab-validate parse-export
 meta statistic-selection probe NLSW-lan4
 meta case-duration 100.000500 s
+meta seed-sensitivity MEASURED: the ten staging exports are byte-identical below their provenance header (one md5 for all ten) and differ only in the seed, the date and the seed inside the recorded command. The seed reaches nothing this scenario samples, so this file carries ONE distinct observation reproduced ten times, not ten independent replications; it supports no confidence interval and the case claims none. Our side is the same: all ten seeds give 950166 events and an identical statistic listing.
 
 value "(global)|Ethernet.Delay (sec)|mean" 0.00024459999999876112
 sample "(global)|Ethernet.Delay (sec)|mean" 1 0.00024459999999876112

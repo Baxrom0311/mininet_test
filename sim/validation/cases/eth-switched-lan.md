@@ -40,14 +40,14 @@ definition would change if the format grew one.
 | parameter | value | why |
 |---|---|---|
 | `stations` | 4 | the four-port switch node model is the smallest one that gives **two independent station pairs**. One pair would make the per-port load and the bridge's forwarded count the same number measured twice; two pairs make the forwarded count a sum over flows, so a bridge that dropped or duplicated one flow would show there and not in the station statistics. Four is also the port count `EthBuilder::add_switch` reproduces most faithfully (P0 at the process model's default Fast Start Mode, P1..P3 explicitly Disabled, exactly as the reference node model's port rows). |
-| `data_rate_bps` | 1e7 | 10BaseT. At 10 Mbit/s the 1208-bit frame takes 120.8 us, so the two transmission terms dominate the delay and one bit of frame-geometry error is 1e-7 s - seven orders of magnitude above the band. |
+| `data_rate_bps` | 1e7 | 10BaseT. At 10 Mbit/s the 1208-bit frame takes 120.8 us, so the two transmission terms dominate the delay and one bit of frame-geometry error is 1e-7 s - 3.3e6 times the band, which is where the sharpness of the delay comparison comes from. |
 | `link_delay_s` | 5e-7 | propagation on **one** link. 500 ns is about 100 m of copper at 2e8 m/s, which is the 10BaseT segment limit, so the value is physical rather than arbitrary. Non-zero on purpose, and the end-to-end delay contains exactly **two** of them: that factor of two is what distinguishes an end-to-end delay from a one-hop one, and it is the thing a store-and-forward model can get wrong. |
 | `payload_bits` | 1000 | above the 512-bit minimum frame, so no padding is involved and the frame on the wire is exactly `payload + 208` bits, preamble included. It is also the coax case's payload, which makes the two delays directly comparable: 121.05 us for one hop over a bus, 244.6 us for two hops through a switch. |
 | `interval_s` | 0.01 | 100 frames/s per station, 400 frames/s through the switch - 4.8 % of one port. More importantly `interval / stations` = 2.5 ms per slot against a switch residence time of 244.6 us, so the relay is never busy when a frame arrives and no output port ever queues. |
 | `start_s` | 5.0 | **past the spanning tree.** With `Switch Sim Efficiency` enabled - the default on both sides - the forward delay is 2 s and a port whose Fast Start Mode is Disabled reaches Forwarding after two of them, so P1..P3 forward from about 4 s. A generator that started earlier would have its first frames filtered by a Listening or Learning port, which is a transient the case does not want in the window. Station *i* starts one slot later than station *i-1*, which is what staggers the four flows. |
 | `service_rate_pps` | 500000 | the bridge's `Packet Service Rate`, the default of the reference node model and of our `BridgeConfig`. It is a *parameter of the case* rather than an implicit default because the end-to-end delay contains exactly one service time (2 us of the 244.6 us), so the number has to be justified on both sides; the runner writes it onto the dispatch explicitly, so an edit to the parameter reaches the model instead of being silently ignored. |
 | `warmup_s` / `duration_s` | 10.0005 / 100.0005 | the warm-up has to clear two transients, and the second one is the easy one to miss: the **first frame of each pair is flooded**, because the bridge has not learned its destination yet (s0's frame at 5.0 s and s2's at 5.005 s), and a flooded frame costs three forwarded copies instead of one. Measured on a short variant whose warm-up was 5.0005 s - past the first flood but not the second - the bridge's forwarded frame rate reads 400.2 instead of 400 and port 1's load 120920.8 instead of 120800. 6.0005 s already clears both; 10.0005 s is the margin. Beyond that, the measurement window `[10.0005, 100.0005)` holds 9000 frames per station - 36000 compared delay samples - which is plenty for an exact quantity. Both ends are **offset by 0.0005 s off the sources' write instants**, which is the rule the coax capture produced (`sim/docs/validation.md` section 8, step 4): station *i* writes at `5.0 + 0.0025 i + 0.01 k`, so the nearest write instant to either edge is 500 us away, against a measured reference clock drift of 0.2 ps. The two ends are offset by the *same* amount, so the window length stays a whole number of intervals (90 s = 9000 of them) and the four sums stay exact. |
-| `seeds` | 1, 9001, 17001, ..., 73001 | ten widely separated seeds, the same list as the coax case and the same list on the reference side, so the replications are paired. The operating point is deterministic, so they are there to *prove* that (all ten come out identical on each side) rather than to average anything. Separated rather than consecutive because the reference simulator's seed stream was checked for an ordering effect on 2026-12-10 (`sim/docs/validation.md` section 12) and this is the form that check settled on. |
+| `seeds` | 1, 9001, 17001, ..., 73001 | ten widely separated seeds, the same list as the coax case and the same list on the reference side, so the runs are paired. **They are not ten replications, and that is MEASURED rather than assumed:** below their provenance header the ten reference staging exports are byte-identical - one md5 for all ten, every sample line of all six vectors included - and differ only in the seed, the date and the seed inside the recorded command; on our side all ten give 950166 events and a byte-identical `run-stats` listing. The seed reaches nothing either side samples, so each side carries **one distinct observation reproduced ten times**. What the ten runs buy is end-to-end reproducibility of both pipelines; what they cannot buy is a confidence interval, and this case claims none (see "The reference side" below). Separated rather than consecutive because the reference simulator's seed stream was checked for an ordering effect on 2026-12-10 (`sim/docs/validation.md` section 12) and this is the form that check settled on. |
 | `partitions` / `threads` | 1 / 1 | **a deliberate choice with a cost, and it is not "the model cannot be cut".** It can: the switch's modules share the bridge's state cells and must stay together, but a full-duplex point-to-point link may cross a partition, and the runner does place station *i* on partition `i % partitions`. What makes a cut pointless here is the *lookahead*: the only inter-partition path is a 500 ns link, so a conservative engine would pay about 180 million barriers over the 90 s window to produce numbers that are bit-identical by construction. The cut is therefore exercised by `netlab-validate determinism` on this case (which is where a partitioning bug would show) and not by the suite, which runs the case once. |
 
 ## Why this operating point and not a loaded one
@@ -92,6 +92,17 @@ the model extended first and is not simply a parameter change.
 `sim/modules/validate/tests/test_cases.cpp` recomputes all six from the case's parameters, so the
 checked-in `analytic.ref` cannot drift away from its stated derivation, and the delay's band is
 pinned there to `2 * ulp(duration_s)`.
+
+**Six statistics, two independent scales - say it that way and not "six independent quantities".**
+Every one of the six is measured on a different object and reached through a different code path,
+which is why all six are worth comparing: the sending MAC, the receiving MAC, a switch port MAC and
+the bridge's relay are four different pieces of model, and a defect in any one of them shows in its
+own row and nowhere else. But as *numbers* the six carry one time and one rate: 244.6 us, and 400
+frames/s through the switch times a constant that is known in advance (1000 bits at the station
+MACs, 1208 at the port MAC, 1 and 1208 at the bridge). The case's tests assert those ratios on the
+**reference's** own numbers (1208/1000 and 1208 to 1e-12), so the relations are checked rather than
+assumed - but a reader should take the table to say "six statistics on five objects agree, and they
+are consistent with one frame rate and one frame delay", not "six independent measurements agree".
 
 ## What is deliberately NOT compared, and why
 
@@ -147,6 +158,20 @@ sum of 0; reading the two dispatch models side by side says theirs writes zeros 
 non-dropping paths as well, so the two shapes are expected to agree, but expected is not measured
 and this case does not claim it.)
 
+**The last sample of each MAC rate vector.** The reference's station and switch-port MAC rate
+vectors (`s0.mac` and `sw.mac_1` `Ethernet.Load (bits/sec)`, `s1.mac`
+`Ethernet.Traffic Received (bits/sec)`) end with **two rows of value 0 at exactly `t = duration`**
+and ours end at the last real write - 19004, 28505 and 19008 value rows against our 19002, 19002
+and 19006. The global delay and both `Bridge.Traffic Forwarded` rate vectors have no such pair
+(38001 and 76010 on both sides). It is issue **E-V8** in `sim/docs/ethernet.md`, measured there to
+be an end-of-run flush of those statistics rather than an artefact of the run length, and it is
+**inert for every reduction this case declares**: the window `[10.0005, 100.0005)` is half-open at
+the top, so those rows are outside it, and the in-window counts then match exactly on five of six
+(36000, 18000, 18000, 72000, 72000; the sixth is E-V7's 27000 against 18000). It is **not** inert
+for `last` or `time-average`, which by `sim/docs/validation.md` section 1 deliberately do look at a
+sample sitting exactly on `duration`, so a future case must not reduce one of these statistics that
+way over a window ending at the run length and read the result as a traffic difference.
+
 **`Ethernet.Traffic Received (bits/sec)` is compared with `sum-per-time` and that is not an
 accident.** The same capture showed that its *series* disagrees: three rows per received frame on
 the reference side against our two (issue **E-V7** in `sim/docs/ethernet.md`). `sum` and
@@ -171,7 +196,15 @@ on its side, and all six agree:
 
 Every one of the ten runs on each side gives the same number to the last bit - zero spread on
 *both* sides - so the verdict takes the exact branch of the rule (`|d| <= Delta`) and no t-test is
-involved. The band argument was written before the capture and is not revisited by it: the five
+involved. **What the zero spread is, exactly:** the seed is inert here, measured as described in
+the `seeds` row above, so the ten runs are one observation reproduced ten times on each side rather
+than ten draws from a distribution with a very small variance. The distinction matters for what may
+be claimed: this capture supports **no** confidence interval on either side and the case states
+none; the whole weight of the verdict is on one comparison of two deterministic numbers against a
+band that comes from arithmetic. The ten runs are still worth their cost - they are what shows the
+reference pipeline (scenario, run, six conversions, parser, reduction) to be reproducible end to
+end, which is the failure mode that would otherwise be invisible - but they are not ten
+independent confirmations of the model. The band argument was written before the capture and is not revisited by it: the five
 rate statistics are integer counts of integer bit totals over a window that is a whole number of
 picoseconds, so their bands only absorb the export's formatting, and the delay's 3e-14 s is
 `2 x ulp(duration_s)`, which the measured 1.2e-15 s clears by 24.6x. What the capture *added* to
