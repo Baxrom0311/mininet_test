@@ -587,3 +587,15 @@ already refuses a zero-delay cross-partition stream (`KpError::CrossPartition`) 
 channels: the only shared mutable state the module touches is the `Network`'s log and error
 vectors, which are mutex-protected and canonically sorted by `(time, module, sequence)` on
 readout.
+
+Two more that were worth checking because they are easy to get wrong here. The policer's `double`
+arithmetic is not an accumulation: `Bc` and `Be` are doubles because the reference's attributes
+are (section 4), but the bit usage counter itself is a `std::uint64_t`, and every use is a single
+exact-integer-to-double conversion followed by one comparison, so there is nothing for an
+evaluation order to drift. And the module never writes a packet id into a statistic, a log line or
+a decision — `PacketIdGenerator` reaches only `formats::make_frame`, which stamps a new frame and
+returns it. That matters more than it looks: the kernel gives each partition its own generator
+seeded from the partition number, so packet ids *are* partition-dependent by design, and a digest
+or a verdict that touched one would fail across partitionings for a reason that is not a bug.
+`tests/test_review_determinism.cpp` deliberately leaves the receive log's `id` field out of its
+IP-over-FR digest for the same reason.
