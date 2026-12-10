@@ -57,18 +57,28 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
 # compared nothing at all. The number is the total of the ready cases' statistics:
 #   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4
-#   + tcp-transfer 7 = 19.
+#   + tcp-transfer 8 = 20.
 # Adding a ready case (or a statistic to one) means raising it, which is the point.
-# tcp-transfer contributes all 7 of its statistics since 2026-12-10: three of them have a closed
-# form and four do not, and the four that do not are compared against the reference simulator's
-# own captured numbers (`opnet.ref`), which is also why the case went from 3 to 7 rather than to 4.
+# tcp-transfer contributes all 8 of its statistics since 2026-12-10: three of them have a closed
+# form and five do not, and the five that do not are compared against the reference simulator's
+# own captured numbers (`opnet.ref`), which is also why the case went from 3 to 8 rather than to 4.
+#
+# This number counts COMPARISONS, not independent evidence, and for tcp-transfer the two differ:
+# `client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time` is reduced from the same samples as
+# `client.tcp|TCP.Traffic Received (bytes)|sum` on both sides (both models write the byte count
+# and then a 0.0 into the rate statistic), so it is identically the byte sum divided by the
+# window length and cannot disagree unless the byte sum already does. Its eight comparisons are
+# therefore six independent quantities: the 584008-byte stream (counted at both ends, which is
+# the case's losslessness statement), the 405-segment count, the highest sequence number of that
+# same series, the peak congestion window, the TCP-level duration and the response time. Raise
+# the number when a statistic is added; do not read it as a count of independent agreements.
 add_test(NAME netlab_validate_suite
   COMMAND netlab-validate run
           --reference-root "${NETLAB_VALIDATE_REFERENCE_DIR}"
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          --require-pass 19)
+          --require-pass 20)
 # The server is shared by many agents, so the wall-clock budget is generous: the suite itself runs
 # in about 90 s on an idle machine.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)

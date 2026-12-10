@@ -674,7 +674,12 @@ ValidationCase tcp_transfer() {
                "This is the throughput of the WINDOW, not of the connection: the connection's own average rate is "
                "file bytes / response time and is compared through the response time below. Note that our side "
                "writes this statistic as the value followed by an extra 0.0 sample, as the reference model does, so "
-               "the sum is unaffected. " +
+               "the sum is unaffected. IT IS NOT INDEPENDENT EVIDENCE: both models write the byte count into this "
+               "statistic and into `TCP.Traffic Received (bytes)` from the same place, so this reduction is "
+               "identically that statistic's sum divided by the window length on both sides and cannot disagree "
+               "unless the byte sum already does. It is a formatting check on the same samples - that a rate "
+               "statistic written as value-then-zero reduces the way both models intend - and the case's eight "
+               "comparisons are therefore six independent quantities, not eight. " +
                    kBandNote),
         target("server.tcp", "TCP.Load (bytes)", Reduction::Sum, "bytes the server handed to TCP", "bytes",
                EquivalenceBand{.absolute = 0.5}, "...server.TCP.Load (bytes)",
@@ -698,6 +703,31 @@ ValidationCase tcp_transfer() {
                "one segment and accepts nothing else. This is the discrete test of the send path - segmentation, "
                "the handshake, the delayed-ACK clock and the close all contribute to it, and no two of them can "
                "cancel. " +
+                   kBandNote),
+        // ---- the LAST sequence number of that same series -------------------------------------
+        // `count` is the one reduction of this series that cannot see WHICH sequence numbers the
+        // segments carried, and the first review of this case found a real disagreement hiding
+        // there: our last segment's sequence number was one higher than the reference's, on both
+        // connections and on every seed, because the reference turns a pure acknowledgement
+        // offered one past an unacknowledged FIN back into that FIN and we did not (issue 16 of
+        // sim/docs/tcp.md). So the series is now compared through a reduction that CAN see it.
+        // `max` is that reduction: the series is monotonically non-decreasing here apart from
+        // the handshake, so its maximum is the highest sequence number the server ever put on
+        // the wire - the initial sequence number plus every byte and every control that occupied
+        // sequence space - and it moves by one if a single segment is numbered differently.
+        target("server.tcp", "TCP Connection.Sent Segment Sequence Number [1]", Reduction::Max,
+               "highest sequence number the server sent", "bytes", EquivalenceBand{.absolute = 0.5},
+               "...server.TCP Connection.Sent Segment Sequence Number <Conn 1 [Ftp]: (Port 20) <-> "
+               "Logical_Network_client (Port 1024)>",
+               "The highest sequence number the server put on the wire: 840360 on both sides, which is its initial "
+               "sequence number 256351 plus the 584008 bytes of the stream plus the SYN - and NOT one more for the "
+               "FIN, because the last segment of the close repeats the FIN's own sequence number rather than "
+               "advancing past it. A whole number on both sides, so the band is half a unit: it refuses a "
+               "difference of one sequence number and accepts nothing else. It is reduced from the SAME samples as "
+               "the segment count above and is not a second measurement of the count - it is the measurement of a "
+               "different property of the same series, and the one the count is blind to. Both are needed: the "
+               "count sees a segment that should not exist, the maximum sees a segment numbered wrongly, and "
+               "neither sees the other. " +
                    kBandNote),
         // ---- the peak congestion window -------------------------------------------------------
         target("server.tcp", "TCP Connection.Congestion Window Size (bytes) [1]", Reduction::Max,
@@ -745,11 +775,13 @@ ValidationCase tcp_transfer() {
                "transport interface yet. There is no closed form; the analytic file carries a two-sided bound. "
                "THE BAND, 10 us, IS SIZED FROM THE ONE NON-CORRESPONDENCE THIS CASE CANNOT REMOVE, not from the "
                "arithmetic: their generic server spends `1e-6 s per byte of the file` plus a small overhead "
-               "before it hands the data to TCP, and that overhead is a draw of their generator - measured at "
-               "1.0887e-6 s with a spread of 1.4e-7 s over the ten seeds. Our side reproduces the 0.584 s but "
+               "before it hands the data to TCP, and that overhead is a draw of their generator - MEASURED over "
+               "the ten captured runs, as their response time minus ours: mean 1.000e-6 s, range 8.94e-7 .. "
+               "1.17e-6 s (2.81e-7 s wide), sd 8.31e-8 s. Our side reproduces the 0.584 s but "
                "deliberately not the overhead, because inventing a distribution for it would be modelling their "
                "random number stream rather than their protocol. So the two response times differ by that "
-               "overhead by construction, the band is ten times it, and the quantity that is free of it - the "
+               "overhead by construction, the band covers its mean 10.0x and its largest observed draw 8.5x, and "
+               "the quantity that is free of it - the "
                "TCP-level duration above - carries a band 1e5 times tighter. Sizing a band from a known "
                "non-correspondence is only honest when the non-correspondence is MEASURED and named, which is "
                "what this paragraph is."),

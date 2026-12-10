@@ -828,13 +828,20 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 19`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 20`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
 twelve passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. Nineteen is the total of the five ready cases' statistics (2 + 4 + 4 + 2 + 7); adding a ready
+all. Twenty is the total of the five ready cases' statistics (2 + 4 + 4 + 2 + 8); adding a ready
 case, or a statistic to one, means raising it.
+
+It counts **comparisons, not independent agreements**, and the two are not the same number: a
+case may compare two reductions that are each other's arithmetic image. `tcp-transfer` does -
+its window throughput is its byte sum divided by the window length, reduced from the same
+samples on both sides - so its eight comparisons are six independent quantities. Both numbers
+are worth stating when a case's verdict is quoted; the gate needs the first and a reader of the
+verdict needs the second.
 
 The suite's cost is dominated by two cases: M/M/1 (20 seeds x 2000 simulated seconds) and, since
 the coax case was paired with its ten captured reference runs, `eth-coax-bus-csmacd`
