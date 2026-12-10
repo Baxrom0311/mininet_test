@@ -357,7 +357,10 @@ the whole 100 s run has the same delay.
 
 Both numbers are kept: `~/netlab-oracles/opnet/ema/refroot/udp-app-throughput/staging-ripdefault/`
 is the ten-seed capture WITH the default routing protocol, so the 0.5778 bytes/s can be reproduced
-without a VM, and the decision can be re-examined without taking anyone's word for it.
+without a VM, and the decision can be re-examined without taking anyone's word for it. Parsing the
+two captures and diffing the result is the check that the override changed nothing else: the two
+reference files differ in **exactly one line**, the `server.udp` value, and agree on the other
+eight statistics and on both delays to the last bit.
 
 ### What the capture confirmed about the layers underneath, independently
 
