@@ -39,6 +39,13 @@ public:
     // A switch node: one node holding one `fr_switch` module with `cfg.port_count` ports.
     process::ObjId add_switch(const std::string& node_name, const SwitchConfig& cfg, std::uint32_t partition = 0);
 
+    // The same two, as a module inside a node somebody else built - which is how an FR access
+    // device joins a router node that already holds its IP layer.
+    process::ObjId attach_access(process::ObjId node, const std::string& module_name, const AccessConfig& cfg,
+                                 std::int32_t port_count, std::uint32_t partition = 0);
+    process::ObjId attach_switch(process::ObjId node, const std::string& module_name, const SwitchConfig& cfg,
+                                 std::uint32_t partition = 0);
+
     // Joins port `a_port` of module `a` to port `b_port` of module `b`, in both directions,
     // with `delay` of propagation each way. A link between two partitions needs delay > 0,
     // which is the kernel's lookahead; the builder refuses a zero-delay cross-partition link

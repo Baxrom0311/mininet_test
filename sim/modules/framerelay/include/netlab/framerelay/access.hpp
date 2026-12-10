@@ -65,6 +65,10 @@ public:
     const PolicerCounters& policer_counters(std::size_t pvc) const;
     const Policer* policer(std::size_t pvc) const;
     std::uint64_t frames_without_pvc() const { return no_pvc_; }
+    // The configuration the model read out of its own attribute tree in `init`. The attribute
+    // accessors only resolve inside a simulation context, so this is how a test sees what a
+    // model file or a builder call actually produced.
+    const AccessConfig& config() const { return cfg_; }
 
 private:
     struct PvcState {

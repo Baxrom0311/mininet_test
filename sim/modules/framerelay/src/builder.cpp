@@ -29,37 +29,47 @@ Builder::Builder(Network& net) : net_(net) { register_models(net_); }
 
 ObjId Builder::add_access(const std::string& node_name, const AccessConfig& cfg, std::int32_t port_count,
                           std::uint32_t partition) {
-    if (port_count < 1) port_count = 1;
     auto node = net_.add_node(node_name, partition);
     if (!node) return kInvalidObjId;
+    return attach_access(*node, "fr", cfg, port_count, partition);
+}
+
+ObjId Builder::attach_access(ObjId node, const std::string& module_name, const AccessConfig& cfg,
+                             std::int32_t port_count, std::uint32_t partition) {
+    if (port_count < 1) port_count = 1;
     ModuleAttrs attrs;
     attrs.process_model = std::string(kModelAccess);
     attrs.subqueues = static_cast<std::uint32_t>(port_count);
-    auto mod = net_.add_module(*node, "fr", ModuleKind::Queue, attrs);
+    auto mod = net_.add_module(node, module_name, ModuleKind::Queue, attrs);
     if (!mod) return kInvalidObjId;
     apply_config(net_, *mod, cfg);
-    mods_[*mod] = ModuleRec{*node, 1, port_count, partition};
+    mods_[*mod] = ModuleRec{node, 1, port_count, partition};
     return *mod;
 }
 
 ObjId Builder::add_switch(const std::string& node_name, const SwitchConfig& cfg, std::uint32_t partition) {
-    const std::int32_t ports = cfg.port_count < 1 ? 1 : cfg.port_count;
     auto node = net_.add_node(node_name, partition);
     if (!node) return kInvalidObjId;
+    return attach_switch(*node, "fr_switch", cfg, partition);
+}
+
+ObjId Builder::attach_switch(ObjId node, const std::string& module_name, const SwitchConfig& cfg,
+                             std::uint32_t partition) {
+    const std::int32_t ports = cfg.port_count < 1 ? 1 : cfg.port_count;
     ModuleAttrs attrs;
     attrs.process_model = std::string(kModelSwitch);
     attrs.subqueues = static_cast<std::uint32_t>(ports);
     // The switch's own threshold ladder discards well before the hard capacity is reached; the
     // capacity is set anyway so that a misconfigured ladder cannot grow a buffer without bound.
     attrs.bit_capacity = cfg.buffer_capacity_bits;
-    auto mod = net_.add_module(*node, "fr_switch", ModuleKind::Queue, attrs);
+    auto mod = net_.add_module(node, module_name, ModuleKind::Queue, attrs);
     if (!mod) return kInvalidObjId;
     SwitchConfig applied = cfg;
     applied.port_count = ports;
     if (applied.port_rate_bps.empty())
         applied.port_rate_bps.assign(static_cast<std::size_t>(ports), applied.default_rate_bps);
     apply_config(net_, *mod, applied);
-    mods_[*mod] = ModuleRec{*node, 0, ports, partition};
+    mods_[*mod] = ModuleRec{node, 0, ports, partition};
     return *mod;
 }
 

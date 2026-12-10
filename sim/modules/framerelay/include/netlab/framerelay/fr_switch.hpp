@@ -76,6 +76,9 @@ public:
     const SwitchCounters& counters() const { return c_; }
     const SwitchTable& switch_table() const { return table_; }
     bool congested(std::int32_t port) const;
+    // The configuration the model read out of its own attribute tree in `init`; see the note on
+    // `FrAccess::config`.
+    const SwitchConfig& config() const { return cfg_; }
 
 private:
     // executives

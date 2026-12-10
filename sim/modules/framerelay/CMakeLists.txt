@@ -29,6 +29,9 @@ add_executable(netlab_framerelay_tests
   tests/test_ip_over_fr.cpp
   tests/test_registration.cpp
   tests/test_determinism.cpp)
-target_include_directories(netlab_framerelay_tests PRIVATE tests)
+# tests/test_ip_over_fr.cpp builds its IP routers with the ip module's own header-only test
+# topology helper, so the IP half of that test is the one the ip module is itself tested against
+# rather than a second copy of it. Nothing outside that one include path is shared.
+target_include_directories(netlab_framerelay_tests PRIVATE tests ../ip/tests)
 target_link_libraries(netlab_framerelay_tests PRIVATE netlab_framerelay netlab_ip Catch2::Catch2WithMain)
 add_test(NAME netlab_framerelay_tests COMMAND netlab_framerelay_tests)
