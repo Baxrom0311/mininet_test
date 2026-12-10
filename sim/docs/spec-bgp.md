@@ -2659,8 +2659,29 @@ suppress it. All **VERIFIED** `[sup.c]` line 3692, read in full. The steps run i
 ### 11.3 Next-hop-self
 
 Controlled by `BGPC_CONN_AF_FLAG_NHS` per connection per family, tested with
-`bgp_conn_nhs_is_enabled(conn, family)`. The three symbol-map values are
-`BGPC_NEXT_HOP_SELF_DEFAULT` (0), `_ENABLED` (1), `_DISABLED` (2). **VERIFIED** `[bgp.h] [defs.h]`.
+`bgp_conn_nhs_is_enabled(conn, family)`. **VERIFIED** `[bgp.h] [defs.h]`.
+
+The flag is set in exactly one place, when the connection's per-family record is built, and the
+resolution has only two levels -- the **router-level** `Next Hop Self` attribute is never read at
+all:
+
+```
+resolved = per-neighbour-per-family "Next Hop Self"        # -1 "Not Configured" means unresolved
+if resolved:
+    if next_hop_self != 0: flags |= BGPC_CONN_AF_FLAG_NHS   # ANY non-zero value, see below
+else if the neighbour-level attribute exists:
+    if next_hop_self == 1: flags |= BGPC_CONN_AF_FLAG_NHS   # only the exact "Enabled"
+```
+
+The attribute's symbol map is `Not Configured` = −1 (per family / per neighbour only), `Disabled` =
+0, `Enabled` = 1, `Disable Inherited` = 2, with the per-family and per-neighbour default
+`Not Configured` and the router-level default `Disabled`. Two things follow, both recorded in
+§18.5: the per-family test is "non-zero", so **`Disable Inherited` turns next-hop-self ON**, and the
+reference carries an admission next to it that the symbol is not handled; and the three macros
+`BGPC_NEXT_HOP_SELF_DEFAULT` (0), `_ENABLED` (1), `_DISABLED` (2) that the header defines are **dead
+code** whose names do not line up with that map -- its 2 is `Disable Inherited`, not `Disabled`.
+**VERIFIED** `[bgp.c]` (the only two `next_hop_self` reads in the model) and the attribute records
+of `[bgp.m]` (router level and address-family level, symbol values decoded).
 
 The effective rule, from step 8 above: **the NEXT_HOP is always rewritten on an eBGP session, always
 rewritten for locally originated routes, and rewritten on an iBGP session only if next-hop-self is
@@ -3369,7 +3390,7 @@ verified the slot layout by hand against `xxd` for `Hold Timer`, `Keep Alive Tim
 | `Cluster ID` | symbolic/address | **Not Configured** | setting it makes the node a route reflector |
 | `Client-to-Client Reflection` | symbolic | **Enabled** | symbol map Enabled / Disabled |
 | `Send-Community` (router level) | symbolic | **None** | symbol map None / Both / Standard / Extended |
-| `Next Hop Self` (router level) | symbolic | **Disabled** | symbol map Disabled / Enabled / Disable Inherited |
+| `Next Hop Self` (router level) | symbolic | **Disabled** (0) | symbol map Disabled = 0 / Enabled = 1 / Disable Inherited = 2. **Never read by either process model**: next-hop-self is resolved per neighbour per family with the neighbour-level value as the only fallback (§11.3), so this row belongs with §15.1.1 |
 | `Default Metric` (router level) | symbolic/integer | **Not Configured** | |
 | `Failure Detection Mode` | symbolic | **Fast External Fallover** | symbol map `Not Configured` / `Fast External Fallover` / `Timer Triggered`; `BGPC_FAST_EXTERNAL_FALLOVER` = 0 is the first symbol's value, so **fast external fallover is on by default**. Read once per node from the global-properties object and copied to every connection as `BgpT_Conn_Info.fast_external_fallover = (mode == BGPC_FAST_EXTERNAL_FALLOVER)` — so it is router-wide, not per peer, despite living on the per-connection record |
 
@@ -3453,7 +3474,7 @@ family requires an IPv4 neighbour address. **VERIFIED** `[bgp.c]`
 
 | attribute | type | default | notes |
 |---|---|---|---|
-| `Next Hop Self` | symbolic | **Not Configured** (neighbour level) / **Disabled** (group level) | symbol map `Disabled` / `Enabled` / `Disable Inherited`; sets `BGPC_CONN_AF_FLAG_NHS` |
+| `Next Hop Self` | symbolic | **Not Configured** = −1 | symbol map `Not Configured` = −1 / `Disabled` = 0 / `Enabled` = 1 / `Disable Inherited` = 2; sets `BGPC_CONN_AF_FLAG_NHS` for ANY non-zero resolved value (§11.3). The neighbour-level attribute of the same name is the only fallback, and there only `Enabled` counts |
 | `Send-Community` | symbolic | **Not Configured** (neighbour level) / **None** (group level) | symbol map `None` / `Both` / `Standard` / `Extended`; sets the four `SEND_COMM*` / `SEND_EXTCOMM*` flags (ibgp and ebgp separately on non-XR nodes; XR nodes get eBGP control only and iBGP always on) |
 | `Min Route Advertisement Interval` | double, seconds | see §15.4.1 | a value ≤ 0 falls back to the router-wide value, then to 30 (eBGP) or 5 (iBGP) |
 | `Route Filters` → `Receive Prefix/Distribute List` | ACL name | — | → `pre_filter_in` |
@@ -3829,6 +3850,9 @@ code does something its own comments say it should not.
 | 53 | a number-of-routes statistic | the handle exists and is never registered or written | simplification | `[bgp.h]`, §16.4 |
 | 54 | graceful restart (RFC 4724) | a whole `Graceful Restart` compound exists in the attribute tree — a `Status` toggle (default **Disabled**, symbol map `Not Configured` / `Disabled` / `Enabled`) plus `Purge Time` 600, `Restart Time` 120, `Stalepath Time` 360 and `Graceful Reset` — and **no code implements any of it** | simplification | `[attr]` for the attributes (§15.1.1); the absence is **VERIFIED** by a case-insensitive grep of all five BGP sources for "graceful", whose only hit is the adverb "gracefully" in an unrelated comment about reaping a dead child process |
 | 55 | route refresh (RFC 2918) | no message type, no capability, no attribute | simplification | **VERIFIED**: a case-insensitive grep of all five BGP sources for "refresh" returns zero hits in every file |
+| 55a | `Disable Inherited` means "do not inherit", i.e. off | the per-family `Next Hop Self` is tested for being **non-zero**, so `Disable Inherited` (2) turns next-hop-self **ON**; the reference carries an admission next to the test that the symbol is not handled for any attribute that has it | **defect** | `[bgp.c]` (the only per-family `next_hop_self` read), §11.3 |
+| 55b | a router-wide `Next Hop Self` applies to every peer that does not override it | the router-level attribute exists and is **never read**; resolution is per family, then per neighbour, then off | **defect** (the attribute has no effect) | `[bgp.c]` (a grep for `next_hop_self` over the whole model finds two reads, both per peer), §11.3, §15.1.1 |
+| 55c | the `BGPC_NEXT_HOP_SELF_*` macros name the attribute's symbol values | the header defines `_DEFAULT` = 0, `_ENABLED` = 1, `_DISABLED` = 2, no line of the model uses them, and the attribute's own map is `Not Configured` = −1 / `Disabled` = 0 / `Enabled` = 1 / `Disable Inherited` = 2 — so the macro named `_DISABLED` holds the value that means `Disable Inherited` | dead code, misleading | `[bgp.h]` lines 70-72 and the attribute records of `[bgp.m]`, §11.3 |
 
 ### 18.6 What a 1:1 port should do about the defects
 

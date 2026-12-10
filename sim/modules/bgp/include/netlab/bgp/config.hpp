@@ -129,7 +129,9 @@ struct AddrFamilyConfig {
 // 15.4: one neighbour's settings for one address family.
 struct NeighborAfConfig {
     AddrFamily family = AddrFamily::Ipv4;
-    int next_hop_self = BGPC_NEXT_HOP_SELF_DEFAULT;
+    // -1 = `Not Configured`, which is the attribute's default: the neighbour-level value then
+    // decides (11.3).
+    int next_hop_self = BGPC_NEXT_HOP_SELF_NOT_CONFIGURED;
     SendCommunity send_community = SendCommunity::NotConfigured;
     // <= 0 falls back to the router-wide value, then to 30 (eBGP) / 5 (iBGP).
     double mrai = -1.0;
@@ -155,6 +157,9 @@ struct NeighborConfig {
     bool as_override = false;
     std::string route_file{kRouteFileNotUsed};
     std::string routing_instance;
+    // 15.3: the neighbour-level `Next Hop Self`, read only when the per-family one is
+    // `Not Configured`, and then only the exact `Enabled` counts (11.3).
+    int next_hop_self = BGPC_NEXT_HOP_SELF_NOT_CONFIGURED;
     std::vector<NeighborAfConfig> families;
 
     const NeighborAfConfig* family_of(AddrFamily f) const;
@@ -175,6 +180,8 @@ struct RouterConfig {
     std::optional<netaddr::Ipv4Address> cluster_id;  // set => this node is a route reflector
     bool client_to_client_reflection = true;
     SendCommunity send_community = SendCommunity::None;
+    // 15.1.1: declared, and never read by either process model -- next-hop-self is resolved
+    // per neighbour per family, with the neighbour-level value as the only fallback (11.3).
     int next_hop_self = BGPC_NEXT_HOP_SELF_DISABLED;
     std::int64_t default_metric = BGPC_REDIST_METRIC_NOT_CONFIGURED;
     // 15.1: the default symbol is `Fast External Fallover`, so fallover is ON by default, and
@@ -216,7 +223,11 @@ double effective_keepalive_timer(const RouterConfig& router, const NeighborConfi
 // 15.4: the four send-community flags a `Send-Community` value sets, for one connection type.
 std::uint32_t send_community_flags(SendCommunity v);
 // 15.4: the next-hop-self flag, with the router-wide fallback of 15.1.
-bool next_hop_self_enabled(const RouterConfig& router, const NeighborAfConfig* af);
+// 11.3: resolved from the per-family value first -- where ANY non-zero value turns it on, so
+// `Disable Inherited` enables it (a reference defect, 18.5) -- and from the neighbour-level value
+// only when that one is `Not Configured`, where only the exact `Enabled` counts. The router-level
+// attribute is never consulted.
+bool next_hop_self_enabled(const NeighborConfig& nbr, const NeighborAfConfig* af);
 // 14.1: the mask of one `network` statement -- the configured length, or the classful default.
 netaddr::Ipv4Prefix network_statement_prefix(const NetworkStatement& n);
 // 15.3: whether an `Update Source` string means "leave it unset".

@@ -44,9 +44,14 @@ inline constexpr double RESTART_TIMER_VALUE = 60.0;
 inline constexpr double BGPC_RECOVERY_IGP_WAIT = 70.0;
 inline constexpr double BGPC_MRAI_TIMER_FOR_IBGP = 30.0;  // dead in the reference model (5.5)
 inline constexpr double BGPC_MRAI_TIMER_JITTER = 0.001;
-inline constexpr int BGPC_NEXT_HOP_SELF_DEFAULT = 0;
+// 11.3: the `Next Hop Self` attribute's own symbol map, which is what the model reads. The
+// reference's header also defines BGPC_NEXT_HOP_SELF_DEFAULT = 0 / _ENABLED = 1 / _DISABLED = 2,
+// which no line of the model uses and whose names do not line up with this map -- its 2 is
+// "Disable Inherited", not "Disabled". Recorded as dead code in 18.5.
+inline constexpr int BGPC_NEXT_HOP_SELF_NOT_CONFIGURED = -1;
+inline constexpr int BGPC_NEXT_HOP_SELF_DISABLED = 0;
 inline constexpr int BGPC_NEXT_HOP_SELF_ENABLED = 1;
-inline constexpr int BGPC_NEXT_HOP_SELF_DISABLED = 2;
+inline constexpr int BGPC_NEXT_HOP_SELF_DISABLE_INHERITED = 2;
 inline constexpr int BGPC_FAST_EXTERNAL_FALLOVER = 0;
 inline constexpr int BGPC_NETWORK_REACHABILITY_PEER_ID = -1;
 inline constexpr int BGPC_REDIST_ROUTE_PEER_ID = -2;

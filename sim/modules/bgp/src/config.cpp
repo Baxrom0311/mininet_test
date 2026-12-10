@@ -51,11 +51,16 @@ std::uint32_t send_community_flags(SendCommunity v) {
     return 0;
 }
 
-bool next_hop_self_enabled(const RouterConfig& router, const NeighborAfConfig* af) {
-    const int per_peer = af != nullptr ? af->next_hop_self : BGPC_NEXT_HOP_SELF_DEFAULT;
-    if (per_peer == BGPC_NEXT_HOP_SELF_ENABLED) return true;
-    if (per_peer == BGPC_NEXT_HOP_SELF_DISABLED) return false;
-    return router.next_hop_self == BGPC_NEXT_HOP_SELF_ENABLED;
+bool next_hop_self_enabled(const NeighborConfig& nbr, const NeighborAfConfig* af) {
+    const int per_family = af != nullptr ? af->next_hop_self : BGPC_NEXT_HOP_SELF_NOT_CONFIGURED;
+    if (per_family != BGPC_NEXT_HOP_SELF_NOT_CONFIGURED) {
+        // The per-family value is tested for being non-zero at all, not for "Enabled", so
+        // `Disable Inherited` (2) turns next-hop-self ON (18.5).
+        return per_family != BGPC_NEXT_HOP_SELF_DISABLED;
+    }
+    // The neighbour-level value, where only the exact `Enabled` counts. The router-level
+    // attribute is never read (15.1.1).
+    return nbr.next_hop_self == BGPC_NEXT_HOP_SELF_ENABLED;
 }
 
 netaddr::Ipv4Prefix network_statement_prefix(const NetworkStatement& n) {
@@ -140,10 +145,12 @@ std::vector<AttrDef> declare_attributes() {
     str(attr_name::cluster_id, "Not Configured", "setting it makes the node a route reflector");
     str(attr_name::client_to_client_reflection, "Enabled", "Enabled / Disabled");
     str(attr_name::send_community, "None", "None / Both / Standard / Extended");
-    num(attr_name::next_hop_self, BGPC_NEXT_HOP_SELF_DISABLED, "", "router level: Disabled by default",
+    num(attr_name::next_hop_self, BGPC_NEXT_HOP_SELF_DISABLED, "",
+        "router level: Disabled by default, and never read by either process model -- "
+        "next-hop-self is resolved per neighbour per family (11.3, 15.1.1)",
         {{"Disabled", BGPC_NEXT_HOP_SELF_DISABLED},
          {"Enabled", BGPC_NEXT_HOP_SELF_ENABLED},
-         {"Disable Inherited", BGPC_NEXT_HOP_SELF_DEFAULT}});
+         {"Disable Inherited", BGPC_NEXT_HOP_SELF_DISABLE_INHERITED}});
     num(attr_name::default_metric, BGPC_REDIST_METRIC_NOT_CONFIGURED, "", "router level",
         {{"Not Configured", static_cast<double>(BGPC_REDIST_METRIC_NOT_CONFIGURED)}});
     num(attr_name::failure_detection_mode, BGPC_FAST_EXTERNAL_FALLOVER, "",

@@ -361,7 +361,7 @@ void Bgp::create_children() {
             af->flags = send_community_flags(af_cfg.send_community == SendCommunity::NotConfigured
                                                  ? local.router.send_community
                                                  : af_cfg.send_community);
-            if (next_hop_self_enabled(local.router, &af_cfg)) af->flags |= BGPC_CONN_AF_FLAG_NHS;
+            if (next_hop_self_enabled(nbr, &af_cfg)) af->flags |= BGPC_CONN_AF_FLAG_NHS;
             if (af_cfg.rr_client) af->flags |= BGPC_CONN_AF_FLAG_RR_CLIENT;
             if (af_cfg.client_to_client_reflection && local.router.client_to_client_reflection) {
                 af->flags |= BGPC_CONN_AF_FLAG_CLI_TO_CLI_REFL;
@@ -376,6 +376,9 @@ void Bgp::create_children() {
             af->family = AddrFamily::Ipv4;
             af->mrai_timer_value = effective_mrai(local.router, nullptr, conn->bgp_connection_type);
             af->flags = send_community_flags(local.router.send_community);
+            // No per-family attribute exists for this synthesised family, so the neighbour-level
+            // value is the only one that can resolve (11.3).
+            if (next_hop_self_enabled(nbr, nullptr)) af->flags |= BGPC_CONN_AF_FLAG_NHS;
             if (local.router.client_to_client_reflection) af->flags |= BGPC_CONN_AF_FLAG_CLI_TO_CLI_REFL;
             conn->af_info_array[static_cast<std::size_t>(AddrFamily::Ipv4)] = std::move(af);
         }

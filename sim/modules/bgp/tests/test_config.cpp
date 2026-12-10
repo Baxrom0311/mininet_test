@@ -122,7 +122,7 @@ TEST_CASE("15.3 the per-neighbour defaults") {
 
 TEST_CASE("15.4 the per-neighbour per-family defaults") {
     const NeighborAfConfig a;
-    CHECK(a.next_hop_self == BGPC_NEXT_HOP_SELF_DEFAULT);
+    CHECK(a.next_hop_self == BGPC_NEXT_HOP_SELF_NOT_CONFIGURED);
     CHECK(a.send_community == SendCommunity::NotConfigured);
     CHECK(a.mrai == -1.0);
     CHECK_FALSE(a.rr_client);
@@ -181,18 +181,49 @@ TEST_CASE("15.4 the send-community symbol map sets the four flags") {
            BGPC_CONN_AF_FLAG_SEND_EXTCOMM_EBGP | BGPC_CONN_AF_FLAG_SEND_EXTCOMM_IBGP));
 }
 
-TEST_CASE("11.3 next-hop-self resolution, with the router-wide fallback") {
-    RouterConfig r;
+TEST_CASE("11.3 next-hop-self resolves per neighbour per family, never router-wide") {
+    NeighborConfig nbr;
     NeighborAfConfig af;
-    CHECK_FALSE(next_hop_self_enabled(r, &af));  // peer Not Configured, router Disabled
+    // Both levels `Not Configured`: off.
+    CHECK_FALSE(next_hop_self_enabled(nbr, &af));
+    CHECK_FALSE(next_hop_self_enabled(nbr, nullptr));
+
+    // The per-family value decides whenever it resolves, and it is tested for being non-zero at
+    // all -- so `Disable Inherited` turns next-hop-self ON. That is the reference's behaviour
+    // (18.5), not a reading of the symbol's name.
     af.next_hop_self = BGPC_NEXT_HOP_SELF_ENABLED;
-    CHECK(next_hop_self_enabled(r, &af));
+    CHECK(next_hop_self_enabled(nbr, &af));
+    af.next_hop_self = BGPC_NEXT_HOP_SELF_DISABLE_INHERITED;
+    CHECK(next_hop_self_enabled(nbr, &af));
     af.next_hop_self = BGPC_NEXT_HOP_SELF_DISABLED;
-    CHECK_FALSE(next_hop_self_enabled(r, &af));
-    af.next_hop_self = BGPC_NEXT_HOP_SELF_DEFAULT;
-    r.next_hop_self = BGPC_NEXT_HOP_SELF_ENABLED;
-    CHECK(next_hop_self_enabled(r, &af));
-    CHECK(next_hop_self_enabled(r, nullptr));
+    CHECK_FALSE(next_hop_self_enabled(nbr, &af));
+
+    // The neighbour-level value is the only fallback, and there only the exact `Enabled` counts.
+    af.next_hop_self = BGPC_NEXT_HOP_SELF_NOT_CONFIGURED;
+    nbr.next_hop_self = BGPC_NEXT_HOP_SELF_ENABLED;
+    CHECK(next_hop_self_enabled(nbr, &af));
+    CHECK(next_hop_self_enabled(nbr, nullptr));
+    nbr.next_hop_self = BGPC_NEXT_HOP_SELF_DISABLE_INHERITED;
+    CHECK_FALSE(next_hop_self_enabled(nbr, &af));
+    nbr.next_hop_self = BGPC_NEXT_HOP_SELF_DISABLED;
+    CHECK_FALSE(next_hop_self_enabled(nbr, &af));
+
+    // A resolved per-family value overrides the neighbour-level one in both directions.
+    nbr.next_hop_self = BGPC_NEXT_HOP_SELF_ENABLED;
+    af.next_hop_self = BGPC_NEXT_HOP_SELF_DISABLED;
+    CHECK_FALSE(next_hop_self_enabled(nbr, &af));
+
+    // And the router-level attribute has no say: it is declared and never read (15.1.1).
+    const std::vector<process::AttrDef> attrs = declare_attributes();
+    const auto it = std::find_if(attrs.begin(), attrs.end(), [](const process::AttrDef& d) {
+        return d.name == attr_name::next_hop_self;
+    });
+    REQUIRE(it != attrs.end());
+    CHECK(std::get<double>(it->default_value) == BGPC_NEXT_HOP_SELF_DISABLED);
+    REQUIRE(it->symbols.size() == 3);
+    CHECK(it->symbols[0] == std::pair<std::string, double>{"Disabled", 0});
+    CHECK(it->symbols[1] == std::pair<std::string, double>{"Enabled", 1});
+    CHECK(it->symbols[2] == std::pair<std::string, double>{"Disable Inherited", 2});
 }
 
 TEST_CASE("14.1 a network statement's mask: the configured length or the classful default") {
