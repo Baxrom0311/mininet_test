@@ -90,7 +90,8 @@ compared 20.894 ms, **20.864 ms (4 x 5.216 ms, 99.86 %) is that constant** and 3
 MEASURED on this branch, 2026-12-10: with the case's interfaces set back to
 `LowerLayer::Unspecified` - so that our IP adds no PPP header anywhere - the whole output of
 `netlab-validate run-stats ip-forward-chain --seed 2` is **byte-identical**, the comparison is
-still 7 pass / 0 fail and `netlab_validate_tests "[ipchain]"` still passes 1808/1808. So:
+still 7 pass / 0 fail and `netlab_validate_tests "[ipchain]"` still passes every assertion it had
+at the time (1808; the file has one test case more since). So:
 
 * the PPP declaration and the serialisation term of our model are **invisible to this case**. What
   moved our number when the capture disagreed was the closed form's `frame_bits`, not the
