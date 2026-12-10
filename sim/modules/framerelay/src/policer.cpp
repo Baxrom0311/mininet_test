@@ -16,8 +16,15 @@ RateMode classify(const PvcRate& r) {
 
 SimTime measurement_interval(const PvcRate& r) {
     switch (classify(r)) {
-        case RateMode::Policed:
-            return SimTime::from_seconds(r.bc_bits / r.cir_bps);
+        case RateMode::Policed: {
+            // Bc/CIR in seconds. The reference keeps it as a double; our clock is picoseconds,
+            // so a ratio below half a picosecond would round to zero - and an interval of zero
+            // never ends, which would turn the PVC into "discard everything after the first
+            // Bc + Be bits, for the rest of the run". One picosecond is the shortest interval
+            // this clock can express, so that is what such a PVC gets.
+            const SimTime t = SimTime::from_seconds(r.bc_bits / r.cir_bps);
+            return t.ps() > 0 ? t : SimTime::from_ps(1);
+        }
         case RateMode::ZeroCir:
             // Every parameter zero: no interval at all. The reference uses 1e100 s for this,
             // which no run reaches; SimTime::max() is our "never".

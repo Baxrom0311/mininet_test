@@ -140,8 +140,12 @@ class Net {
 public:
     explicit Net(NetworkConfig cfg = {}) : net_(cfg), b_(net_) {}
 
+    // `app_delay` is the delay of the two streams between the traffic source and the access
+    // module. It is zero in every test but the one that needs the application packet to have
+    // been created strictly before the frame that carries it.
     AccessNode& add_access(const std::string& name, const AccessConfig& cfg, std::int32_t ports,
-                           std::vector<SendSpec> sends = {}, std::uint32_t partition = 0) {
+                           std::vector<SendSpec> sends = {}, std::uint32_t partition = 0,
+                           SimTime app_delay = SimTime{}) {
         auto hooks = std::make_shared<AppHooks>();
         hooks->sends = std::move(sends);
         const std::string model = std::string(kTestApp) + "_" + name;
@@ -152,8 +156,8 @@ public:
         ModuleAttrs app_attrs;
         app_attrs.process_model = model;
         const ObjId app = net_.add_module(node, "app", ModuleKind::Processor, app_attrs).value_or(kInvalidObjId);
-        (void)net_.add_stream(app, fr, StreamAttrs{0, 0, SimTime{}, IntrptMethod::Scheduled});
-        (void)net_.add_stream(fr, app, StreamAttrs{0, 0, SimTime{}, IntrptMethod::Scheduled});
+        (void)net_.add_stream(app, fr, StreamAttrs{0, 0, app_delay, IntrptMethod::Scheduled});
+        (void)net_.add_stream(fr, app, StreamAttrs{0, 0, app_delay, IntrptMethod::Scheduled});
         access_[name] = AccessNode{node, app, fr, hooks};
         return access_[name];
     }

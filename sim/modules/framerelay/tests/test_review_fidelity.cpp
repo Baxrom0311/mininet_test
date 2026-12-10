@@ -71,6 +71,24 @@ TEST_CASE("a timer that fires inside an interval leaves the lattice anchored",
     CHECK(p.next_interval_start() == SimTime::from_seconds(1.0));
 }
 
+TEST_CASE("a measurement interval shorter than a picosecond still ends", "[framerelay][policer][review]") {
+    // Bc/CIR is a ratio of two doubles in the reference and a picosecond count here. A ratio
+    // below half a picosecond rounds to zero, and an interval of zero never ends: the counter
+    // would never be reset and the PVC would discard everything after the first Bc + Be bits
+    // for the whole run. The shortest interval this clock can express is one picosecond.
+    const PvcRate tiny = rate(1e15, 1, 0);
+    REQUIRE(classify(tiny) == RateMode::Policed);
+    CHECK(measurement_interval(tiny) == SimTime::from_ps(1));
+    Policer p(tiny, netlab::SimTime{});
+    CHECK(p.interval().ps() == 1);
+    CHECK(p.next_interval_start() == SimTime::from_ps(1));
+    // One bit fits in Bc; the second does not - until the next picosecond, which does arrive.
+    CHECK(p.offer(netlab::SimTime{}, 1) == PolicerVerdict::Conforming);
+    CHECK(p.offer(netlab::SimTime{}, 1) == PolicerVerdict::Discard);
+    CHECK(p.offer(SimTime::from_ps(1), 1) == PolicerVerdict::Conforming);
+    CHECK(p.counters().intervals_closed == 1);
+}
+
 // ---- zero CIR with traffic shaping -------------------------------------------------------------
 
 namespace {
@@ -280,6 +298,54 @@ TEST_CASE("the discard decision is taken from the buffer's occupancy and from no
     // Port 1's buffer ended empty, so the congested flag - the only pair with memory - cleared.
     CHECK_FALSE(sw->congested(1));
     CHECK_FALSE(sw->congested(0));
+}
+
+// ---- the delay statistics measure the application packet ---------------------------------------
+
+TEST_CASE("the PVC delay is the payload's end-to-end delay, not the frame's",
+          "[framerelay][review]") {
+    // The reference measures `Frame Relay PVC.Delay (sec)` from the creation time of the
+    // application packet it hands up, so everything the packet spent above the sending FRAD is
+    // in the number. Here the source sits 4 ms away from its access module, which is 4 ms the
+    // frame never saw: the frame is created when the FRAD receives the packet.
+    //
+    // A --T1-- S --T1-- B, no propagation on the FR links and nothing policed, so the only
+    // delays are the 4 ms above A, the 4 ms above B, and three serialisations of a 1000-bit
+    // frame at T1 (A to S, S to B) - A's and S's. The sample is written by B's FRAD before the
+    // payload is handed up, so B's own 4 ms is not in it.
+    const SimTime hop = SimTime::from_seconds(4e-3);
+    const SimTime t1 = SimTime::from_seconds(1000.0 / kRateT1);
+    Net net;
+    AccessConfig ca;
+    ca.pvcs = {pvc(16, 0, 0, 0, 0, "A to B")};
+    ca.default_rate_bps = kRateT1;
+    AccessConfig cb;
+    cb.pvcs = {pvc(100, 0, 0, 0, 0, "B to A")};
+    cb.default_rate_bps = kRateT1;
+    SwitchConfig cs;
+    cs.port_count = 2;
+    cs.default_rate_bps = kRateT1;
+    cs.table = {{0, 16, 1, 100}, {1, 100, 0, 16}};
+    const ObjId a = net.add_access("a", ca, 1, {SendSpec{0.0, 1, 0, 928, 0}}, 0, hop).fr;
+    const ObjId b = net.add_access("b", cb, 1, {}, 0, hop).fr;
+    const ObjId s = net.add_switch("s", cs);
+    REQUIRE(net.link(a, 0, s, 0, SimTime{}));
+    REQUIRE(net.link(s, 1, b, 0, SimTime{}));
+    REQUIRE(net.run(sec(1.0)));
+
+    const auto delay = net.stat(b, stat_name::kPvcDelay, 0);
+    REQUIRE(delay.size() == 1);
+    // The payload was created at t = 0 and the sample is written at hop + 2 * t1.
+    const double expected = (hop + t1 + t1).seconds();
+    CHECK(delay[0].value == expected);
+    // The frame itself was only created at `hop`, so the frame-based number would have been
+    // 4 ms smaller - which is what this case is here to rule out.
+    CHECK(delay[0].value > (t1 + t1).seconds());
+    CHECK(delay[0].time == hop + t1 + t1);
+    // The global series carries the same value.
+    const auto global = net.network().global_stat(stat_name::kDelay);
+    REQUIRE(global.size() == 1);
+    CHECK(global[0].value == expected);
 }
 
 // ---- edges the rest of the suite does not reach ------------------------------------------------

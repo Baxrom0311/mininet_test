@@ -532,7 +532,14 @@ void FrAccess::handle_network(int port) {
     const std::int32_t dlci = dlci_of(frame);
     const std::uint64_t bits = frame.size_bits();
     const SimTime now = op_sim_time().value_or(SimTime{});
-    const SimTime created = op_pk_creation_time_get(frame).value_or(now);
+    // `Frame Relay PVC.Delay (sec)` and `Frame Relay.Delay (sec)` are the *application*
+    // packet's end-to-end delay: the reference measures from the creation time of the payload
+    // it is about to hand up, not of the frame that carried it. The two differ by however long
+    // the packet spent above the sending FRAD before it was encapsulated, which for anything
+    // with a stack above it is not zero.
+    const packet::Packet* inner = frame.payload();
+    const SimTime created =
+        (inner != nullptr ? op_pk_creation_time_get(*inner) : op_pk_creation_time_get(frame)).value_or(now);
     const double delay = (now - created).seconds();
     const bool fecn = fecn_of(frame);
     const bool becn = becn_of(frame);
