@@ -669,13 +669,29 @@ confidence.
    of intervals and the sum stays exact: `warmup_s = 10.005`, `duration_s = 100.005` for a 10 ms
    source. (`eth-coax-bus-csmacd` predates the rule and documents its own violation; the 1 ns
    `kReferenceEdgeTolerance` protects a capture either way, but it is a net and not a design.)
-5. **Check it runs**: `netlab-validate run <id>`, then
+5. **Choose the seed list so that it is a sample, and size it from the power you need.** Two
+   rules, both measured (section 12.1 and 12.2):
+   * **No arithmetic structure** in a case that has a reference scenario. The reference
+     simulator's seeding is affine in the seed, so seeds on a ladder - evenly separated ones as
+     much as consecutive ones - make its first draw of every run an arithmetic progression
+     modulo the draw's support. `ValidationCase::validate()` refuses such a list unless the case
+     fills in `seeds_arithmetic_ok` with the reason it cannot matter there, and the only honest
+     reason is that every compared statistic is deterministic on both sides. Use a list fixed by
+     something outside the project (`rip-convergence` uses pi's four-digit decimal blocks) and
+     declare it in writing before the capture, so the history shows the order.
+   * **Count the replications the band needs, before capturing.** For a statistic with spread,
+     the equivalence test can conclude only while the observed difference stays below
+     `band - t(0.95, df) * se(difference)`. Write that number down: `rip-convergence` shipped
+     with 20 runs a side, where its 2.5 s band was decidable only up to a 1.05 s difference, and
+     its verdict moved with the seed list until the sample was 60 (section 12.2). Fixing it by
+     widening the band instead is forbidden - the band is the claim.
+6. **Check it runs**: `netlab-validate run <id>`, then
    `netlab-validate determinism <id>`.
-6. **Write the scenario on the reference side**, as a program - section 13 is the recipe and
+7. **Write the scenario on the reference side**, as a program - section 13 is the recipe and
    `nlcoax.em.c` the worked example. This is the step that used to block every case, and it is now
    the cheapest part: an EMA program, `op_mkema -m <base>`, run it, and both model files are in the
    simulator's model directory.
-7. **Capture the reference numbers.** Besides `opnet_scenario` the case must say how that run
+8. **Capture the reference numbers.** Besides `opnet_scenario` the case must say how that run
    records its statistics - `opnet_probe` (the probe list's base **name**, not a path) or
    `opnet_record_gstats = true` - because the batch runner records nothing without one of them.
    Prefer the probe route: it reaches local statistics too, and with `capture mode "normal"` on
