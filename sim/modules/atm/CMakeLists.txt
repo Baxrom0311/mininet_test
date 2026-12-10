@@ -10,7 +10,8 @@ add_library(netlab_atm
     src/processes.cpp
     src/proc_switch.cpp
     src/proc_uni.cpp
-    src/builder.cpp)
+    src/builder.cpp
+    src/scenario.cpp)
 target_include_directories(netlab_atm PUBLIC include)
 target_link_libraries(netlab_atm PUBLIC netlab_core netlab_kernel netlab_packet netlab_netaddr netlab_process
     netlab_rng netlab_results netlab_ip netlab_udp netlab_warnings)
@@ -23,7 +24,8 @@ add_executable(netlab_atm_tests
     tests/test_queueing.cpp
     tests/atmnet.cpp
     tests/test_endtoend.cpp
-    tests/test_ipoveratm.cpp)
+    tests/test_ipoveratm.cpp
+    tests/test_scenario.cpp)
 # The IP module's own test harness is reused as it is for the IP-over-ATM test, so that the
 # integration is tested against the real ip module rather than against a stub of it.
 target_include_directories(netlab_atm_tests PRIVATE tests ${CMAKE_CURRENT_SOURCE_DIR}/../ip/tests)

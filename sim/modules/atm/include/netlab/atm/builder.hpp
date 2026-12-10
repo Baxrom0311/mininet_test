@@ -109,6 +109,12 @@ public:
     bool set_host_connection_next_hop(HostNode& host, std::size_t index, netaddr::Ipv4Address next_hop);
     // Drop an SDU whose next hop no connection serves, instead of using the first one.
     void set_host_strict_mapping(HostNode& host, bool strict);
+    // Makes a host's n-th connection the one an SDU with no matching next hop uses, and the
+    // only one: a host has at most one default.
+    bool set_host_connection_default(HostNode& host, std::size_t index);
+
+    // The setup accumulated for a host so far, before commit(). Null when the host is unknown.
+    const HostSetup* host_setup(const HostNode& host) const;
 
     // Builds a whole PVC from `src` to `dst` through `hops`, in one call: the two host ends and
     // every cross-connect in between. The hops must be given in the direction src -> dst.

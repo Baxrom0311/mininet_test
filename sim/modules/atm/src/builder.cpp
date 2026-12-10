@@ -128,6 +128,12 @@ std::int32_t AtmBuilder::add_host_connection(HostNode& host, std::uint32_t vpi, 
                                              std::uint32_t weight) {
     auto it = host_setups_.find(host.module);
     if (it == host_setups_.end()) return -1;
+    if (vpi > kMaxVpi || vci > kMaxVci || vci < kFirstUserVci) return -1;
+    // Two outgoing connections on one VPI/VCI would be the same channel twice: the cells would
+    // be indistinguishable on the wire and only one of the two would ever be policed.
+    for (const HostConnection& existing : it->second.connections) {
+        if (existing.vpi == vpi && existing.vci == vci) return -1;
+    }
     HostConnection c;
     c.conn_ref = next_ref();
     c.vpi = vpi;
@@ -152,6 +158,20 @@ bool AtmBuilder::set_host_connection_next_hop(HostNode& host, std::size_t index,
     // one would have no effect at all, since the default is consulted first.
     it->second.connections[index].is_default = false;
     return true;
+}
+
+bool AtmBuilder::set_host_connection_default(HostNode& host, std::size_t index) {
+    auto it = host_setups_.find(host.module);
+    if (it == host_setups_.end() || index >= it->second.connections.size()) return false;
+    for (std::size_t i = 0; i < it->second.connections.size(); ++i) {
+        it->second.connections[i].is_default = i == index;
+    }
+    return true;
+}
+
+const HostSetup* AtmBuilder::host_setup(const HostNode& host) const {
+    auto it = host_setups_.find(host.module);
+    return it == host_setups_.end() ? nullptr : &it->second;
 }
 
 void AtmBuilder::set_host_strict_mapping(HostNode& host, bool strict) {

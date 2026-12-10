@@ -203,6 +203,8 @@ void clear_atm_setups();
 // run. Null until the process has initialised.
 AtmSwitchProcess* switch_process_of(process::Network& net, process::ObjId module);
 AtmUniProcess* uni_process_of(process::Network& net, process::ObjId module);
+const AtmSwitchProcess* switch_process_of(const process::Network& net, process::ObjId module);
+const AtmUniProcess* uni_process_of(const process::Network& net, process::ObjId module);
 
 // Registers both models and every ATM format in `net`. Idempotent.
 void register_models(process::Network& net);

@@ -54,4 +54,12 @@ AtmUniProcess* uni_process_of(process::Network& net, process::ObjId module) {
     return dynamic_cast<AtmUniProcess*>(m->process(m->root()));
 }
 
+const AtmSwitchProcess* switch_process_of(const process::Network& net, process::ObjId module) {
+    return switch_process_of(const_cast<process::Network&>(net), module);
+}
+
+const AtmUniProcess* uni_process_of(const process::Network& net, process::ObjId module) {
+    return uni_process_of(const_cast<process::Network&>(net), module);
+}
+
 }  // namespace netlab::atm
