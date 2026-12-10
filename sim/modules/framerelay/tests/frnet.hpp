@@ -171,6 +171,7 @@ public:
     KpStatus run(SimTime until, bool final = true) { return net_.run_until(until, final); }
 
     AccessNode& access(const std::string& name) { return access_.at(name); }
+    const AccessNode& access(const std::string& name) const { return access_.at(name); }
     ObjId switch_module(const std::string& name) const { return switches_.at(name); }
     Network& network() { return net_; }
 
