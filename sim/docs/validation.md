@@ -777,7 +777,9 @@ confidence.
 
 A case that cannot run yet is written anyway, with `state = Pending` and a `blocked_by` saying what
 it waits for; it appears in every report as `no-reference` with the reason, and its description must
-say how to enable it. That is what the two pending cases are.
+say how to enable it. One case is in that state today, `ip-forward-chain`; `tcp-transfer` was the
+other until 2026-12-10 and is now the most thoroughly compared case in the catalogue, which is the
+argument for writing a pending case down rather than leaving it out.
 
 ## 9. Relationship to the command-line front end
 
@@ -880,9 +882,11 @@ in the suite.
   module originally drove `op_cvos` here; reading the batch tools' help showed that a batch run
   never produces the `.os` container that converter reads, so the scalar mode now goes through
   `op_cvov -scalar`.)
-* The equivalence bands of the two pending cases, and the statistic owners and names they use, are
-  placeholders taken from `spec-ip-icmp.md` and `spec-tcp.md` and must be confirmed against those
-  modules when they land.
+* The equivalence bands of the one remaining pending case, `ip-forward-chain`, and the statistic
+  owners and names it uses, are placeholders taken from `spec-ip-icmp.md` and must be confirmed
+  against the `ip` module. (`tcp-transfer` was the second such case; every one of its placeholders
+  turned out to need replacing, three of them by quantities measured on the reference side - which
+  is what a placeholder is for and also why none of them should be trusted until it is measured.)
 * The reference side is not reachable at all while the in-VM poller is down, so none of the above
   can be settled from here (it was up throughout 2026-12-10; a ten-seed capture of the coax case
   is about eight minutes of wall clock, most of it the poller's one-second polling interval). Everything downstream of a capture is exercised against a test double
