@@ -633,7 +633,10 @@ Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 
 
 The whole tree, not only this module, was built and run under both compilers at this commit.
 GCC 15: `100% tests passed, 0 tests failed out of 30`, 1962.69 s. Clang 21.1.8:
-`100% tests passed, 0 tests failed out of 30`, 1618.57 s. Both builds are warning-free under
+`100% tests passed, 0 tests failed out of 30`, 1618.57 s. Re-measured on the review branch in two
+fresh build trees of its own, after the fixes above: GCC 15
+`100% tests passed, 0 tests failed out of 30`, 1981.71 s; Clang 21.1.8 the same verdict,
+1569.61 s; and `netlab_atm_tests` alone, through ctest on the final code, 97.30 s. Both builds are warning-free under
 `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror` with ASan and UBSan on. The per-test
 wall-clock limit was raised from ctest's default 1500 s to 4000 s for those two runs, because
 the machine was carrying a load average near 50 from other work; that limit is a stopwatch, not
