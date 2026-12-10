@@ -54,7 +54,7 @@ const FsmDef& FrAccess::table() {
         d.attributes = {
             {"default data rate", AttrValue{kRateT1}, "bits/sec", "line rate of a port without its own row", {}},
             {"Maximum Frame Size",
-             AttrValue{static_cast<std::int64_t>(1600)},
+             AttrValue{static_cast<std::int64_t>(kDefaultMaxFrameOctets)},
              "bytes",
              "largest frame the network carries, the frame's own overhead included",
              {}},
@@ -64,7 +64,7 @@ const FsmDef& FrAccess::table() {
              "carry IP over SNAP (NLPID 0x80 + OUI + PID) instead of NLPID 0xCC",
              {{"disabled", 0}, {"enabled", 1}}},
             {"PVC Statistic Limit",
-             AttrValue{static_cast<std::int64_t>(64)},
+             AttrValue{static_cast<std::int64_t>(kDefaultPvcStatisticLimit)},
              "",
              "per-PVC statistics are registered for PVC indices below this",
              {}},
@@ -114,6 +114,15 @@ void FrAccess::init_enter() {
         op_sim_error(OPC_SIM_ERROR_ABORT, "fr_access: too many PVCs on one access module",
                      "at most " + std::to_string(kMaxIntervalCodes) + " are supported");
         return;
+    }
+
+    if (static_cast<std::int64_t>(cfg_.max_frame_octets) < kMinMaxFrameOctets) {
+        // The reference ends the simulation here: a Frame Relay network has to be able to carry
+        // at least a 262-octet frame. We warn and carry on with the configured value rather
+        // than aborting a run, but the model must not look as if it accepted it silently.
+        op_sim_error(OPC_SIM_ERROR_WARNING, "fr_access: Maximum Frame Size is below the required minimum",
+                     std::to_string(cfg_.max_frame_octets) + " octets configured, " +
+                         std::to_string(kMinMaxFrameOctets) + " is the smallest a network must carry");
     }
 
     pvcs_.resize(cfg_.pvcs.size());
@@ -255,7 +264,13 @@ std::optional<std::size_t> FrAccess::pvc_by_index_or_dlci(const packet::Ici* req
     if (pvcs_.empty()) return std::nullopt;
     if (req != nullptr) {
         const std::int64_t idx = req->get_int("pvc index").value_or(-1);
-        if (idx >= 0 && static_cast<std::size_t>(idx) < pvcs_.size()) return static_cast<std::size_t>(idx);
+        if (idx >= 0) {
+            // A PVC index this module does not have is a configuration error, and silently
+            // using PVC 0 instead would put the traffic on another PVC's DLCI with another
+            // PVC's CIR. Answer the same way the DLCI form below does: there is no such PVC.
+            if (static_cast<std::size_t>(idx) >= pvcs_.size()) return std::nullopt;
+            return static_cast<std::size_t>(idx);
+        }
         const std::int64_t dlci = req->get_int("dlci").value_or(kDlciAutoAssign);
         if (dlci != kDlciAutoAssign) {
             for (std::size_t k = 0; k < pvcs_.size(); ++k) {
@@ -325,6 +340,7 @@ void FrAccess::handle_higher_layer() {
         if (p.cfg.shaping_queue_frames > 0 && p.shaping_queue.size() >= p.cfg.shaping_queue_frames) {
             p.c.frames_queue_full += 1;
             rer_destroyed_ += 1;
+            write_global_rer();
             (void)op_pk_destroy(*frame);
             return;
         }
@@ -335,21 +351,35 @@ void FrAccess::handle_higher_layer() {
     offer_to_network(p, *which, std::move(*frame));
 }
 
+void FrAccess::write_pvc_rer(PvcState& p) {
+    if (!op_stat_valid(p.rer)) return;
+    if (p.policer.mode() != RateMode::Policed) return;
+    const PolicerCounters& pc = p.policer.counters();
+    if (pc.frames_offered == 0) return;
+    (void)op_stat_write(p.rer, static_cast<double>(pc.frames_discarded) / static_cast<double>(pc.frames_offered));
+}
+
+void FrAccess::write_global_rer() {
+    if (!op_stat_valid(g_rer_)) return;
+    const std::uint64_t total = rer_sent_ + rer_destroyed_;
+    if (total == 0) return;
+    (void)op_stat_write(g_rer_, static_cast<double>(rer_destroyed_) / static_cast<double>(total));
+}
+
 void FrAccess::offer_to_network(PvcState& p, std::size_t index, packet::Packet frame) {
     const SimTime now = op_sim_time().value_or(SimTime{});
     const std::uint64_t bits = frame.size_bits();
     const PolicerVerdict v = p.policer.offer(now, bits);
+    // The reference writes the per-PVC residual error rate once for every frame that went
+    // through the conformance test - not only for the ones it dropped - and the ratio is over
+    // the frames that were tested, so a frame refused earlier (an oversize payload) is in
+    // neither the numerator nor the denominator. A zero-CIR PVC is never tested at all and its
+    // series stays empty.
+    write_pvc_rer(p);
     if (v == PolicerVerdict::Discard) {
         p.c.frames_discarded += 1;
         rer_destroyed_ += 1;
-        if (op_stat_valid(p.rer)) {
-            const double total = static_cast<double>(p.c.frames_offered);
-            (void)op_stat_write(p.rer, static_cast<double>(p.c.frames_discarded) / total);
-        }
-        if (op_stat_valid(g_rer_) && rer_sent_ + rer_destroyed_ > 0) {
-            const double sent = static_cast<double>(rer_sent_ + rer_destroyed_);
-            (void)op_stat_write(g_rer_, static_cast<double>(rer_destroyed_) / sent);
-        }
+        write_global_rer();
         (void)op_pk_destroy(frame);
         return;
     }
@@ -363,7 +393,21 @@ void FrAccess::offer_to_network(PvcState& p, std::size_t index, packet::Packet f
 void FrAccess::shape(PvcState& p, std::size_t index) {
     // Shaping sends whatever the credit covers, in order, and leaves the rest queued. The
     // credit is in bytes and the comparison is on whole bytes, as the reference's is.
+    //
+    // A zero-CIR PVC is never credit-gated, whether traffic shaping is configured on it or not:
+    // the reference's transmit handler tests for the zero-CIR case *before* it looks at the
+    // credit, and sends the frame straight out with DE set. It has to, because a zero-CIR PVC
+    // has no measurement interval to grow credit over - a credit-gated zero-CIR PVC would never
+    // send anything at all. `offer_to_network` is that path: the policer answers `Excess` for
+    // every frame of a zero-CIR PVC, which sets DE and forwards.
+    const bool credit_gated = p.policer.mode() == RateMode::Policed;
     while (!p.shaping_queue.empty()) {
+        if (!credit_gated) {
+            packet::Packet frame = std::move(p.shaping_queue.front());
+            p.shaping_queue.pop_front();
+            offer_to_network(p, index, std::move(frame));
+            continue;
+        }
         const std::int64_t need = static_cast<std::int64_t>(p.shaping_queue.front().size_bits() / 8);
         if (need > p.credit_bytes) return;
         packet::Packet frame = std::move(p.shaping_queue.front());
@@ -405,7 +449,15 @@ void FrAccess::send_to_network(PvcState& p, std::size_t index, packet::Packet fr
     const std::int32_t port = p.cfg.port;
     const auto ins = op_subq_pk_insert(port, std::move(frame), OPC_QPOS_TAIL);
     if (!ins || *ins != OPC_QINS_OK) {
+        // The port's buffer refused it and the failed insert consumed the packet. It never
+        // reached the line, so take back the "sent" accounting this function did above -
+        // otherwise the frame would be counted as both sent and destroyed, and the residual
+        // error rate would have a frame in its denominator that nothing ever carried.
+        p.c.frames_sent -= 1;
+        p.c.bits_sent -= bits;
+        rer_sent_ -= 1;
         rer_destroyed_ += 1;
+        write_global_rer();
         return;
     }
     const auto k = static_cast<std::size_t>(port);
@@ -492,6 +544,7 @@ void FrAccess::handle_network(int port) {
         // it, count it, say so once.
         no_pvc_ += 1;
         rer_destroyed_ += 1;
+        write_global_rer();
         op_sim_error(OPC_SIM_ERROR_DIAGNOSTIC, "fr_access: frame on an unknown DLCI",
                      "port " + std::to_string(port) + ", DLCI " + std::to_string(dlci));
         (void)op_pk_destroy(frame);

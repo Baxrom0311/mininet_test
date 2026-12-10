@@ -179,9 +179,9 @@ void apply_config(Network& net, ObjId access_module, const AccessConfig& cfg) {
 AccessConfig read_access_config(ObjId access_module) {
     AccessConfig cfg;
     cfg.default_rate_bps = get_dbl(access_module, "default data rate", kRateT1);
-    cfg.max_frame_octets = static_cast<std::uint32_t>(get_int(access_module, "Maximum Frame Size", 1600));
+    cfg.max_frame_octets = static_cast<std::uint32_t>(get_int(access_module, "Maximum Frame Size", kDefaultMaxFrameOctets));
     cfg.snap_encapsulation = get_int(access_module, "SNAP Encapsulation", 0) != 0;
-    cfg.pvc_statistic_limit = static_cast<std::int32_t>(get_int(access_module, "PVC Statistic Limit", 64));
+    cfg.pvc_statistic_limit = static_cast<std::int32_t>(get_int(access_module, "PVC Statistic Limit", kDefaultPvcStatisticLimit));
     for (ObjId row : rows_of(access_module, kPvcTable)) {
         AccessPvc p;
         p.name = get_str(row, "Name");

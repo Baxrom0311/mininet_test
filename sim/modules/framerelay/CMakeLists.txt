@@ -28,7 +28,8 @@ add_executable(netlab_framerelay_tests
   tests/test_congestion.cpp
   tests/test_ip_over_fr.cpp
   tests/test_registration.cpp
-  tests/test_determinism.cpp)
+  tests/test_determinism.cpp
+  tests/test_review_fidelity.cpp)
 # tests/test_ip_over_fr.cpp builds its IP routers with the ip module's own header-only test
 # topology helper, so the IP half of that test is the one the ip module is itself tested against
 # rather than a second copy of it. Nothing outside that one include path is shared.

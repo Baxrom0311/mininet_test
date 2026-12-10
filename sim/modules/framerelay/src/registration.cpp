@@ -77,7 +77,8 @@ netlab::model::NodeModel access_node_model() {
     mod.kind = netlab::model::ModuleKind::Queue;
     mod.process_model = std::string(netlab::framerelay::kModelAccess);
     m.modules.push_back(mod);
-    m.attributes = {integer("Maximum Frame Size", 1600, "bytes", "largest frame the network carries"),
+    m.attributes = {integer("Maximum Frame Size", netlab::framerelay::kDefaultMaxFrameOctets, "bytes",
+                            "largest frame the network carries"),
                     number("default data rate", netlab::framerelay::kRateT1, "bits/sec", "port line rate")};
     return m;
 }

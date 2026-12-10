@@ -104,6 +104,13 @@ public:
 
     // The Tc timer fired: the value the counter reached is returned (that is the sample the
     // reference writes to `Frame Relay PVC.Bit Usage Counter`) and the counter is reset.
+    //
+    // A frame offered at exactly a lattice boundary closes that interval through `offer`'s lazy
+    // path before the Tc self-interrupt of the same instant is delivered (which of the two the
+    // kernel delivers first depends on the module's object id, so both orders happen). When
+    // that has happened this call reports the value the *closing* interval reached, leaves the
+    // boundary frame's bits in the interval it belongs to, and does not move the lattice
+    // forward a second time.
     std::uint64_t close_interval(SimTime now);
 
     // Bits that may still be sent in this interval before the first DE tag / the first discard.
@@ -119,6 +126,12 @@ private:
     SimTime start_{};
     SimTime interval_start_{};
     std::uint64_t counter_ = 0;
+    // What the last interval the lazy path closed had reached, and the lattice point it closed
+    // on. `close_interval` needs both so that a Tc timer arriving at the same instant reports
+    // the closing interval's total rather than the first bits of the new one.
+    std::uint64_t last_closed_value_ = 0;
+    SimTime last_closed_at_{};
+    bool last_closed_valid_ = false;
     // Kept as doubles, and compared against the integer counter, because that is exactly what
     // the reference does: Bc and Be are double-valued attributes there and the counter is an int.
     // Rounding them to whole bits first would move the boundary for a fractional Bc.

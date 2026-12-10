@@ -239,7 +239,11 @@ TEST_CASE("the per-PVC residual error rate is this PVC's own drop ratio", "[fram
     Rig r(p, {SendSpec{0.0, 20, 0.005, 928, 0}});
     REQUIRE(r.net.run(sec(0.5)));
     const auto rer = r.net.stat(r.a, stat_name::kPvcResidualErrorRate, 0);
-    // One sample per dropped frame (11 of the 20), and the last one is 11/20.
-    REQUIRE(rer.size() == 11);
+    // One sample per frame the policer tested - all twenty, not only the eleven it dropped:
+    // the reference writes this series from the conformance test, once per call. The ratio
+    // climbs as drops accumulate and ends at 11/20.
+    REQUIRE(rer.size() == 20);
+    CHECK(rer.front().value == 0.0);
     CHECK(rer.back().value == 11.0 / 20.0);
+    for (std::size_t k = 1; k < rer.size(); ++k) CHECK(rer[k].value >= rer[k - 1].value);
 }

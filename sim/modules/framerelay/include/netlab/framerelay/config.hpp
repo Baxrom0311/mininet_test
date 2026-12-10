@@ -73,13 +73,15 @@ struct AccessConfig {
     std::vector<double> port_rate_bps;
     double default_rate_bps = kRateT1;
     // Largest frame the network carries, octets, including the frame's own overhead. A payload
-    // that does not fit is dropped (we do not segment; deviation FR-D4).
-    std::uint32_t max_frame_octets = 1600;
+    // that does not fit is dropped (we do not segment; deviation FR-D4). 4032 is the
+    // reference's own default for this attribute, and it refuses anything below 262 octets.
+    std::uint32_t max_frame_octets = 4032;
     // SNAP instead of NLPID encapsulation for IP.
     bool snap_encapsulation = false;
     // Per-PVC statistics are only registered for indices below this, which is what the
-    // reference does with its own per-connection statistic limit.
-    std::int32_t pvc_statistic_limit = 64;
+    // reference does with its own per-connection statistic limit. 1024 is the limit the
+    // reference compiles in.
+    std::int32_t pvc_statistic_limit = 1024;
 };
 
 void apply_config(Network& net, ObjId access_module, const AccessConfig& cfg);

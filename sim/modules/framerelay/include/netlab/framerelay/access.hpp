@@ -116,6 +116,8 @@ private:
     void shape(PvcState& p, std::size_t index);
     void send_to_network(PvcState& p, std::size_t index, packet::Packet frame);
     void write_global_load(std::uint64_t bits);
+    void write_pvc_rer(PvcState& p);
+    void write_global_rer();
     void write_global_throughput(std::uint64_t bits, double delay_sec);
     void register_pvc_stats(PvcState& p, std::size_t index);
     std::optional<std::size_t> pvc_by_index_or_dlci(const packet::Ici* req) const;

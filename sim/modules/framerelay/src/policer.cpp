@@ -58,7 +58,10 @@ void Policer::advance_to(SimTime now, bool count_efficient) {
     const std::int64_t elapsed = now.ps() - interval_start_.ps();
     const std::int64_t k = elapsed / interval_.ps();
     if (k <= 0) return;
+    last_closed_value_ = counter_;
     interval_start_ = SimTime::from_ps(interval_start_.ps() + k * interval_.ps());
+    last_closed_at_ = interval_start_;
+    last_closed_valid_ = true;
     counter_ = 0;
     c_.intervals_closed += static_cast<std::uint64_t>(k);
     if (count_efficient) c_.efficient_intervals += static_cast<std::uint64_t>(k);
@@ -111,17 +114,29 @@ PolicerVerdict Policer::offer(SimTime now, std::uint64_t bits) {
 }
 
 std::uint64_t Policer::close_interval(SimTime now) {
-    const std::uint64_t reached = counter_;
     if (interval_ == SimTime::max() || interval_.ps() <= 0) {
+        const std::uint64_t reached = counter_;
         counter_ = 0;
         return reached;
     }
+    // The lazy path of `offer` already closed the interval that ends at this very instant: a
+    // frame offered at exactly `now` arrived before this self-interrupt. The interval is
+    // already closed and the counter already holds that frame's bits, which belong to the
+    // interval that has just opened. Report what the closed interval reached and leave both
+    // the lattice and the counter alone - moving `interval_start_` forward here would put the
+    // interval in progress in the *future*, so every later boundary would be missed and the
+    // PVC's reported counter and interval would be one interval out for the rest of the run.
+    if (last_closed_valid_ && last_closed_at_ == now && interval_start_ == now) {
+        return last_closed_value_;
+    }
+    const std::uint64_t reached = counter_;
     // The timer is doing the work the efficiency path would otherwise have to: advance the
     // lattice without counting the intervals as "efficient".
     if (now >= next_interval_start()) {
         advance_to(now, /*count_efficient=*/false);
     } else {
-        interval_start_ = next_interval_start();
+        // The timer fired inside the interval in progress. Clear the counter, but keep the
+        // lattice anchored where it is so that the next boundary still falls on it.
         counter_ = 0;
         c_.intervals_closed += 1;
     }

@@ -69,6 +69,16 @@ inline constexpr std::int32_t kDlciUserMax = 1007;
 inline constexpr std::int32_t kDlciLmi = 1023;
 inline constexpr std::int32_t kDlciMax = 1023;  // what 10 bits hold
 
+// ---- the access device's frame-size limits -----------------------------------------------------
+// `Maximum Frame Size`, octets, frame overhead included. 4032 is the reference's own default
+// for the attribute; it ends the simulation for anything below 262 octets (the smallest maximum
+// frame the network is required to carry) and warns above 4096 that a 16-bit FCS is weak there.
+// This module refuses an oversize payload rather than segmenting it (deviation FR-D4).
+inline constexpr std::int64_t kDefaultMaxFrameOctets = 4032;
+inline constexpr std::int64_t kMinMaxFrameOctets = 262;
+// How many PVC indices carry per-PVC statistics. The reference compiles in 1024.
+inline constexpr std::int64_t kDefaultPvcStatisticLimit = 1024;
+
 // ---- the switch's congestion thresholds --------------------------------------------------------
 // Fractions of one output subqueue's buffer capacity. The six values and the capacity are the
 // reference switch's own attribute defaults, read out of its attribute records (fact F6).

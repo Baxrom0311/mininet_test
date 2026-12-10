@@ -16,9 +16,17 @@
 //      `Enable congestion status`,
 //   4. queue it, and serve the port at its line rate.
 //
-// Each port's buffer leaves a discard state only when it falls back below the matching `Stop`
-// threshold, and leaves the congested state only below `Disable congestion status`: the six
-// thresholds are a hysteresis ladder, not one level.
+// Which of the three thresholds applies is decided from the buffer's occupancy at the instant
+// the frame arrives, and from nothing else: there is NO hysteresis on discarding. A buffer that
+// has been over `Start discarding all frames` and falls back to, say, 0.85 of capacity goes
+// straight back to discarding only DE frames - it does not stay in the discard-everything state
+// until it drops below `Stop discarding all frames`. That is what the reference does too: its
+// own `discard_DE_status` and `discard_all_status` flags are written but never read in the
+// discard decision, whatever its attribute descriptions promise. The only threshold pair with
+// memory is the congested/uncongested one: a port is congested from `Enable congestion status`
+// until it falls below `Disable congestion status`, and that flag is what drives FECN and BECN.
+// `tests/test_congestion.cpp` pins this, so that nobody "fixes" it into a hysteresis ladder and
+// quietly stops matching the reference.
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -104,9 +112,15 @@ private:
 
     SwitchConfig cfg_{};
     SwitchTable table_{};
-    std::vector<bool> congestion_;    // per port: above `Enable congestion status`
-    std::vector<bool> discard_de_;    // per port: above `Start discarding DE frames`
-    std::vector<bool> discard_all_;   // per port: above `Start discarding all frames`
+    // Per port: congested, i.e. the buffer has been above `Enable congestion status` and has
+    // not yet fallen below `Disable congestion status`. This one is read: it drives FECN/BECN.
+    std::vector<bool> congestion_;
+    // Per port: the buffer has been above `Start discarding DE frames` / `Start discarding all
+    // frames` and has not yet fallen below the matching `Stop` threshold. These two are kept
+    // for diagnostics and for the state the reference keeps, and they are deliberately NOT read
+    // by the discard decision - see the note at the top of this file.
+    std::vector<bool> discard_de_;
+    std::vector<bool> discard_all_;
     std::vector<bool> serving_;       // per port: a frame is on the line right now
     SwitchCounters c_{};
     // Our own residual-error-rate pair. The reference keeps one network-wide pair in a global
