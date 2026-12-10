@@ -437,17 +437,22 @@ be re-examined without taking anyone's word for it. Two checks, both repeatable 
   per-seed `sample` lines, 11 lines in total. The other eight statistics and both delays agree to
   the last bit.
 
-So the routing protocol never touched the delay. In particular the first sample of the global
-end-to-end delay series - 0.00039904000000013 s at t = 0.50063056 s, so a packet that left at
-0.50023152 s, which is exactly the instant the SETUP reached the called party (0.5 s + the measured
-0.00023152 s): the called party's single reverse frame, 10.4 us above the steady-state 388.64 us
-for a reason this case has not isolated and does not claim to know - is **present and identical
-in both captures**, protocol or no protocol, and so are the seven distinct delay values the whole
-100 s run takes (361 + 320 + 240 + 40 + 20 + 10 + 5 samples; inside the window only the first three
-of them occur, 361 + 320 + 219 = 900). It sits in the warm-up and moves no compared number either
-way. An earlier version of these notes claimed the 10.4 us excess came from the routing protocol
-and that the `None` run has one single delay value; both halves are contradicted by the captures
-this branch ships, and the statement above is what they actually say.
+So the routing protocol never touched the delay. The global end-to-end delay series is the same
+997 samples with it and without it, and in particular:
+
+* its FIRST sample is 0.00039904000000013 s at t = 0.50063056 s in **both** captures - 10.4 us
+  above the steady-state 388.64 us. The packet left at 0.50023152 s, which is exactly the instant
+  the SETUP reached the called party (0.5 s plus the measured 0.00023152 s), so it is the called
+  party's single reverse frame. Why that one frame is 10.4 us slower is not isolated here and the
+  case claims nothing about it: it sits in the warm-up, and the only compared statistic it could
+  touch excludes it;
+* over the whole 100 s run the series takes **seven** steady values (361, 320, 240, 40, 20, 10 and
+  5 samples) besides that first one, and inside the window only the first three of them occur:
+  361 + 320 + 219 = 900.
+
+An earlier version of these notes said the 10.4 us excess came from the routing protocol and that
+the `None` run has one single delay value. Both halves are contradicted by the captures this branch
+ships; the two bullets above are what they actually say.
 
 ### What the capture confirmed about the layers underneath, independently
 
