@@ -181,6 +181,32 @@ cannot fill in `seeds_arithmetic_ok` and must not try.
 * If all three candidates fail, the list is **not** chosen by searching further: that outcome would
   be a result about the reference simulator's seeding and would be written up as one.
 
+### The measurement: C1 passes, and is the list
+
+Measured immediately after the commit above, sixty 3 s runs of the reference scenario, one series
+export of `Generator.Packet Size (bits)` each (`nlmm1_capture.sh startdraw`, checked by
+`nlmm1_startdraw_check.py` beside it). C2 and C3 were never run, because the declared rule says the
+first list that passes is the list.
+
+| check | threshold | measured |
+|---|---|---|
+| L1, longest run of equal successive differences | < 5 | **1** |
+| L2, largest gap between adjacent order statistics, wrap included | <= 0.15 | **0.1158** |
+| mean of `u` (reported, not a criterion) | 0.5 | 0.4674 |
+| sd of `u` (reported, not a criterion) | 0.2887 | 0.2775 |
+
+No two successive differences agree even once in the sixty, the worst coverage gap is 0.116 of the
+support against the 0.45 that the arithmetic list of `rip-convergence` produced, and the sample
+standard deviation is within 4 % of the value a uniform sample has. The first draw itself ranges
+from 10 bits to 5260 bits with a median of 594 - a geometric sample of mean 1024, as it should be -
+and every run's first draw is at t = 0, which also confirms that `Start Time` 0 reached the model.
+
+One measured fact about the converter came out of the diagnostic and is worth keeping: the
+`vector_header` format's **first-value column (`[`) reads `Undefined`** for a probe-collected
+vector, while the last-value column is filled. So a first draw cannot be read from a summary export
+at all; it has to come from the series, which is one conversion with one pattern - the same shape
+the real capture uses.
+
 ## The reference scenario, and how to rebuild it
 
 The generator is `nlmm1.em.c`, outside this repository with the rest of the reference tooling
