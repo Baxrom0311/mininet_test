@@ -492,6 +492,14 @@ const std::vector<Sample>* Network::local_stat(ObjId module_id, std::string_view
     return rec ? &rec->samples : nullptr;
 }
 
+const std::vector<Sample>* Network::object_stat(ObjId module_id, ObjId object, std::string_view name,
+                                                int index) const {
+    const ProcessorModule* m = module(module_id);
+    if (!m) return nullptr;
+    const auto* rec = m->find_obj_stat(object, name, index, StatScope::Local);
+    return rec ? &rec->samples : nullptr;
+}
+
 std::vector<Sample> Network::global_stat(std::string_view name) const {
     struct Row {
         SimTime t;
@@ -537,7 +545,10 @@ results::Result<void> Network::write_results(results::RunWriter& w) const {
             if (rec.scope != StatScope::Local || !rec.written) continue;
             std::string name = rec.name;
             if (rec.dim_index != kStatIndexNone) name += " [" + std::to_string(rec.dim_index) + "]";
-            auto v = w.open_vector(m->hname_, name);
+            // An object statistic belongs to the object it was registered against, not to the
+            // module that registered it.
+            const std::string owner = rec.owner == kInvalidObjId ? m->hname_ : hname(rec.owner);
+            auto v = w.open_vector(owner, name);
             if (!v) return std::unexpected(v.error());
             for (const auto& s : rec.samples) (*v)->record(s.time, s.value);
         }

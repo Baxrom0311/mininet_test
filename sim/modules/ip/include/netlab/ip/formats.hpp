@@ -65,6 +65,11 @@ struct Dgram {
     // Simulation-only: the source node's `IP.Number of Hops -->` statistic, carried so the
     // destination can write it (spec 11 step 3). kInvalidObjId = not a measured data packet.
     std::uint32_t src_hops_module = 0xFFFFFFFFu;
+    // Number of MPLS label-stack entries the datagram carries. Derived from the shim-header
+    // field by `dgram_get` and never written by `dgram_set`: the MPLS module owns the field, and
+    // this member only exists so that `dgram_own_bits` keeps counting the 32 bits per label
+    // after any IP code path has rewritten the header (sim/docs/spec-mpls.md 4.4).
+    std::uint32_t shim_entries = 0;
 
     bool is_fragment_of_larger() const { return frag_len != orig_len; }
 };
@@ -72,7 +77,8 @@ struct Dgram {
 // Reads/writes the header fields of an `ip_dgram_v4` packet.
 std::optional<Dgram> dgram_get(const packet::Packet& pk);
 bool dgram_set(packet::Packet& pk, const Dgram& d);
-// Own (bulk) size a datagram must carry: 160 bits, plus 320 when the options structure is set.
+// Own (bulk) size a datagram must carry: 160 bits, plus 320 when the options structure is set,
+// plus 32 per MPLS label-stack entry.
 std::uint64_t dgram_own_bits(const Dgram& d);
 // True when `pk` carries the ip_dgram_v4 format.
 bool is_dgram(const packet::Packet& pk);

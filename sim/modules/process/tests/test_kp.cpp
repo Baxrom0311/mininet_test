@@ -26,7 +26,7 @@ TEST_CASE("KPs outside an invocation report NoContext; unimplemented ones say so
     CHECK(op_stat_reg("A.B", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).error() == KpError::NoContext);
     CHECK(op_pro_self().error() == KpError::NoContext);
     CHECK(op_sar_buf_create().error() == KpError::Unimplemented);
-    CHECK(op_stat_obj_reg().error() == KpError::Unimplemented);
+    CHECK(op_stat_obj_reg(0, "A.B", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).error() == KpError::NoContext);
     CHECK(op_prg_pmo_alloc().error() == KpError::Unimplemented);
     CHECK(op_ima_obj_pos_get().error() == KpError::Unimplemented);
     CHECK(op_dist_qwait_est().error() == KpError::Unimplemented);

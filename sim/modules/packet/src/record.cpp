@@ -88,6 +88,12 @@ NETLAB_GET(get_string, String, 3, std::string)
 NETLAB_GET(get_bytes, Bytes, 4, Bytes)
 #undef NETLAB_GET
 
+Result<std::size_t> Record::bytes_size(std::string_view f) const {
+    auto i = locate(f, FieldKind::Bytes);
+    if (!i) return std::unexpected(i.error());
+    return std::get<4>(values_[*i]).size();
+}
+
 Result<Packet> Record::get_packet(std::string_view f) const {
     auto i = locate(f, FieldKind::Packet);
     if (!i) return std::unexpected(i.error());

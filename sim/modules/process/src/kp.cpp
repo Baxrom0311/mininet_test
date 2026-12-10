@@ -963,7 +963,10 @@ KpResult<double> op_stat_local_read(int instat_index) {
     }
     return *v;
 }
-KpStatus op_stat_obj_reg() { return kp_fail(KpError::Unimplemented); }
+KpResult<Stathandle> op_stat_obj_reg(ObjId obj, std::string_view name, int index, StatScope scope) {
+    NETLAB_KP_CTX(m);
+    return m->stat_obj_reg(obj, name, index, scope);
+}
 KpStatus op_stat_dim_size_get() { return kp_fail(KpError::Unimplemented); }
 KpStatus op_stat_obj_dim_size_get() { return kp_fail(KpError::Unimplemented); }
 KpStatus op_stat_rename(const Stathandle& h, std::string_view display_name) {

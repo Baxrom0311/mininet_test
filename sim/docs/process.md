@@ -437,7 +437,7 @@ than the lookahead being refused deterministically while the event still fires.
 
 ## 13. Known limits
 
-* 77 declared KPs return `KpError::Unimplemented` (`op_sar_*`, `op_anim_*`, `op_apptrack_*`,
+* 76 declared KPs return `KpError::Unimplemented` (`op_sar_*`, `op_anim_*`, `op_apptrack_*`,
   radio/route/table/traffic-demand families, colours, mutexes, dimensioned statistics, position
   and state attributes, memory objects); see `process-kp-coverage.md`.
 * `op_dist_load` has no `chi_square`, `extreme`, `laplace`, `logistic`, `power function`,

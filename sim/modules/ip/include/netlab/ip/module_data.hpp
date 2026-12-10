@@ -61,6 +61,11 @@ struct RteInfo {
     DropReason drop = DropReason::None;
     RouteProto route_proto = RouteProto::Static;
     std::string in_iface_name;
+    // MPLS hand-off (sim/docs/spec-mpls.md 1.2, 3.3): IP classifies the datagram into a FEC name
+    // and puts it here before invoking the MPLS process, which reads the FEC out of the record
+    // rather than classifying the packet itself. `pe_vrf_name` is the BGP/MPLS-VPN case.
+    std::string mpls_fec_name;
+    std::string pe_vrf_name;
     std::vector<netaddr::Ipv4Address> record_route;  // the record-route option's list
 };
 
