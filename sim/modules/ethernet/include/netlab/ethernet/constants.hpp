@@ -19,6 +19,15 @@ inline constexpr std::uint64_t kMinDataSize = 368;           // defined by the m
 inline constexpr std::uint64_t kMacHeaderSize = 208;         // preamble 64 + fields 144
 inline constexpr std::uint64_t kTagSize = 32;                // 802.1Q tag
 inline constexpr std::uint64_t kIfsSize = 96;                // interframe gap, bit times
+// IEEE 802.3 clause 4.2.3.2.1 (Deference) times the interframe gap in TWO parts. During
+// `interFrameSpacingPart1`, the first two thirds of the gap, the MAC still defers to carrierSense
+// and restarts the gap. During `interFrameSpacingPart2`, the last third, it does NOT: it finishes
+// the gap and begins transmitting whatever carrierSense says, and the collision that may follow
+// is the normal business of the collision-detect and backoff machinery. The split is what makes a
+// carrier arriving at the instant a station's deference expires a COLLISION rather than one more
+// deferral (sim/docs/ethernet.md, issue E-V6).
+inline constexpr std::uint64_t kIfsPart1Size = 64;                        // 2/3 of kIfsSize
+inline constexpr std::uint64_t kIfsPart2Size = kIfsSize - kIfsPart1Size;  // 1/3 of kIfsSize = 32
 inline constexpr std::uint64_t kJamSize = 32;                // bits sent after collision detection
 inline constexpr std::uint64_t kBurstLengthBits = 65536;     // frame-burst timer, bit times
 

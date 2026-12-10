@@ -100,6 +100,9 @@ const FsmDef& EthernetMac::table() {
                         "EthT_Frame_Bursting_Status frame_burst_status", "Packet* current_frame",
                         "int attempts, max_backoff, tx_comp_status, reentry"};
         d.intrpts.begsim = true;
+        // The end-of-run flush of the per-interval statistics (issue E-V8) needs the endsim
+        // interrupt; it is handled wherever the MAC can be at rest and is a no-op on coax.
+        d.intrpts.endsim = true;
         d.subqueue_count = 1;
         d.doc = "IEEE 802.3 MAC: CSMA/CD half duplex, full duplex FIFO, hub and bus attachment.";
         return d;
@@ -253,6 +256,10 @@ void EthernetMac::init_enter() {
 }
 
 void EthernetMac::init_exit() {
+    if (intrpt().type == IntrptType::EndSim) {
+        flush_endsim_stats();
+        return;
+    }
     drain_stream();
     if (mode_ == OpMode::NotConnected) return;
     auto& pool = shared_->addresses();
@@ -284,6 +291,10 @@ void EthernetMac::start_enter() {
 }
 
 void EthernetMac::start_exit() {
+    if (intrpt().type == IntrptType::EndSim) {
+        flush_endsim_stats();
+        return;
+    }
     drain_stream();
     if (mode_ == OpMode::NotConnected) return;
     if (start_exit_done_) return;
@@ -431,7 +442,12 @@ bool EthernetMac::c_coll_det_high() const {
     switch (medium_) {
         case MediumKind::Hub: return in.type == IntrptType::Remote && in.code == kCollisionOn;
         case MediumKind::Bus:
-            return in.type == IntrptType::Stat && in.stat == kBusCollisionInstat && in.stat_value == 1.0;
+            // The collision wire carries a LEVEL per tap, so a rising edge only reaches the
+            // stations that were already transmitting when the overlap began. A station that
+            // STARTS transmitting into a tap that is already in collision sees no edge at all,
+            // and `tx_start_enter` therefore raises this self interrupt for it.
+            return (in.type == IntrptType::Stat && in.stat == kBusCollisionInstat && in.stat_value == 1.0) ||
+                   (in.type == IntrptType::Self && in.code == kCollisionOn);
         case MediumKind::Direct: break;
     }
     return in.type == IntrptType::Stat && in.stat == kReceivingInstat && in.stat_value == 1.0;
@@ -457,6 +473,10 @@ bool EthernetMac::c_excess_or_late() const {
 
 void EthernetMac::process_interrupts(bool set_ifg_timer) {
     const Interrupt& in = intrpt();
+    if (in.type == IntrptType::EndSim) {
+        flush_endsim_stats();
+        return;
+    }
     if (in.type == IntrptType::Stream) {
         if (in.strm == strm_from_higher_)
             accept_from_llc();
@@ -493,25 +513,102 @@ void EthernetMac::schedule_ifg_end() {
 
 // ---- transmit path ----------------------------------------------------------------------------
 
+// `Load` and `Traffic Received` are written as *pairs* of samples - the value and a terminating
+// 0 - so that a sum-over-time reduction of a per-second statistic comes out right. Which sample
+// of a pair goes where differs between the two media, and the difference is observable (issues
+// E-V5 and E-V7 of sim/docs/ethernet.md):
+//
+//   * on a shared coaxial segment `Load` is a LEVEL: the rising edge is written when the MAC
+//     accepts the payload and the falling edge only when that frame leaves the medium, so the
+//     signal is held for the frame's time on the wire. Its cumulative `(packets)` and `(bits)`
+//     twins carry the rising edge alone - one row per frame, no terminating zero;
+//   * on a point-to-point link or a hub `Load` is an impulse: value and 0 at the accept instant,
+//     on all four variants;
+//   * `Traffic Received` is an impulse on both media, but a *decapsulating* reception writes one
+//     extra 0 to the two per-second variants (three rows), and on coax the cumulative variants
+//     again carry the value alone.
+//
+// Nothing here is a choice about which shape is nicer: a time-average of a level and of an
+// impulse differ by the whole quantity, so the shape is part of the statistic's meaning.
 void EthernetMac::write_load_stats(std::uint64_t bits) {
+    const double b = static_cast<double>(bits);
+    if (medium_ == MediumKind::Bus) {
+        (void)op_stat_write(load_pk_, 1.0);
+        (void)op_stat_write(load_pksec_, 1.0);
+        (void)op_stat_write(load_bits_, b);
+        (void)op_stat_write(load_bitsec_, b);
+        return;  // the falling edge of the two rate statistics belongs to FRM_END
+    }
     (void)op_stat_write(load_pk_, 1.0);
     (void)op_stat_write(load_pk_, 0.0);
     (void)op_stat_write(load_pksec_, 1.0);
     (void)op_stat_write(load_pksec_, 0.0);
-    (void)op_stat_write(load_bits_, static_cast<double>(bits));
+    (void)op_stat_write(load_bits_, b);
     (void)op_stat_write(load_bits_, 0.0);
-    (void)op_stat_write(load_bitsec_, static_cast<double>(bits));
+    (void)op_stat_write(load_bitsec_, b);
     (void)op_stat_write(load_bitsec_, 0.0);
 }
 
-void EthernetMac::write_received_stats(std::uint64_t bits) {
+// The coax MAC's held `Load` level falls when the frame is done with the medium, which is the
+// `FRM_END` state - reached both after a successful transmission and after a frame the attempt
+// limit or a late collision discarded, so there is exactly one falling edge per rising edge.
+void EthernetMac::write_load_falling_edge() {
+    if (medium_ != MediumKind::Bus) return;
+    (void)op_stat_write(load_bitsec_, 0.0);
+    (void)op_stat_write(load_pksec_, 0.0);
+}
+
+void EthernetMac::write_received_stats(std::uint64_t bits, bool decapsulated) {
+    const double b = static_cast<double>(bits);
+    if (medium_ == MediumKind::Bus) {
+        (void)op_stat_write(rcv_pk_, 1.0);
+        (void)op_stat_write(rcv_pksec_, 1.0);
+        (void)op_stat_write(rcv_bits_, b);
+        (void)op_stat_write(rcv_bitsec_, b);
+        (void)op_stat_write(rcv_bitsec_, 0.0);
+        (void)op_stat_write(rcv_pksec_, 0.0);
+        return;
+    }
     (void)op_stat_write(rcv_pk_, 1.0);
     (void)op_stat_write(rcv_pk_, 0.0);
     (void)op_stat_write(rcv_pksec_, 1.0);
     (void)op_stat_write(rcv_pksec_, 0.0);
-    (void)op_stat_write(rcv_bits_, static_cast<double>(bits));
+    (void)op_stat_write(rcv_bits_, b);
     (void)op_stat_write(rcv_bits_, 0.0);
-    (void)op_stat_write(rcv_bitsec_, static_cast<double>(bits));
+    (void)op_stat_write(rcv_bitsec_, b);
+    (void)op_stat_write(rcv_bitsec_, 0.0);
+    if (!decapsulated) return;
+    // The third row of the two per-second variants: a station (and a bridge port handing a BPDU
+    // or an LACPDU up) writes it, a bridge port relaying a data frame does not.
+    (void)op_stat_write(rcv_bitsec_, 0.0);
+    (void)op_stat_write(rcv_pksec_, 0.0);
+}
+
+// End-of-run flush of the per-interval statistics (issue E-V8). The station / switch-port MAC
+// closes both rate groups at `t = duration` so that a time average or a `last` over a window
+// ending at the run length reads the level the signal really has there - zero - instead of the
+// value of the last real write. The flush runs the same write pattern as an ordinary update with
+// an empty packet: the two packet-counting variants therefore carry a 1 and a 0, and the two
+// bit-counting ones two zeros. The coax MAC does NOT do this; the difference is measured, not
+// assumed (sim/docs/ethernet.md, E-V8).
+void EthernetMac::flush_endsim_stats() {
+    if (endsim_flushed_ || medium_ == MediumKind::Bus || mode_ == OpMode::NotConnected) return;
+    endsim_flushed_ = true;
+    (void)op_stat_write(load_pk_, 1.0);
+    (void)op_stat_write(load_pk_, 0.0);
+    (void)op_stat_write(load_pksec_, 1.0);
+    (void)op_stat_write(load_pksec_, 0.0);
+    (void)op_stat_write(load_bits_, 0.0);
+    (void)op_stat_write(load_bits_, 0.0);
+    (void)op_stat_write(load_bitsec_, 0.0);
+    (void)op_stat_write(load_bitsec_, 0.0);
+    (void)op_stat_write(rcv_pk_, 1.0);
+    (void)op_stat_write(rcv_pk_, 0.0);
+    (void)op_stat_write(rcv_pksec_, 1.0);
+    (void)op_stat_write(rcv_pksec_, 0.0);
+    (void)op_stat_write(rcv_bits_, 0.0);
+    (void)op_stat_write(rcv_bits_, 0.0);
+    (void)op_stat_write(rcv_bitsec_, 0.0);
     (void)op_stat_write(rcv_bitsec_, 0.0);
 }
 
@@ -555,6 +652,10 @@ void EthernetMac::accept_from_llc() {
                                 pk.size_bits(), kMaxDataSize));
             }
             (void)op_pk_destroy(pk);
+            // The rising edge of the coax `Load` level has already been written, so close it
+            // here: a dropped frame never reaches FRM_END, and a level that only ever rises
+            // would make every later time average meaningless.
+            write_load_falling_edge();
             return;
         }
         auto created = op_pk_create_fmt(fmt_name::kEthernetV2);
@@ -611,7 +712,10 @@ void EthernetMac::accept_from_llc() {
         return;
     }
     const auto ins = op_subq_pk_insert(0, std::move(frame), OPC_QPOS_TAIL);
-    if (!ins || *ins != OPC_QINS_OK) log("queue insertion failed: frame dropped");
+    if (!ins || *ins != OPC_QINS_OK) {
+        log("queue insertion failed: frame dropped");
+        write_load_falling_edge();
+    }
     write_frame_waiting();
 }
 
@@ -679,7 +783,7 @@ void EthernetMac::accept_from_phys() {
         (void)op_pk_destroy(frame);
         if (!payload) return;
         out = std::move(*payload);
-        write_received_stats(out.size_bits());
+        write_received_stats(out.size_bits(), true);
         // Every decapsulating reception writes the delay, locally and globally: a station, and a
         // bridge port that hands a BPDU or an LACPDU up to its bridge.
         const double delay = op_sim_time_sec().value_or(0.0) - submit_time;
@@ -687,7 +791,7 @@ void EthernetMac::accept_from_phys() {
         (void)op_stat_write(gdelay_, delay);
     } else {
         out = std::move(frame);
-        write_received_stats(out.size_bits());
+        write_received_stats(out.size_bits(), false);
     }
 
     if (ind_ici_) (void)op_ici_install(*ind_ici_);
@@ -737,6 +841,14 @@ void EthernetMac::tx_start_enter() {
             packets_bursted_ = 0;
         }
     }
+    // 802.3 detects a collision while the station's own transmission overlaps another signal on
+    // the medium, which includes the case where the overlap was already there when it began:
+    // three or more stations released by the two-part interframe gap within one another's
+    // propagation distance reach exactly that. The shared medium signals a tap's collision state
+    // as a level, so there is no edge for the station that joins an existing collision; tell it
+    // here instead, at the instant it starts.
+    if (medium_ == MediumKind::Bus && instat_or_zero(kBusCollisionInstat) == 1.0)
+        (void)op_intrpt_schedule_self(frame_start_time_, kCollisionOn);
 }
 
 void EthernetMac::txev_wait_exit() {
@@ -794,6 +906,7 @@ void EthernetMac::frm_end_enter() {
         (void)op_pk_destroy(*current_frame_);
         current_frame_.reset();
     }
+    write_load_falling_edge();
     if (!frame_burst_usable_ || svars_ == nullptr) return;
     const SimTime now = op_sim_time().value_or(SimTime{});
     const bool queue_empty = op_q_empty().value_or(true);
@@ -816,6 +929,10 @@ void EthernetMac::frm_end_enter() {
 
 void EthernetMac::fdx_exit() {
     const Interrupt& in = intrpt();
+    if (in.type == IntrptType::EndSim) {
+        flush_endsim_stats();
+        return;
+    }
     if (in.type == IntrptType::Stream) {
         if (in.strm == strm_from_higher_)
             accept_from_llc();
