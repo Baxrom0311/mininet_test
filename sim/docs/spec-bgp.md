@@ -432,7 +432,7 @@ The condition names are macros in the header block. **VERIFIED** `[bgp.c]`.
 | `NODE_FAILURE` | interrupt type is failure |
 | `RECOVERY` | interrupt type is recover |
 | `SELF_RECOVERY` | `RECOVERY` and the interrupt source is this node |
-| `NEED_TO_WAIT` | simulated time since the failure is ≤ the router hold time |
+| `NEED_TO_WAIT` | defined as "simulated time since the failure is ≤ the router hold time", but **never used**: see §3.8 and the dead-code table of §18 |
 | `RESTART` | self interrupt with code `BGPC_RECOVERY_WAIT_EXPIRY` |
 | `FAST_EXTERNAL_FALLOVER` | remote interrupt whose code is below `IPC_OBSERVER_INTRPT_LIMIT` — an IP-observer link-state notification |
 
@@ -697,8 +697,41 @@ removes the entry and destroys the process. **VERIFIED** `[bgp.c]` line 2295.
 On `NODE_FAILURE` the speaker enters `Node failure` and stays there, looping on the default
 transition, until a self interrupt with code `BGPC_RECOVERY_WAIT_EXPIRY` arrives
 (`RESTART`), at which point `bgp_node_recovery_handle()` runs and the FSM returns to `Active`.
-The dwell is governed by `NEED_TO_WAIT`, i.e. the elapsed time since `failure_time` compared with
-the router hold time. **VERIFIED** `[bgp.c]` (state 8 transitions, `NEED_TO_WAIT`, `RESTART`).
+`NEED_TO_WAIT` plays no part in that: the macro is defined and **never referenced** (see the dead
+code table of §18), and the state's only transition conditions are `RESTART` and the default.
+
+**The enter executives are wrapped in `if (0.0 == failure_time)`, so the whole body runs only on
+the FIRST failure.** In that body, in order:
+
+1. `failure_time = op_sim_time()`.
+2. Every Loc-RIB entry whose `local_adv_receive_peer_id >= BGPC_INITIAL_PEER_ID` -- i.e. every
+   route a peer advertised -- is deleted, and `bgp_update_ip_tables(..., delete_required = TRUE,
+   ...)` takes it out of IP as well. A route this router generated itself (a `network` statement or
+   a redistributed route, both with a negative peer id) is KEPT, because nothing would put it back.
+3. Every connection whose state is **not** `Idle` is invoked, which drives its child to `IDLE`. An
+   `Idle` child is deliberately not invoked: its own `IDLE` exit executives would stop the Restart
+   timer it is sitting on (§4.5).
+4. Every connection's Adj-RIB-In **and** Adj-RIB-Out are cleared, whatever state it was in.
+
+**VERIFIED** `[bgp.c]` (state 8 enter executives, read in full).
+
+The exit executives decide what the interrupt means:
+
+- `SELF_RECOVERY` (a recover interrupt from this node) schedules the wait:
+  `restart_time = MAX(failure_time + rtr_hold_time_sec, op_sim_time() + 70)`, as a self interrupt
+  with code `BGPC_RECOVERY_WAIT_EXPIRY`, and keeps the event handle. The first term is "long enough
+  for every peer to have noticed the failure"; the **70 s** second term is a hard-coded allowance
+  for the IGP to reconverge after the recovery, and it dominates whenever the node comes back later
+  than `failure_time + hold - 70`.
+- `NODE_FAILURE` (the node fails again while the wait is pending) cancels that event if it is still
+  valid, and **leaves `failure_time` alone** -- the reference says so explicitly. Without the
+  cancel the pending event would pull the speaker back to `Active` while the node is down.
+- `RESTART` re-opens the passive TCP listen and resets `failure_time = 0.0`.
+- a stream interrupt pulls the packet off the stream, destroys it and writes the
+  "packet being ignored" log entry; `IP_RTE_IND` is handled with the state argument
+  `BgpC_State_Node_Failure`.
+
+**VERIFIED** `[bgp.c]` (state 8 exit executives, read in full).
 
 ---
 
@@ -3753,6 +3786,7 @@ code does something its own comments say it should not.
 | 29 | a clean TCP close in `Established` tears the session down | only an **abort** does; a clean `Closed` indication falls through to the self-loop | simplification | `[conn.c]`, §4.2 |
 | 30 | `OpenConfirm` must handle every event | it has no default transition, so an unmatched interrupt is a run-time FSM error | simplification | `[conn.c]` |
 | 31 | message reception is stream-driven | the child asks TCP for **one** packet at a time | simplification | `[conn.c]` |
+| 31a | a restarting speaker waits for its peers to time out its sessions | the speaker waits `MAX(failure_time + router hold time, recovery + 70 s)`; `NEED_TO_WAIT`, which the FSM's own documentation names as the dwell, is **defined and never referenced** | dead code, with the real rule elsewhere | `[bgp.c]` (state 8 exit executives; `grep NEED_TO_WAIT` finds only the definition), §3.8 |
 
 ### 18.4 Decision process
 

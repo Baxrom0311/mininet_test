@@ -818,28 +818,64 @@ void Bgp::open_confirm_enter() {
 void Bgp::node_failure_enter() {
     if (rt_ == nullptr) return;
     const IntrptType t = op_intrpt_type().value_or(IntrptType::Invalid);
+    const SimTime now = op_sim_time().value_or(SimTime{});
     if (t == IntrptType::Fail) {
-        failure_time_ = op_sim_time().value_or(SimTime{});
+        // The whole body runs only on the FIRST failure (3.8). A second one, while the speaker is
+        // still waiting out the first, only cancels the pending recovery-wait event: without that
+        // the event would drag the speaker back to `Active` while the node is down. `failure_time`
+        // is deliberately NOT moved, so the wait a later recovery computes still measures from the
+        // moment the peers first lost this router.
+        if (failure_time_) {
+            (void)op_ev_cancel_if_pending(recovery_wait_event_);
+            return;
+        }
+        failure_time_ = now;
         rt_->state = SpeakerState::NodeFailure;
-        // Every child sees the ambient failure interrupt and tears its session down (4.2).
+        node_failure_ribs_purge();
+        // Only a child that is not already IDLE is invoked, so an IDLE one keeps the Restart
+        // timer it is sitting on (its own IDLE exit executives would stop it).
         for (const ConnInfoPtr& c : rt_->local.conn_list) {
-            if (c->bgp_connection_prohandle.valid()) (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
+            if (c->bgp_connection_state != ConnState::Idle && c->bgp_connection_prohandle.valid()) {
+                (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
+            }
+            // Both of this connection's own tables go, whatever state it was in.
+            c->adj_rib_in = RteTable{RteTableType::RibIn};
+            c->adj_rib_out = RteTable{RteTableType::RibOut};
         }
         return;
     }
     if (t != IntrptType::Recover) return;
     if (op_intrpt_source().value_or(kInvalidObjId) != node_) return;
-    // NEED_TO_WAIT: the dwell is the elapsed time since the failure compared with the router
-    // hold time.
-    const SimTime now = op_sim_time().value_or(SimTime{});
+    // 3.8: the dwell is MAX(failure_time + router hold time, now + 70 s) -- long enough for every
+    // peer to have noticed the failure, and for the IGP to have reconverged after the recovery.
     const SimTime hold = SimTime::from_seconds(rt_->local.router.hold_timer);
-    const SimTime at = now - failure_time_ <= hold ? failure_time_ + hold : now;
-    (void)op_intrpt_schedule_self(at < now ? now : at, BGPC_RECOVERY_WAIT_EXPIRY);
+    const SimTime failed = failure_time_.value_or(now);
+    const SimTime at = std::max(failed + hold, now + SimTime::from_seconds(BGPC_RECOVERY_IGP_WAIT));
+    recovery_wait_event_ = op_intrpt_schedule_self(at, BGPC_RECOVERY_WAIT_EXPIRY).value_or(Evhandle{});
+}
+
+// 3.8: the Loc-RIB keeps only what this router itself generated -- a `network` statement or a
+// redistributed route, both of which carry a negative peer id. Every route a peer advertised is
+// deleted and withdrawn from IP as well, because the peer will advertise it again when the
+// session comes back, and the node must not forward on it in the meantime.
+void Bgp::node_failure_ribs_purge() {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    for (std::size_t i = local.loc_rib.size(); i-- > 0;) {
+        const RteEntryPtr e = local.loc_rib.at(i);
+        if (e == nullptr || e->local_adv_receive_peer_id < BGPC_INITIAL_PEER_ID) continue;
+        LocalSystemInfo::IpUpdate up;
+        up.old_rte = e;
+        up.del = true;
+        if (local.install_into_ip) local.install_into_ip(up);
+        (void)local.loc_rib.ith_entry_delete(i);
+    }
 }
 
 void Bgp::node_recovery_handle() {
     if (rt_ == nullptr) return;
     rt_->state = SpeakerState::Active;
+    failure_time_.reset();
     passive_transport_conn_open();
     for (const ConnInfoPtr& c : rt_->local.conn_list) {
         if (!c->bgp_connection_prohandle.valid()) continue;

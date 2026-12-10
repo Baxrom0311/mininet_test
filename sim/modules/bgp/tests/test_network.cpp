@@ -520,11 +520,12 @@ TEST_CASE("3.8 a node failure takes every session down and a recovery brings the
     REQUIRE(r1 != nullptr);
     CHECK(r1->state == SpeakerState::Active);
 
-    const std::size_t rib_before = r1->local.loc_rib.size();
-    CHECK(rib_before == 2);  // its own prefix and the peer's
+    CHECK(r1->local.loc_rib.size() == 2);  // its own prefix and the peer's
 
-    // The node fails: every child sees the ambient failure interrupt and goes to IDLE, and the
-    // failure branch of 4.4 deliberately withdraws nothing, so the Loc-RIB is untouched.
+    // The node fails. The child's own failure branch (4.4) withdraws nothing, but the speaker's
+    // enter executives do the purging (3.8): every route a peer advertised leaves the Loc-RIB and
+    // IP, because the peer will advertise it again once the session is back, and both of every
+    // connection's own tables are cleared.
     REQUIRE(net.net().fail(net.node("r1").node, SimTime::from_seconds(30.0)));
     REQUIRE(net.run(34.0, false));
     CHECK(net.established("r1") == 0);
@@ -532,19 +533,33 @@ TEST_CASE("3.8 a node failure takes every session down and a recovery brings the
     for (const ConnInfoPtr& c : r1->local.conn_list) {
         CHECK(c->bgp_connection_state == ConnState::Idle);
         CHECK(c->error_code == ErrorCode::MessageHeader);  // the failure branch records nothing
+        CHECK(c->adj_rib_in.empty());
+        CHECK(c->adj_rib_out.empty());
     }
-    CHECK(r1->local.loc_rib.size() == rib_before);
+    // Only the locally generated route is left: a `network` statement carries peer id -1.
+    REQUIRE(r1->local.loc_rib.size() == 1);
+    CHECK(find(r1->local, "192.168.0.0/16") != nullptr);
+    CHECK(r1->local.loc_rib.at(0)->local_adv_receive_peer_id == BGPC_NETWORK_REACHABILITY_PEER_ID);
 
-    // The node recovers: the speaker waits out the router hold time, returns to `Active` and
-    // pokes every child, which leaves IDLE for CONNECT and opens once.
+    // The node recovers at 35 s. The dwell is MAX(failure_time + router hold time, now + 70 s) =
+    // MAX(30 + 20, 35 + 70) = 105 s: the 70 s term is the IGP's reconvergence allowance, and
+    // without it the sessions would re-open at 50 s, 55 s too early.
     REQUIRE(net.net().recover(net.node("r1").node, SimTime::from_seconds(35.0)));
+    REQUIRE(net.run(104.0, false));
+    BgpConn* child = net.child("r1", "10.0.0.2");
+    REQUIRE(child != nullptr);
+    CHECK(child->active_opens() == 0);
+    CHECK(r1->state == SpeakerState::NodeFailure);
+    REQUIRE(net.run(106.0, false));
+    CHECK(r1->state == SpeakerState::Active);
+    CHECK(child->active_opens() == 1);
+
     REQUIRE(net.run(600.0));
     CHECK(r1->state == SpeakerState::Active);
     REQUIRE(r1->local.conn_list.size() == 1);
     const ConnInfoPtr& after = r1->local.conn_list.front();
-    BgpConn* child = net.child("r1", "10.0.0.2");
+    child = net.child("r1", "10.0.0.2");
     REQUIRE(child != nullptr);
-    CHECK(child->active_opens() == 1);
 
     // And then the session stays down, which is this model's behaviour rather than a defect of
     // the port. The chain of guards that produces it:
@@ -769,4 +784,51 @@ TEST_CASE("5.5 an MRAI deadline that falls while the session is down wakes nothi
     BgpConn* child = net.child("r2", "10.0.0.1");
     REQUIRE(child != nullptr);
     if (st == ConnState::Active || st == ConnState::Connect) CHECK(child->connect_retry_timer_set());
+}
+
+TEST_CASE("3.8 a second failure cancels the pending recovery wait and keeps the first failure time") {
+    // Fail at 30, recover at 40 (which arms the wait for MAX(30 + 200, 40 + 70) = 230), then fail
+    // again at 60. The pending wait event must be cancelled: were it left pending it would drag
+    // the speaker back to `Active` at 230 while the node is still down. And `failure_time` must
+    // stay at 30, so the wait a later recovery computes still measures from the moment the peers
+    // first lost this router.
+    BgpNet net;
+    for (const auto& row : std::vector<std::tuple<std::string, std::string, AsNumber, std::string, AsNumber,
+                                                  std::string>>{
+             {"r1", "10.0.0.1", 65001, "10.0.0.2", 65002, "192.168.0.0/16"},
+             {"r2", "10.0.0.2", 65002, "10.0.0.1", 65001, "172.16.0.0/16"}}) {
+        BgpSetup s = speaker_setup(std::get<2>(row), {std::get<5>(row)});
+        s.config.router.start_time = 1.0;
+        s.config.router.hold_timer = 200.0;  // so failure_time + hold, not now + 70, decides
+        s.config.router.keep_alive_timer = 5.0;
+        s.config.neighbors.push_back(peer_row(std::get<3>(row), std::get<4>(row)));
+        net.add(std::get<0>(row), std::get<1>(row), std::move(s));
+    }
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(29.0, /*final=*/false));
+    REQUIRE(net.established("r1") == 1);
+    SpeakerRuntime* r1 = net.speaker("r1");
+    REQUIRE(r1 != nullptr);
+
+    REQUIRE(net.net().fail(net.node("r1").node, SimTime::from_seconds(30.0)));
+    REQUIRE(net.run(35.0, false));
+    CHECK(r1->state == SpeakerState::NodeFailure);
+    REQUIRE(net.net().recover(net.node("r1").node, SimTime::from_seconds(40.0)));
+    REQUIRE(net.run(50.0, false));
+    CHECK(r1->state == SpeakerState::NodeFailure);  // still waiting out the dwell
+    REQUIRE(net.net().fail(net.node("r1").node, SimTime::from_seconds(60.0)));
+    // Past 230 (the cancelled event's time) and past 60 + 200 as well: the speaker stays down,
+    // because nothing has armed a new wait.
+    REQUIRE(net.run(300.0, false));
+    CHECK(r1->state == SpeakerState::NodeFailure);
+    CHECK(net.established("r1") == 0);
+
+    // A recovery at 300 arms the wait from the FIRST failure: MAX(30 + 200, 300 + 70) = 370.
+    REQUIRE(net.net().recover(net.node("r1").node, SimTime::from_seconds(300.0)));
+    REQUIRE(net.run(369.0, false));
+    CHECK(r1->state == SpeakerState::NodeFailure);
+    REQUIRE(net.run(371.0));
+    CHECK(r1->state == SpeakerState::Active);
+    CHECK(net.net().errors().empty());
 }

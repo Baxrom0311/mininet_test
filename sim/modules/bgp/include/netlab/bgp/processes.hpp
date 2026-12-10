@@ -175,6 +175,8 @@ private:
     void rearm_scan(double period);
     void run_scan(double period);
     void install_route(const LocalSystemInfo::IpUpdate& u);
+    // 3.8: on the first node failure, the peer-learned part of the Loc-RIB goes, IP included.
+    void node_failure_ribs_purge();
 
     std::unique_ptr<SpeakerRuntime> rt_;
     process::ObjId module_ = process::kInvalidObjId;
@@ -183,9 +185,12 @@ private:
     std::optional<packet::Ici> transport_ici_;
     IntrptInfo shared_intrpt_info_{};
     packet::Packet cur_pk_;
-    SimTime failure_time_{};
+    // 3.8: unset until the node fails, and reset on RESTART. A second failure while the speaker
+    // is already in `Node failure` deliberately leaves it at the FIRST failure's time.
+    std::optional<SimTime> failure_time_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     process::Evhandle scan_event_{};
+    process::Evhandle recovery_wait_event_{};
 };
 
 // ---- the per-peer child -------------------------------------------------------------------------

@@ -39,6 +39,9 @@ inline constexpr int BGPC_DEFAULT_LOCAL_RTE_WEIGHT = 32768;
 inline constexpr double BGPC_INITIAL_HOLD_TIMER_VALUE = 240.0;
 inline constexpr int MAX_CONNECT_RETRY_COUNT = 3;
 inline constexpr double RESTART_TIMER_VALUE = 60.0;
+// 3.8: the recovery wait is MAX(failure_time + router hold time, now + 70 s). The second term is
+// a hard-coded allowance for the IGP to reconverge after the node comes back.
+inline constexpr double BGPC_RECOVERY_IGP_WAIT = 70.0;
 inline constexpr double BGPC_MRAI_TIMER_FOR_IBGP = 30.0;  // dead in the reference model (5.5)
 inline constexpr double BGPC_MRAI_TIMER_JITTER = 0.001;
 inline constexpr int BGPC_NEXT_HOP_SELF_DEFAULT = 0;
