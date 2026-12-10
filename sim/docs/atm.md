@@ -16,7 +16,7 @@ without it.
 `src/`, `include/`, `tests/` and this document was searched for verbatim in the reference
 install's `atm/`, `lane/`, `pnni/` and `include/` trees (11,199,230 bytes scanned), and an
 8-gram comparison was run over all of the module's code, comments and this document against the
-same trees. Of 250 long literals, 27 occur in the reference: 25 are statistic names, one is
+same trees. Of 271 long literals, 27 occur in the reference: 25 are statistic names, one is
 the substring `Cell Delay Variation` of those names, and one is the `Packet Interarrival Time`
 attribute of the `process` module's textbook source. All 54 8-gram hits are runs of words inside
 the per-class statistic-name tables. There is no prose, code or comment overlap, and no OPNET
