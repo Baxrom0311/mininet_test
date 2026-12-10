@@ -503,10 +503,18 @@ whose results looked wrong and going back to check.
     while the medium was still busy, so its timer expired inside another station's frame, the
     transition refused it, and the station dropped out of contention entirely - 1818 transmissions
     against 24 in a two-sender scenario; (e) the access point recorded the address it should relay
-    to in a vector nothing read and destroyed the frame. A reviewer should assume the same shape
-    exists elsewhere in this FSM and look for it; the guards that exist now are
-    `transmitting_`, `backoff_pending_` and `backoff_frozen_`, and anything added to an enter
-    executive needs the same treatment.
+    to in a vector nothing read and destroyed the frame.
+
+    The FSM has since been audited for the rest of that shape, and the audit is closed rather
+    than open. Four of the nine states are FORCED - INIT, BSS_INIT, BKOFF_NEEDED and FRM_END -
+    so they are entered and left in the same invocation and cannot self-loop. Of the five
+    unforced states, IDLE and WAIT_FOR_RESPONSE have no enter executive at all; DEFER's
+    recomputes an absolute target from `rcv_idle_time_`, the NAV and `response_due_` and is
+    therefore idempotent; and BACKOFF and TRANSMIT are the two with side effects, guarded by
+    `backoff_pending_` / `backoff_frozen_` and `transmitting_`. Anything added to an unforced
+    state's enter executive needs the same treatment, and anything that a transition condition
+    reads must not be consumed by that state's exit executive - which is what FRM_END being the
+    single place that consumes a response outcome is for.
 12. **An access point has no portal** (section 8): everything it relays goes back over the air,
     so a BSS cannot be bridged to a wired segment. This is the next thing to build if the module
     is to carry a realistic enterprise topology.
