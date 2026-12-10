@@ -555,10 +555,10 @@ What it builds, and the four things that had to be measured to build it:
 
    **The model write reports missing model files, and for this scenario that is benign.** MEASURED
    2026-12-10 by regenerating the whole scenario from the same source under a throwaway name: the
-   write step prints a recoverable *"Invalid port assignment"* and then *"There are missing model
-   files. Be advised that the current network model will be missing attribute data as a
-   result."*, naming every one of them - `ethernet4_slip8_gtwy` for the four routers,
-   `Failure Recovery` for the failure node, `PPP_DS1` for the five links. The cause is the
+   write step reports a recoverable port-assignment error and then that model files are missing,
+   warning that the written network will therefore lack attribute data, and it names all ten
+   objects - `ethernet4_slip8_gtwy` for the four routers, `Failure Recovery` for the failure node,
+   `PPP_DS1` for the five links. The cause is the
    installation's model-directory preference, which names the user model directory only, so the
    generator cannot resolve the shipped models it refers to; the simulator itself resolves them
    when it builds the network. It is a warning and this case does not rely on reading it: the

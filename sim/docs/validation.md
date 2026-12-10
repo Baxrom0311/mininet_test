@@ -1566,10 +1566,11 @@ two mistakes were corrected together and never isolated - and the case notes now
 the written model back through the generator and looking for the attribute beside its object's
 `name` is **not** a check either: the generated program is ~250k lines, a promoted attribute's
 assignment sits far from that block, and the read-back shares the write's own model shortage, so
-it is not independent evidence of anything. (The model write reports *"There are missing model
-files"* for every shipped node and link model it refers to; reproduced 2026-12-10 by regenerating
-the scenario under a throwaway name, and benign - the regenerated scenario reproduced seed 1's
-four staged series byte for byte.)
+it is not independent evidence of anything. (The model write reports that model files are missing,
+naming every shipped node and link model the scenario refers to, and warns that the written network
+will lack attribute data as a result; reproduced 2026-12-10 by regenerating the scenario under a
+throwaway name, and benign - the regenerated scenario reproduced seed 1's four staged series byte
+for byte.)
 
 **Both routes to an `opnet.ref` must write the same provenance.** This capture came in through
 `parse-export` rather than `capture-reference`, because the VM runs one batch at a time and is
