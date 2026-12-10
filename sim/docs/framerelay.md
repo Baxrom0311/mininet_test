@@ -540,17 +540,33 @@ passes under TSAN — 7.8 s before this review's additions, 75.0 s after — wit
 `WARNING: ThreadSanitizer` across the whole repository run.
 
 The repository suite was then run again on the branch *with* the review's changes, from the same
-clean build directories rebuilt from scratch. Clang + ASan/UBSan: **30 of 30 passed, 0 failed,
-2 331 s** — so the module's three fixes and twelve added cases leave the whole repository green in
-the one configuration this machine's load lets complete. Nothing outside `modules/framerelay/`
-names the Frame Relay library (checked), so no other target can be affected by them in any case.
+clean build directories rebuilt from scratch:
+
+| configuration | repository suite | notes |
+|---|---|---|
+| Clang + ASan/UBSan | **30 of 30 passed, 0 failed**, 2 331 s | fully green |
+| GCC + TSAN | 28 of 30 passed, 2 timed out | **zero ThreadSanitizer warnings** |
+
+Both TSAN timeouts are the two validation tests, both at exactly `TIMEOUT 2400`, and the second of
+them is the proof that these are the machine and not the branch: `netlab_validate_suite` passed in
+**2 363 s** in the TSAN *baseline* and timed out at 2 400 s in the rerun — a 37-second margin, on a
+test that holds no Frame Relay code, while the load average moved from 48 to 62. Nothing outside
+`modules/framerelay/` names the Frame Relay library (checked), so no other target can be affected
+by these changes in any case, and `netlab_framerelay_tests` passed in both runs.
+
+Worth flagging to whoever integrates this, because it is not a Frame Relay problem and will not
+show up in this module's own testing: **under TSAN, `netlab_validate_suite` and
+`netlab_validate_case_eth_coax_collisions` sit within about 2% of their 2 400 s ctest timeout on
+this machine**, so the TSAN configuration is not reliably runnable here while other work is on the
+box. Either the timeout wants raising for the TSAN preset or those two cases want a smaller
+workload under it.
 
 This module's own suite, with the review's changes, in four configurations:
 
 | build | result |
 |---|---|
 | GCC + ASan/UBSan | 73 cases, 117 179 assertions, all passed |
-| Clang + ASan/UBSan | passed (58 s in the repository run) |
+| Clang + ASan/UBSan | passed (57 s in the repository run) |
 | GCC + TSAN | 73 cases, 117 179 assertions, all passed, no race reported |
 | GCC `-O2 -DNDEBUG`, no sanitizers | 73 cases, 117 179 assertions, all passed |
 

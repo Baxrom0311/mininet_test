@@ -273,9 +273,10 @@ TEST_CASE("the result is bit-identical for 1, 2, 4 and 8 partitions and threads,
         CHECK(base.find("Frame Relay.Network Congestion Status") != std::string::npos);
         CHECK(base.find("Frame Relay PVC.DE Status") != std::string::npos);
         // And it has to carry real VALUES, not just the registrations: the comparisons below are
-        // only worth as much as the digest is. Measured at 14 modules, 10 000-odd sample lines and
-        // a quarter of a megabyte; the floors are an order of magnitude below that, so ordinary
-        // changes to the scenario will not trip them but hollowing the digest out will.
+        // only worth as much as the digest is. Measured at 22 module blocks (14 Frame Relay
+        // modules and the 8 applications above the FRADs), 10 000-odd sample lines and about a
+        // quarter of a megabyte; the floors below sit well under that, so ordinary changes to the
+        // scenario will not trip them but hollowing the digest out will.
         const auto count_of = [&base](std::string_view needle) {
             std::size_t n = 0;
             for (std::size_t at = base.find(needle); at != std::string::npos;
