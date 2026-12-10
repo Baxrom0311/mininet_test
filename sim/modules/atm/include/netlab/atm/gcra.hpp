@@ -40,6 +40,21 @@ public:
     // cell against two buckets where the first already decided to discard it).
     bool conforming(SimTime t, bool commit = true);
 
+    // The conformance decision together with the auxiliary variable X_1 that produced it, so a
+    // caller can advance a *second* bucket from the same X_1. That is not a convenience: when a
+    // CLP=0 cell conforms, the reference writes `X = X_1 + Increment` and `LCT = t` into BOTH the
+    // CLP=0 bucket and the aggregate bucket, with X_1 taken from the CLP=0 bucket alone - it does
+    // not re-derive an X_1 for the aggregate and does not re-test it (atm.md fact F9). An
+    // inactive bucket reports conforming with X_1 = 0.
+    struct Probe {
+        bool conforming = true;
+        double x1 = 0;
+    };
+    Probe probe(SimTime t) const;
+    // Advances the bucket to the state a conforming cell at `t` leaves it in, given the X_1 that
+    // decided the conformance: X = max(X_1, 0) + Increment, LCT = t. No-op on an inactive bucket.
+    void commit(double x1, SimTime t);
+
 private:
     double inc_ = 0, limit_ = 0, x_ = 0, lct_ = 0;
     bool inclusive_ = false;

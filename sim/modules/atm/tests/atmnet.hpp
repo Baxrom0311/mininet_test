@@ -43,6 +43,8 @@ struct ScenarioConfig {
     ServiceScheme scheme = ServiceScheme::RoundRobin;
     DiscardThresholds thresholds{};
     SimTime link_delay = SimTime::from_us(100);
+    // Charged by every switch in the chain, per lookup kind.
+    SwitchDelays delays{};
     std::vector<Flow> flows{Flow{}};
 };
 
@@ -67,6 +69,12 @@ struct ScenarioResult {
     // Per switch, per port.
     std::vector<std::vector<AtmSwitch::PortCounters>> switch_ports;
     std::array<double, kServiceCategoryCount> clr{};
+    // The global series of the four ATM-group statistics, which the reference registers both
+    // local and global under the same name.
+    std::vector<process::Sample> global_cell_delay;
+    std::vector<process::Sample> global_cell_cdv;
+    std::vector<process::Sample> global_aal5_delay;
+    std::vector<process::Sample> global_aal5_dv;
     std::size_t errors = 0;
     std::uint64_t late_cancels = 0;
 

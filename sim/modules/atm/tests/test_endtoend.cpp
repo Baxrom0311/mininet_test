@@ -25,14 +25,21 @@ std::vector<double> values(const std::vector<process::Sample>& s) {
     return v;
 }
 
-double stdev(const std::vector<double>& v) {
-    if (v.size() < 2) return 0;
+// The population variance of the samples, which is what every reference statistic whose name
+// ends in "Delay Variation" carries.
+double variance(const std::vector<double>& v) {
+    if (v.empty()) return 0;
     double m = 0;
     for (double x : v) m += x;
     m /= static_cast<double>(v.size());
     double ss = 0;
     for (double x : v) ss += (x - m) * (x - m);
-    return std::sqrt(ss / static_cast<double>(v.size()));
+    return ss / static_cast<double>(v.size());
+}
+
+double stdev(const std::vector<double>& v) {
+    if (v.size() < 2) return 0;
+    return std::sqrt(variance(v));
 }
 
 double spread(const std::vector<double>& v) {
@@ -210,10 +217,13 @@ TEST_CASE("CBR is protected from UBR when the switch port is the bottleneck") {
     CHECK(ubr_r.cells_sent == ubr_r.sdus_sent * 8);
 }
 
-TEST_CASE("the per-class cell delay variation statistic is the running deviation of the class") {
-    // The reference writes a delay and a delay-variation sample for every cell. Check the
-    // variation series really is the deviation of the delay series up to that point, so the
-    // number a scenario reads off the statistic means what it says.
+TEST_CASE("the per-class cell delay variation statistic is the running variance of the class") {
+    // The reference writes a delay and a delay-variation sample for every cell, and the
+    // variation value is the VARIANCE of the delay samples so far - its own helper computes
+    // sum(x^2)/n - mean^2 and nothing takes a square root of it, which is also why the name
+    // carries no unit while every delay name ends in "(sec)". Check ours is the same quantity,
+    // and that it is NOT the deviation: the two differ by orders of magnitude at these delays,
+    // so a reader comparing the series against the reference would be badly wrong either way.
     ScenarioConfig cfg;
     cfg.horizon = 0.3;
     cfg.switches = 2;
@@ -231,9 +241,100 @@ TEST_CASE("the per-class cell delay variation statistic is the running deviation
     const std::vector<double> v = values(r.class_cell_cdv[ubr]);
     REQUIRE(d.size() > 100);
     REQUIRE(v.size() == d.size());
-    // Recompute the deviation over the whole series and compare with the last sample written.
-    CHECK_THAT(v.back(), WithinAbs(stdev(d), 1e-15));
-    CHECK(v.front() == 0.0);  // one sample has no deviation
+    // Recompute the variance over the whole series and compare with the last sample written.
+    CHECK_THAT(v.back(), WithinAbs(variance(d), 1e-20));
+    CHECK(v.front() == 0.0);  // one sample has no spread
+    // The distinction is not academic at these magnitudes.
+    const double sd = stdev(d);
+    REQUIRE(sd > 1e-9);
+    CHECK(v.back() < sd / 100.0);
+
+    // The same series is written to the global statistic of the same name, because the
+    // reference registers each ATM-group statistic both local and global (atm.md 9.1).
+    const std::vector<double> gd = values(r.global_cell_delay);
+    const std::vector<double> gv = values(r.global_cell_cdv);
+    REQUIRE(gd.size() == d.size());
+    REQUIRE(gv.size() == v.size());
+    CHECK(gv.back() == v.back());
+    CHECK(!r.global_aal5_delay.empty());
+    CHECK(!r.global_aal5_dv.empty());
+    CHECK_THAT(values(r.global_aal5_dv).back(), WithinAbs(variance(values(r.global_aal5_delay)), 1e-20));
+}
+
+TEST_CASE("a switch charges its VP/VC lookup delay to every cell it forwards") {
+    // The reference hands a forwarded cell on with exactly the configured lookup delay
+    // (atm.md fact F16), so the delay has to show up in the cell transfer delay of a real run.
+    // Two runs of the same scenario, one with a lookup delay and one without: the difference
+    // must be the delay, once per switch, and nothing else.
+    ScenarioConfig base;
+    base.horizon = 0.3;
+    base.switches = 3;
+    Flow f;
+    f.name = "l";
+    f.interarrival = 0.01;
+    f.sdu_bits = 320;  // 40 octets -> one cell, so no cell ever waits behind its own PDU
+    f.stop = 0.2;
+    base.flows = {f};
+
+    ScenarioConfig slow = base;
+    slow.delays.vc_lookup = SimTime::from_us(6);
+    slow.delays.vp_lookup = SimTime::from_us(2);
+
+    const ScenarioResult fast_r = run_scenario(base);
+    const ScenarioResult slow_r = run_scenario(slow);
+    REQUIRE(fast_r.errors == 0);
+    REQUIRE(slow_r.errors == 0);
+    const std::vector<double> fast_d = values(fast_r.flows.front().cell_delays);
+    const std::vector<double> slow_d = values(slow_r.flows.front().cell_delays);
+    REQUIRE(fast_d.size() > 10);
+    REQUIRE(slow_d.size() == fast_d.size());
+    // Every hop is VC-switched here, and there are three of them.
+    const double want = 3 * SimTime::from_us(6).seconds();
+    const double fast_min = *std::min_element(fast_d.begin(), fast_d.end());
+    const double slow_min = *std::min_element(slow_d.begin(), slow_d.end());
+    INFO("floor without lookup " << fast_min << " with lookup " << slow_min);
+    CHECK_THAT(slow_min - fast_min, WithinAbs(want, 1e-12));
+    // And no cell is left behind in the switch when the run ends.
+    for (std::uint32_t b : slow_r.switch_backlog) CHECK(b == 0);
+    CHECK(slow_r.flows.front().sdus_delivered == slow_r.flows.front().sdus_sent);
+}
+
+TEST_CASE("a lookup delay does not disturb determinism over partitions and threads") {
+    ScenarioConfig base;
+    base.horizon = 0.3;
+    base.switches = 3;
+    base.delays.vc_lookup = SimTime::from_us(6);
+    Flow a;
+    a.name = "a";
+    a.category = ServiceCategory::Cbr;
+    a.interarrival = 0.001;
+    a.sdu_bits = 800;
+    Flow b;
+    b.name = "b";
+    b.vpi = 7;
+    b.vci = 200;
+    b.interarrival = 0.0004;
+    b.sdu_bits = 3200;
+    base.flows = {a, b};
+
+    std::string want;
+    for (std::uint32_t parts : {1u, 2u, 4u}) {
+        for (std::uint32_t threads : {1u, 4u}) {
+            ScenarioConfig cfg = base;
+            cfg.partitions = parts;
+            cfg.threads = threads;
+            const ScenarioResult r = run_scenario(cfg);
+            REQUIRE(r.errors == 0);
+            const std::string got = r.signature();
+            REQUIRE(got.size() > 1000);
+            if (want.empty()) {
+                want = got;
+            } else {
+                INFO("partitions " << parts << " threads " << threads);
+                CHECK(got == want);
+            }
+        }
+    }
 }
 
 TEST_CASE("the same scenario is bit-identical under 1, 2 and 4 partitions and 1 and 4 threads") {

@@ -208,6 +208,43 @@ TEST_CASE("a tagged cell counts against the aggregate contract but not against t
     CHECK(pol.scr0_bucket().x() > 0.0);
 }
 
+TEST_CASE("a CLP=0 cell drives the aggregate bucket from its own auxiliary variable") {
+    // How the reference advances the two buckets of a CLP=0 cell is not "test each, commit each":
+    // it takes the conformance decision from the CLP=0 bucket alone and then writes
+    // `max(X_1, 0) + Increment` and `LCT = t` into BOTH buckets with that one X_1. So an
+    // aggregate bucket that would itself have called the cell non-conforming is still advanced,
+    // and its last-conformance time still moves.
+    //
+    // CBR0 makes the difference observable, because its second bucket is the PCR bucket and a
+    // CLP=1 cell is tested against the aggregate side of it. PCR0 is ten times the PCR here, so
+    // the two buckets fill at different speeds and cannot stay in step by accident.
+    TrafficDescriptor t;
+    t.pcr = 100.0;    // aggregate increment 10 ms
+    t.pcr0 = 1000.0;  // CLP=0 increment 1 ms
+    t.cdvt = 0.0051;  // the limit of both PCR buckets
+    UpcPolicy p;
+    p.scheme = UpcScheme::Cbr0;
+    p.config = UpcConfig::AllOn;
+    p.bucket1 = UpcAction::None;  // no SCR in this contract, so bucket 1 never fires
+    p.bucket2 = UpcAction::Discard;
+    Policer pol(t, p, SimTime{});
+
+    // Five CLP=0 cells one millisecond apart. Each one conforms on the CLP=0 bucket (X_1 = 0,
+    // which is under the 5.1 ms limit) and so pushes the aggregate bucket to 10 ms with its
+    // last-conformance time at the cell.
+    for (int i = 1; i <= 5; ++i) {
+        INFO("CLP=0 cell " << i);
+        CHECK(pol.assess(SimTime::from_ms(i), Clp::High) == UpcStatus::Accepted);
+    }
+    CHECK_THAT(pol.pcr_bucket().x(), WithinRel(0.01, 1e-12));
+
+    // The aggregate bucket was last advanced at 5 ms, so one millisecond later it still holds
+    // 9 ms, which is over the limit: this cell is not conforming. Advancing the aggregate only
+    // when it conforms on its own would have left its clock at 1 ms, the bucket at 5 ms, and
+    // this cell accepted.
+    CHECK(pol.assess(SimTime::from_ms(6), Clp::Low) == UpcStatus::Discarded);
+}
+
 TEST_CASE("UBR is not policed and the policy is switched off entirely") {
     const UpcPolicy ubr = UpcPolicy::for_category(ServiceCategory::Ubr);
     CHECK(ubr.scheme == UpcScheme::Ubr2);

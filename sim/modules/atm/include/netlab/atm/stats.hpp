@@ -17,7 +17,10 @@
 
 namespace netlab::atm::stat {
 
-// ---- ATM layer (group "ATM"), registered both local and global under the same name -----------
+// ---- ATM layer (group "ATM") -----------------------------------------------------------------
+// The reference registers each of these four names TWICE - once OPC_STAT_LOCAL and once
+// OPC_STAT_GLOBAL - and writes the same sample to both handles on every cell. `atm_uni` does the
+// same, so a scenario can read either series.
 inline constexpr std::string_view cell_delay = "ATM.Cell Delay (sec)";
 inline constexpr std::string_view cell_delay_variation = "ATM.Cell Delay Variation";
 
@@ -76,21 +79,28 @@ namespace netlab::atm {
 
 // Cell loss ratio accounting, one counter pair per service category.
 //
-// Two rules of the reference matter here and neither is obvious:
+// Three rules matter here and none of them is obvious:
 //  * The ratio is discarded / OFFERED, not discarded / (offered + delivered) and not
-//    discarded / delivered (atm.md fact F17). Every cell submitted on a known connection counts
-//    as offered, whether it survives or not.
+//    discarded / delivered (atm.md fact F17).
 //  * A cell whose VC does not exist is NOT counted as a loss of any class, because there is no
 //    class to charge it to (atm.md fact F3). Only a cell discarded on a known connection moves
 //    these counters.
+//  * **The denominator is not the reference's.** The reference increments its "sent" counter once
+//    per cell, at the ATM layer of the node that *injects* the cell into the network, into
+//    counters that are global to the whole simulation; our `offered()` is called by each switch
+//    the cell crosses, into counters that belong to that switch. For a single-switch path the two
+//    agree; over an N-switch path ours is an N-times-larger denominator and therefore a smaller
+//    ratio. Reproducing the reference exactly needs a network-wide mutable counter, which this
+//    tree forbids for determinism. See atm.md open item 19.
 class ClrCounters {
 public:
     void offered(ServiceCategory c) { ++offered_[static_cast<std::size_t>(c)]; }
     void discarded(ServiceCategory c) { ++disc_[static_cast<std::size_t>(c)]; }
     std::uint64_t offered_count(ServiceCategory c) const { return offered_[static_cast<std::size_t>(c)]; }
     std::uint64_t discarded_count(ServiceCategory c) const { return disc_[static_cast<std::size_t>(c)]; }
-    // Discarded / offered. 0 when the class was offered nothing (the reference guards the same
-    // division the same way).
+    // Discarded / offered. 0 when the class was offered nothing. The reference does NOT guard
+    // this division - it divides two doubles and lets 0/0 be whatever the platform makes of it -
+    // so the guard is ours, and it only differs for a class that has carried nothing at all.
     double ratio(ServiceCategory c) const;
     std::uint64_t total_offered() const;
     std::uint64_t total_discarded() const;
@@ -100,9 +110,15 @@ private:
     std::array<std::uint64_t, kServiceCategoryCount> disc_{};
 };
 
-// Running mean and the delay-variation measure the cell-delay statistics report. Cell delay
-// variation here is the sample standard deviation of the cell transfer delay, which is what the
-// reference's "Cell Delay Variation" plots next to its "Cell Delay (sec)".
+// Running mean and the delay-variation measure the cell-delay statistics report.
+//
+// `variation()` is the **variance** of the delay samples so far - `sum(x^2)/n - mean^2`, in
+// seconds squared - and not their standard deviation. That is what the reference writes to every
+// statistic whose name ends in "Delay Variation": its own helper is named for the variance and
+// computes exactly that quantity, which is also why those names carry no unit while every delay
+// name ends in "(sec)" (atm.md fact F15). A negative result from rounding is reported as zero,
+// as the reference does. Taking a square root here would be off by orders of magnitude and would
+// make a comparison against the reference's series meaningless.
 class DelayAccumulator {
 public:
     void add(double seconds);

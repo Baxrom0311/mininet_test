@@ -13,6 +13,7 @@
 //               reassembles cells arriving on input stream 1 and delivers SDUs up on output
 //               stream 0.
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -40,6 +41,7 @@ namespace intrpt_code {
 inline constexpr int kPortTransmitDone = 0x41'00;  // + port index
 inline constexpr int kSegmentReady = 0x42'00;
 inline constexpr int kReassemblyTimer = 0x43'00;
+inline constexpr int kLookupDone = 0x44'00;  // a cell's VP/VC lookup delay has elapsed
 }  // namespace intrpt_code
 
 // ---- what a scenario hands the switch process -------------------------------------------------
@@ -105,14 +107,21 @@ public:
     AtmSwitch& fabric() { return sw_; }
     // Cells whose transmission had started but not finished when the run ended.
     std::uint32_t cells_in_flight() const;
+    // Cells inside the switch waiting out their VP/VC lookup delay.
+    std::size_t cells_in_lookup() const { return pending_.size(); }
 
 private:
     void init_enter();
     void idle_exit();
     void arrival_enter();
+    void lookup_enter();
     void transmit_enter();
     bool cond_transmit();
     bool cond_arrival();
+    bool cond_lookup();
+    // Lookup, policing, translation and queueing of one cell that has already been counted as
+    // received on `in_port` at `arrived_at` (which is earlier than `now` by the lookup delay).
+    void handle_cell(PortId in_port, packet::Packet cell, SimTime now, SimTime arrived_at);
 
     void start_port_if_idle(PortId p);
     void register_statistics();
@@ -132,8 +141,18 @@ private:
     int intrpt_strm_ = -1;
     int intrpt_code_ = 0;
     bool is_transmit_ = false;
+    bool is_lookup_ = false;
     PortId transmit_port_ = kNoPort;
     std::map<packet::PacketId, SimTime> arrival_time_;
+    // Cells waiting out their lookup delay, in arrival order. One self interrupt is scheduled
+    // per cell, so the queue is drained front-first in the order the interrupts were scheduled -
+    // which the kernel's (time, priority, source, sequence) key fixes for any partitioning.
+    struct Held {
+        PortId in_port = kNoPort;
+        packet::Packet cell;
+        SimTime arrived_at{};
+    };
+    std::deque<Held> pending_;
 };
 
 // ---- atm_uni ----------------------------------------------------------------------------------
@@ -183,7 +202,11 @@ private:
     DelayAccumulator cell_delay_, aal5_delay_;
     std::array<DelayAccumulator, kServiceCategoryCount> class_delay_{};
     process::Stathandle st_cell_delay_{}, st_cdv_{}, st_aal5_delay_{}, st_aal5_dv_{};
+    // The reference registers each ATM-group statistic as a local and a global one under the
+    // same name and writes both on every cell; so do we.
+    process::Stathandle gst_cell_delay_{}, gst_cdv_{}, gst_aal5_delay_{}, gst_aal5_dv_{};
     std::array<process::Stathandle, kServiceCategoryCount> st_class_delay_{}, st_class_cdv_{};
+    std::array<process::Stathandle, kServiceCategoryCount> gst_class_delay_{}, gst_class_cdv_{};
     // The connection a cell was received on, so the delay can be charged to its class.
     std::map<std::pair<std::uint32_t, std::uint32_t>, ServiceCategory> in_class_;
 };

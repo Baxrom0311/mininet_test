@@ -90,9 +90,15 @@ void AtmUniProcess::init_enter() {
     st_cdv_ = reg(stat::cell_delay_variation, OPC_STAT_LOCAL);
     st_aal5_delay_ = reg(stat::aal5_delay, OPC_STAT_LOCAL);
     st_aal5_dv_ = reg(stat::aal5_delay_variation, OPC_STAT_LOCAL);
+    gst_cell_delay_ = reg(stat::cell_delay, OPC_STAT_GLOBAL);
+    gst_cdv_ = reg(stat::cell_delay_variation, OPC_STAT_GLOBAL);
+    gst_aal5_delay_ = reg(stat::aal5_delay, OPC_STAT_GLOBAL);
+    gst_aal5_dv_ = reg(stat::aal5_delay_variation, OPC_STAT_GLOBAL);
     for (std::size_t c = 0; c < kServiceCategoryCount; ++c) {
         st_class_delay_[c] = reg(stat::class_cell_delay[c], OPC_STAT_LOCAL);
         st_class_cdv_[c] = reg(stat::class_cell_delay_variation[c], OPC_STAT_LOCAL);
+        gst_class_delay_[c] = reg(stat::class_cell_delay[c], OPC_STAT_GLOBAL);
+        gst_class_cdv_[c] = reg(stat::class_cell_delay_variation[c], OPC_STAT_GLOBAL);
     }
 }
 
@@ -197,16 +203,22 @@ void AtmUniProcess::from_line_enter() {
     // what it calls `ATM.Cell Delay Variation`.
     const double ctd = (now - cell.creation_time()).seconds();
     cell_delay_.add(ctd);
+    const double cdv = cell_delay_.variation();
     if (op_stat_valid(st_cell_delay_)) (void)op_stat_write(st_cell_delay_, ctd);
-    if (op_stat_valid(st_cdv_)) (void)op_stat_write(st_cdv_, cell_delay_.variation());
+    if (op_stat_valid(gst_cell_delay_)) (void)op_stat_write(gst_cell_delay_, ctd);
+    if (op_stat_valid(st_cdv_)) (void)op_stat_write(st_cdv_, cdv);
+    if (op_stat_valid(gst_cdv_)) (void)op_stat_write(gst_cdv_, cdv);
 
     const auto key = std::make_pair(h->vpi, h->vci);
     ServiceCategory cat = ServiceCategory::Ubr;
     if (auto it = in_class_.find(key); it != in_class_.end()) cat = it->second;
     const std::size_t ci = static_cast<std::size_t>(cat);
     class_delay_[ci].add(ctd);
+    const double class_cdv = class_delay_[ci].variation();
     if (op_stat_valid(st_class_delay_[ci])) (void)op_stat_write(st_class_delay_[ci], ctd);
-    if (op_stat_valid(st_class_cdv_[ci])) (void)op_stat_write(st_class_cdv_[ci], class_delay_[ci].variation());
+    if (op_stat_valid(gst_class_delay_[ci])) (void)op_stat_write(gst_class_delay_[ci], ctd);
+    if (op_stat_valid(st_class_cdv_[ci])) (void)op_stat_write(st_class_cdv_[ci], class_cdv);
+    if (op_stat_valid(gst_class_cdv_[ci])) (void)op_stat_write(gst_class_cdv_[ci], class_cdv);
 
     auto rit = rsm_.find(key);
     if (rit == rsm_.end()) {
@@ -223,8 +235,11 @@ void AtmUniProcess::from_line_enter() {
             packet::Packet sdu = std::move(*r.sdu);
             const double ete = (now - sdu.creation_time()).seconds();
             aal5_delay_.add(ete);
+            const double ete_var = aal5_delay_.variation();
             if (op_stat_valid(st_aal5_delay_)) (void)op_stat_write(st_aal5_delay_, ete);
-            if (op_stat_valid(st_aal5_dv_)) (void)op_stat_write(st_aal5_dv_, aal5_delay_.variation());
+            if (op_stat_valid(gst_aal5_delay_)) (void)op_stat_write(gst_aal5_delay_, ete);
+            if (op_stat_valid(st_aal5_dv_)) (void)op_stat_write(st_aal5_dv_, ete_var);
+            if (op_stat_valid(gst_aal5_dv_)) (void)op_stat_write(gst_aal5_dv_, ete_var);
             ++sdus_delivered_;
             (void)op_pk_send(std::move(sdu), setup_->higher_out_strm);
             break;

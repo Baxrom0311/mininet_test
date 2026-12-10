@@ -49,6 +49,7 @@ ScenarioResult run_scenario(const ScenarioConfig& cfg) {
     so.buffer_cells = cfg.switch_buffer_cells;
     so.scheme = cfg.scheme;
     so.thresholds = cfg.thresholds;
+    so.delays = cfg.delays;
 
     // Switch 0 has one port per flow plus one uplink; the rest have two ports.
     std::vector<SwitchNode> sws;
@@ -152,6 +153,10 @@ ScenarioResult run_scenario(const ScenarioConfig& cfg) {
     if (const auto* d = net.local_stat(dst.module, std::string(stat::cell_delay))) {
         if (!r.flows.empty()) r.flows.front().cell_delays = *d;
     }
+    r.global_cell_delay = net.global_stat(stat::cell_delay);
+    r.global_cell_cdv = net.global_stat(stat::cell_delay_variation);
+    r.global_aal5_delay = net.global_stat(stat::aal5_delay);
+    r.global_aal5_dv = net.global_stat(stat::aal5_delay_variation);
     for (std::size_t c = 0; c < kServiceCategoryCount; ++c) {
         if (const auto* d = net.local_stat(dst.module, std::string(stat::class_cell_delay[c])))
             r.class_cell_delay[c] = *d;

@@ -1,6 +1,5 @@
 #include "netlab/atm/stats.hpp"
 
-#include <cmath>
 #include <format>
 
 namespace netlab::atm {
@@ -31,11 +30,12 @@ void DelayAccumulator::add(double seconds) {
 }
 
 double DelayAccumulator::variation() const {
-    if (n_ < 2) return 0.0;
+    // The variance, not its square root: see the comment on the class.
+    if (n_ == 0) return 0.0;
     const double n = static_cast<double>(n_);
     const double m = sum_ / n;
     const double var = sq_ / n - m * m;
-    return var > 0.0 ? std::sqrt(var) : 0.0;
+    return var > 0.0 ? var : 0.0;
 }
 
 std::string vc_annotation(std::string_view kind, ServiceCategory c, std::uint32_t vpi, std::uint32_t vci,
