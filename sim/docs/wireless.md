@@ -654,3 +654,16 @@ whose results looked wrong and going back to check.
     it changes the fairness and throughput of every contended scenario on this branch and there
     are no reference figures to check the result against. `backoff_arms()` against
     `drawn_backoffs().size()` is the probe.
+
+17. **The receiver RNG's stream id can collide with a process's.** `rng` requires every
+    generator to have its own `(seed, stream_id)` coordinate.
+    `WirelessShared::rx_rng(radio)` uses `radio | (1 << 40)` and `process` gives each module's
+    root process `((node << 32) | objid, substream 0)`, so the two are the SAME coordinate when
+    `node == 256` and the module's object id equals that receiver's registry index - reachable
+    in a scenario of 257 or more nodes, which a few hundred stations is. The effect is two
+    correlated streams rather than a crash, and it is deterministic, so no determinism test can
+    see it. The one-line fix is to tag the receiver streams with a bit no node id can reach,
+    `1 << 63` instead of `1 << 40`. It is not applied here because changing a stream coordinate
+    changes which frames take bit errors in every scenario on the branch, and the saturated
+    throughput test has 0.004 of headroom left (section 6.1). It belongs in the same change as
+    a re-measurement of that test.
