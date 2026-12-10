@@ -41,17 +41,32 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["l1|point-to-point.throughput (bits/sec) -->|sum-per-time"] = bits / p.at("interval_s");
         out["r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = bits / p.at("link_rate_bps") + p.at("prop_delay_s");
     } else if (c.id == "mm1-queue") {
+        // M/G/1, not M/M/1, and the difference is the one thing this recomputation must get right.
+        // Both source models draw the packet size from an exponential distribution and round it UP
+        // to a whole number of bits, so the size on the wire is N = ceil(X): geometric on
+        // {1, 2, ...} with p = 1 - exp(-1/m). The service time is N / R, so the service
+        // distribution is a scaled geometric and the sojourn time is the Pollaczek-Khinchine mean,
+        // which is 0.159 % above the M/M/1 idealisation 1/(mu - lambda) at these parameters. The
+        // case cannot resolve 0.159 % over sixty replications; the closed form is still the one of
+        // the model the two simulators run.
         const double lambda = p.at("lambda");
-        const double size = p.at("mean_size_bits");
-        const double mu = p.at("service_rate_bps") / size;
-        out["srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = 1.0 / (mu - lambda) + p.at("stream_delay_s");
-        out["srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time"] = lambda * size;
+        const double mean_size = p.at("mean_size_bits");
+        const double rate = p.at("service_rate_bps");
+        const double q = -std::expm1(-1.0 / mean_size);  // 1 - exp(-1/m), accurately for large m
+        const double e_n = 1.0 / q;                      // E[ceil(X)]
+        const double e_n2 = (2.0 - q) / (q * q);          // E[ceil(X)^2]
+        const double e_s = e_n / rate;
+        const double e_s2 = e_n2 / (rate * rate);
+        const double rho = lambda * e_s;
+        const double w = e_s + lambda * e_s2 / (2.0 * (1.0 - rho));
+        out["src.gen|Generator.Packet Interarrival Time (secs)|mean"] = 1.0 / lambda;
+        out["src.gen|Generator.Packet Size (bits)|mean"] = e_n;
+        out["srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = w + p.at("stream_delay_s");
+        out["srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time"] = lambda * e_n;
         out["srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time"] = lambda;
         // Little's law: the mean number in the system is lambda times the mean time spent in it,
-        // and the time in the system here includes the 1 ms stream, exactly as the delay reference
-        // does. For M/M/1 that is rho/(1-rho) plus lambda * the stream delay.
-        out["mm1|Harness.Mean number in system (packets)|time-average"] =
-            lambda * (1.0 / (mu - lambda) + p.at("stream_delay_s"));
+        // and the time in the system here includes the stream, exactly as the delay reference does.
+        out["mm1|Harness.Mean number in system (packets)|time-average"] = lambda * (w + p.at("stream_delay_s"));
     } else if (c.id == "eth-coax-bus-csmacd") {
         // Every number recomputed from the case's own parameters, independently of the file.
         const double payload = p.at("payload_bits");
@@ -477,13 +492,13 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    // 108 = ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 +
+    // 115 = ptp-link-throughput-delay 2 + mm1-queue 6 + aloha-bus-collisions 2 +
     // eth-coax-bus-csmacd 4 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6 +
     // ip-forward-chain 7 + udp-app-throughput 9 + rip-convergence 68 (67 exact numbers plus r2's
     // convergence-time mean, which 2026-12-10 showed to have a closed form after all) +
     // ospf-convergence 5 of its 8. Raising it is how a closed form that silently stopped being
     // recomputed here gets noticed.
-    CHECK(checked == 113);
+    CHECK(checked == 115);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",

@@ -93,56 +93,107 @@ ValidationCase ptp_link() {
 }
 
 // ---- 2. M/M/1 ---------------------------------------------------------------------------------
+// The sixty seeds are the first sixty four-digit blocks of the decimal expansion of e after the
+// point, computed rather than transcribed (`sim/validation/cases/mm1-queue.md` records the rule,
+// the criterion it had to pass and the measurement). They are NOT an arithmetic ladder, which a
+// case with a reference scenario may not use: the reference's seeding is affine in the seed
+// (validation.md 12.1), and this case's numbers are averages of random interarrivals and random
+// service times, so a lattice of first draws would reach every one of them.
+const std::vector<std::uint64_t> kMm1Seeds = {
+    7182, 8182, 8459, 452,  3536, 287,  4713, 5266, 2497, 7572, 4709, 3699, 9595, 7496, 6967,
+    6277, 2407, 6630, 3535, 4759, 4571, 3821, 7852, 5166, 4274, 2746, 6391, 9320, 305,  9921,
+    8174, 1359, 6629, 435,  7290, 334,  2952, 6059, 5630, 7381, 3232, 8627, 9434, 9076, 3233,
+    8298, 8075, 3195, 2510, 1901, 1573, 8341, 8793, 702,  1540, 8914, 9934, 8841, 6750, 9244};
+
 ValidationCase mm1_queue() {
     ValidationCase c;
     c.id = "mm1-queue";
-    c.title = "M/M/1 queue: delay and throughput";
+    c.title = "Single-server queue: sojourn time, throughput and occupancy";
     c.description =
         "The textbook example: a source with exponential interarrival times feeds an "
         "autonomous-service FIFO queue whose service time is packet size / service rate, and a "
-        "sink behind it. With exponential packet sizes the queue is M/M/1. Built from the standard "
-        "process models on the FSM/KP engine, so the case exercises the process layer, the "
-        "subqueue and the random-number streams. Closed form: W = 1/(mu-lambda), throughput = "
-        "lambda.";
+        "sink behind it. Built from the standard process models on the FSM/KP engine, so the case "
+        "exercises the process layer, the subqueue and the random-number streams. Both sides round "
+        "the drawn packet size UP to a whole number of bits, so the service time is a scaled "
+        "geometric and the queue is M/G/1 rather than exactly M/M/1: the closed form is the "
+        "Pollaczek-Khinchine mean, W = E[S] + lambda E[S^2] / (2 (1 - rho)), which is 0.159 % "
+        "above the M/M/1 idealisation 1/(mu - lambda). Six numbers in three places - the arrival "
+        "process and the size distribution at the source, the sojourn time and the two carried "
+        "rates at the sink, and the occupancy Little's law ties to them.";
     c.model.kind = ModelKind::Builtin;
     c.model.builder = "mm1-queue";
+    // `stream_delay_s` is NOT a modelled quantity: it is the lookahead a conservative parallel
+    // kernel needs on a cross-partition stream (`Simulation::connect` refuses a zero-lookahead
+    // link whose endpoints are in different partitions), and the generator and the queue are on
+    // different partitions on purpose. It used to be 1 ms, which is 0.23 % of the compared
+    // sojourn time - and the reference simulator cannot reproduce it at all, because a node-level
+    // packet stream there has no delay attribute of any kind (MEASURED: the attribute set of a
+    // packet stream object is name / src stream / dest stream / color / intrpt method / src
+    // module / dest module / path, and a delay is expressed by the sending call, not by the
+    // stream). So it is now the smallest positive value SimTime can hold, 1 ps, which keeps the
+    // partition cut and moves the compared delay by 2.3e-12 of itself - eleven orders of
+    // magnitude below what sixty replications can resolve. It is still carried in the closed
+    // form rather than dropped.
     c.model.params = {{"lambda", 7.03125},
                       {"service_rate_bps", 9600.0},
                       {"mean_size_bits", 1024.0},
-                      {"stream_delay_s", 1e-3}};
-    c.seeds = seed_range(1001, 20);
+                      {"stream_delay_s", 1e-12}};
+    c.seeds = kMm1Seeds;
     c.duration_s = 2000.0;
     c.warmup_s = 200.0;
     // See the note on the point-to-point case: the gate runs the parallel engine. Here the
-    // generator and its queue land on different partitions, so the 1 ms stream delay is the
-    // lookahead and events really do cross a partition boundary.
+    // generator and its queue land on different partitions, so the stream delay is the lookahead
+    // and events really do cross a partition boundary.
     c.partitions = 2;
     c.threads = 2;
     c.stats = {
+        stat("src.gen", "Generator.Packet Interarrival Time (secs)", Reduction::Mean, "mean interarrival time", "sec",
+             EquivalenceBand{.relative = 0.01}, "...srv.gen.Generator.Packet Interarrival Time (secs)",
+             "1/lambda exactly: the arrival process itself, measured where it is drawn. Both models write this "
+             "statistic once per generated packet, carrying the gap that preceded the packet, so the in-window "
+             "samples are the window's own interarrivals. Band 1 % relative = 3 standard errors (3 x 0.115 % at "
+             "n = 60) rounded up; it is the tightest band in the case because the estimator is a mean of ~12650 "
+             "independent exponential draws."),
+        stat("src.gen", "Generator.Packet Size (bits)", Reduction::Mean, "mean packet size", "bits",
+             EquivalenceBand{.relative = 0.01}, "...srv.gen.Generator.Packet Size (bits)",
+             "E[ceil(X)] for X exponential with mean 1024 bits = 1 / (1 - exp(-1/1024)) = 1024.50008 bits, NOT "
+             "1024: both models round the drawn size up to a whole number of bits (`ceil`), which is what makes "
+             "the service time geometric rather than exponential. This statistic is the one that pins that "
+             "rounding, and it pins it on both sides. Band 1 % relative, three standard errors at n = 60."),
         stat("srv.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::Mean, "sojourn time", "sec",
-             EquivalenceBand{.relative = 0.05}, "...sink.Traffic Sink.End-to-End Delay (seconds)",
-             "W = 1/(mu - lambda) plus the 1 ms source->queue stream delay. Band sized as three standard errors "
-             "(3 x 1.31% at n = 20) plus the residual transient bias (1.02%); see the 'bands' meta line of the "
-             "reference file. It establishes equivalence up to an error of 2.7% and refuses one above 5%."),
+             EquivalenceBand{.relative = 0.05}, "...srv.sink.Traffic Sink.End-to-End Delay (seconds)",
+             "the Pollaczek-Khinchine mean plus the 1 ps source->queue stream delay. This is the only compared "
+             "number with a real spread (the per-run mean is a time average of a positively correlated series), "
+             "and the band is sized from it, not from a round number: see the 'bands' meta line of the reference "
+             "file."),
         stat("srv.sink", "Traffic Sink.Traffic Received (bits/sec)", Reduction::SumPerTime, "throughput", "bits/sec",
-             EquivalenceBand{.relative = 0.03}, "...sink.Traffic Sink.Traffic Received (bits/sec)",
-             "lambda * mean packet size"),
+             EquivalenceBand{.relative = 0.03}, "...srv.sink.Traffic Sink.Traffic Received (bits/sec)",
+             "lambda * E[ceil(X)] = 7203.516 bits/s. In steady state everything that arrives departs, so the "
+             "carried bit rate is the offered one."),
         stat("srv.sink", "Traffic Sink.Traffic Received (packets/sec)", Reduction::SumPerTime, "packet rate",
-             "packets/sec", EquivalenceBand{.relative = 0.03}, "...sink.Traffic Sink.Traffic Received (packets/sec)",
-             "lambda"),
+             "packets/sec", EquivalenceBand{.relative = 0.03},
+             "...srv.sink.Traffic Sink.Traffic Received (packets/sec)", "lambda"),
         derived_stat("mm1", "Harness.Mean number in system (packets)", Reduction::TimeAverage,
                      "mean number in system", "packets", EquivalenceBand{.relative = 0.05},
-                     "L = rho/(1-rho), plus lambda * 1 ms in transit on the stream. The runner computes it as the "
-                     "time average of (packets sent by the generator) - (packets received by the sink) over the "
-                     "measurement window, from those two statistics' own sample series; no single module publishes "
-                     "it, so it is a derived number and has no one-to-one counterpart on the reference side. Band "
-                     "sized as three standard errors (3 x 1.32% at n = 20) plus the residual transient bias "
-                     "(0.81%); it establishes equivalence up to an error of 2.7%."),
+                     "L = lambda * (W + 1 ps) by Little's law, which also counts the packet in transit on the "
+                     "stream. The runner computes it as the time average of (packets sent by the generator) - "
+                     "(packets received by the sink) over the measurement window, from those two statistics' own "
+                     "sample series; no single module publishes it, so it is a derived number and has no "
+                     "one-to-one counterpart on the reference side - it is the one statistic of this case that "
+                     "stays analytic-only. Band sized like the sojourn time's, which Little's law makes it "
+                     "proportional to."),
     };
+    c.opnet_scenario = "NLMM1-queue";
+    c.opnet_probe = "NLMM1-queue";
     c.opnet_note =
-        "Equivalent reference scenario: the standard simple_source -> acb_fifo -> sink example "
-        "network with the same attributes (exponential interarrival 0.1422 s, exponential packet "
-        "size 1024 bits, service rate 9600 bit/s). Not captured yet.";
+        "Reference scenario NLMM1-queue, built by the EMA program nlmm1.em.c (outside this repo, "
+        "with the reference tooling): ONE node `srv` in subnet `mm1` holding processor `gen` "
+        "(simple_source, Packet Interarrival Time `exponential (0.14222222222222222)`, Packet Size "
+        "`exponential (1024)` - in BITS - Start Time 0, Stop Time Infinity), queue `queue` "
+        "(acb_fifo, service_rate 9600 bit/s, one unlimited subqueue) and processor `sink` (a "
+        "repaired copy of the installed sink model), joined by two instantaneous packet streams. "
+        "Probe list of the same base name, every probe with capture mode `normal`. The recipe is "
+        "in sim/validation/cases/mm1-queue.md.";
     return c;
 }
 
