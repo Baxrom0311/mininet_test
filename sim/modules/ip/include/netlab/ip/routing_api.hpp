@@ -88,6 +88,10 @@ public:
     // ---- interfaces --------------------------------------------------------------------------
     const IfaceTable& interfaces() const { return md_->ifaces; }
     bool is_gateway() const { return md_->gateway; }
+    // `Passive RIP Routing` (spec 6.5): a host that runs RIP without being a gateway. A routing
+    // protocol needs it because IP wakes it on such a node too, and RIP's own gateway test is
+    // "gateway or passive RIP" (sim/docs/spec-rip.md 4.6).
+    bool passive_rip() const { return md_->passive_rip; }
     // Marks an interface's link up or down from inside the node (the same work the observer's
     // -9001/-9002 events do): connected and local routes appear or vanish at once.
     void set_link_state(std::int32_t iface, bool up);

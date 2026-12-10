@@ -1,6 +1,7 @@
 #include <format>
 #include <map>
 #include <string>
+#include <optional>
 
 #include "netlab/ip/processes.hpp"
 
@@ -191,12 +192,25 @@ void IpEncap::encap_enter() {
 
     Dgram d;
     d.protocol = n->protocol;
-    if (auto v = ici->get_int("dest_addr")) d.dest = netaddr::Ipv4Address{static_cast<std::uint32_t>(*v)};
-    if (auto v = ici->get_int("src_addr")) {
-        const auto raw = static_cast<std::int32_t>(*v);
-        // -16843010 (0xFEFEFEFE) is the "unspecified, let IP choose" default of the ICI.
-        if (raw != -16843010) d.src = netaddr::Ipv4Address{static_cast<std::uint32_t>(*v)};
-    }
+    // An address field of the request comes either as the int32 of `ip_encap_req_v4` or as the
+    // canonical text of `inet_encap_req`, which is the form the transport layer fills for a
+    // protocol that may carry either address family (sim/docs/spec-udp-apps.md 4.7). Both are
+    // accepted here, so the transport does not have to know which form IP wants.
+    const auto address_of = [ici](std::string_view field) -> std::optional<netaddr::Ipv4Address> {
+        if (auto v = ici->get_int(field)) {
+            const auto raw = static_cast<std::int32_t>(*v);
+            // -16843010 (254.254.254.254) is the "unspecified, let IP choose" default.
+            if (raw == -16843010) return std::nullopt;
+            return netaddr::Ipv4Address{static_cast<std::uint32_t>(*v)};
+        }
+        if (auto v = ici->get_string(field)) {
+            if (v->empty()) return std::nullopt;
+            if (auto a = netaddr::Ipv4Address::parse(*v)) return *a;
+        }
+        return std::nullopt;
+    };
+    if (auto a = address_of("dest_addr")) d.dest = *a;
+    if (auto a = address_of("src_addr")) d.src = *a;
     if (auto v = ici->get_int("Type of Service")) d.tos = static_cast<std::uint32_t>(*v);
     if (auto v = ici->get_int("connection_class")) d.connection_class = static_cast<std::uint32_t>(*v);
     if (auto v = ici->get_int("TTL")) {
