@@ -131,6 +131,28 @@ Encapsulation encapsulation_of(const packet::Packet& frame) {
 
 void refresh_frame_size(packet::Packet& frame) { frame.set_abstract_size(fr_header_bits(encapsulation_of(frame))); }
 
+bool init_frame(packet::Packet& f, std::int32_t dlci, packet::Packet payload, Encapsulation enc,
+                std::uint8_t nlpid, std::uint16_t pid) {
+    if (!f.valid() || dlci < 0 || dlci > kDlciMax) return false;
+    (void)f.set_uint(fr_fd::kBeginFlag, kFlag);
+    (void)f.set_uint(fr_fd::kEndFlag, kFlag);
+    (void)f.set_uint(fr_fd::kDlci, static_cast<std::uint64_t>(dlci));
+    (void)f.set_uint(fr_fd::kCr, 0);
+    (void)f.set_uint(fr_fd::kEa, 0b01);
+    (void)f.set_uint(fr_fd::kControl, kControlUi);
+    (void)f.set_uint(fr_fd::kPad, kPad);
+    if (enc == Encapsulation::Snap) {
+        (void)f.set_uint(fr_fd::kNlpid, kNlpidSnap);
+        (void)f.set_uint(fr_fd::kSnapOui, kSnapOuiEther);
+        (void)f.set_uint(fr_fd::kSnapPid, pid);
+    } else {
+        (void)f.set_uint(fr_fd::kNlpid, nlpid);
+    }
+    if (payload.valid()) f.encapsulate(std::move(payload));
+    refresh_frame_size(f);
+    return true;
+}
+
 std::optional<packet::Packet> make_frame(packet::PacketIdGenerator& ids, SimTime now,
                                          const packet::FormatRegistry& reg, std::int32_t dlci,
                                          packet::Packet payload, Encapsulation enc, std::uint8_t nlpid,

@@ -89,8 +89,12 @@ inline constexpr double kRateE3 = 34'368'000.0;
 inline constexpr double kRateT3 = 44'736'000.0;
 
 // ---- interrupt codes ---------------------------------------------------------------------------
-// Ours; nothing depends on them matching the reference's.
-inline constexpr int kCodeMeasurementInterval = 99;  // the Tc timer
-inline constexpr int kCodeServiceComplete = 101;     // a frame finished serialising onto the line
+// Ours; nothing depends on them matching the reference's. Each base owns a block, and the block
+// sizes bound how many PVCs and ports one module may have - a bound the models check and report
+// rather than wrap around silently.
+inline constexpr int kCodeMeasurementInterval = 99;  // the Tc timer of PVC k: base + k
+inline constexpr int kMaxPvcsPerModule = 1024;
+inline constexpr int kCodeServiceComplete = 2000;  // port p finished serialising: base + p
+inline constexpr int kMaxPortsPerModule = 1024;
 
 }  // namespace netlab::framerelay

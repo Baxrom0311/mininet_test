@@ -111,6 +111,12 @@ std::optional<packet::Packet> make_frame(packet::PacketIdGenerator& ids, SimTime
                                          std::uint8_t nlpid = kNlpidIpv4, std::uint16_t pid = kSnapPidIpv4,
                                          packet::PacketPool* pool = nullptr);
 
+// Fills a freshly created `fr_frame` packet (from `op_pk_create_fmt`) the way `make_frame` does,
+// and attaches `payload`. Returns false when `dlci` does not fit the 10-bit field.
+bool init_frame(packet::Packet& frame, std::int32_t dlci, packet::Packet payload,
+                Encapsulation enc = Encapsulation::Nlpid, std::uint8_t nlpid = kNlpidIpv4,
+                std::uint16_t pid = kSnapPidIpv4);
+
 // Keeps the frame's own size in step with its encapsulation. Called by `make_frame`; call it
 // again after changing the NLPID between the two forms.
 void refresh_frame_size(packet::Packet& frame);
