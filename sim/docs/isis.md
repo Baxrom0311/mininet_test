@@ -198,3 +198,12 @@ time), T-15 (three CSNPs, not four) and T-33 (the last PDU at 80.000 on a point-
 8. **The level-2 external-reachability TLV's modelled length** is ours (§9.4, §23.3): OPNET
    computes it with the IP-internal setter over a structure that is not layout-compatible, so the
    number it produces is not predictable from the sources.
+9. **A point-to-point circuit is stuck for good after an address-family mismatch** (§24.22,
+   T-43). The reference's two kill-neighbour paths are not symmetric: the MT mismatch invokes
+   the neighbour with KILL_NBR and the neighbour destroys only its own process, leaving the
+   entry in the interface's list, where the peer's ISH finds a matching system id and has
+   nothing to do. We reproduce it, defect and all, and T-43 pins it so it is not "tidied up" by
+   accident. The path needs a mixed-family circuit or an injected peer to reach, and IPv6 is out
+   of scope (difference 10), so nothing in a run of ours can get there today. If IPv6 interfaces
+   ever land, this is the first thing to revisit — and the fix would be a deliberate divergence,
+   to be recorded as one.
