@@ -4,14 +4,36 @@
 version 1
 case aloha-bus-collisions
 source analytic
-meta derivation Unslotted (pure) ALOHA. All taps sit at the same bus position, so a reception is destroyed exactly when another transmission overlaps it and the vulnerability period is two packet times. With offered load G in packets per packet time, the probability that a tagged transmission survives is exp(-2G): useful throughput S = G exp(-2G) and loss ratio 1 - exp(-2G).
-meta parameters 120 stations, 1024-bit packets at 1 Mbit/s (packet time T = 1.024 ms), G = 0.4, so each station offers G/(N*T) = 3.2552 packets/s and is busy 0.33% of the time.
-meta throughput S/T = 0.4 * exp(-0.8) / 0.001024 = 175.519 packets/s accepted at the monitor.
-meta loss 1 - exp(-0.8) = 0.550671.
-meta caveat The closed form assumes a Poisson offered process. The real offered process is the superposition of 120 renewal processes whose gaps are at least one packet time, which collides slightly less often than Poisson; the resulting bias is below 1% at G = 0.4 (throughput high, loss low) and in the same direction for every seed. The equivalence bands (3% and 2%) are sized for it, so this case tests the collision mechanism and the vulnerability period rather than the ALOHA formula to high precision.
-meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes both numbers from the case parameters.
-meta author netlab validate module, 2026-12-09
+meta derivation Unslotted (pure) ALOHA. All taps sit at the same bus position and the medium's per-metre delay is zero, so propagation is exactly zero: a reception is destroyed exactly when another transmission overlaps it and the vulnerability period is two packet times. A tagged packet of station i survives if no OTHER station transmits in those two packet times; station i itself cannot interfere, because its own packets are serialised by its transmitter. With N stations each offering G/N packets per packet time, the interfering load is G(N-1)/N and the survival probability is exp(-2G(N-1)/N).
+meta parameters 120 stations, 1024-bit unformatted packets at 1 Mbit/s (packet time T = 1.024 ms), measurement window [5 s, 45 s) = 40 s = 39062.5 packet times. Three independent load points: G = 0.25 (below the throughput peak), G = 0.5 (at it) and G = 1 (past it). Each station offers G/(N*T) packets/s and is busy G/N of the time, which is 0.21%, 0.42% and 0.83%.
+meta offered The control, one per load point: a reception is counted whether it is accepted or not, so the count is G x 39062.5 = 9765.625, 19531.25 and 39062.5 packets. It contains no collision behaviour and follows from the generators alone.
+meta loss 1 - exp(-2G(N-1)/N) = 0.390937 (G = 0.25), 0.629042 (G = 0.5), 0.862390 (G = 1).
+meta throughput G exp(-2G(N-1)/N) x 39062.5 = 5947.88, 7245.27 and 5375.38 packets accepted at the monitor; in bits, 1024 times those. The peak of G exp(-2G) is at G = 0.5, and G = 1 accepts fewer packets than G = 0.25 while offering four times as many: that is the past-the-peak point this case exists to reach.
+meta self-exclusion The naive formulas S = G exp(-2G) and 1 - exp(-2G) are the N -> infinity limit of the above. At 120 stations they differ by -0.42% / +0.65% (G = 0.25), -0.83% / +0.49% (G = 0.5) and -1.65% / +0.26% (G = 1) on throughput / loss, which is 2 to 6 standard errors of a 24-run mean - large enough that the capture distinguishes them, and the reason the finite-N form is the one written here.
+meta caveat Two approximations remain, both second order and both measured to be inside the bands. (1) The offered process on the wire is the superposition of 120 renewal processes whose gaps are an exponential plus one packet time, not a Poisson process; the departure process of a station is perturbed at order G/N, which is 0.83% at the heaviest load and much less in its effect on an overlap probability. (2) A station whose transmitter is busy delays its next packet rather than dropping it, so the offered COUNT is exact (work conservation) while the instants are not independent. Neither affects the control.
+meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes all twelve numbers from the case parameters.
+meta author netlab validate module, 2026-12-10
 
-value "mon.rx.channel [0]|bus receiver.packet loss ratio|mean" 0.55067103588277844
+value "mona.bus_rx0.channel [0]|bus receiver.packet loss ratio|count" 9765.625
 
-value "mon.rx.channel [0]|bus receiver.throughput (packets/sec)|sum-per-time" 175.51912660828967
+value "mona.bus_rx0.channel [0]|bus receiver.packet loss ratio|mean" 0.3909368568619872
+
+value "mona.bus_rx0.channel [0]|bus receiver.throughput (bits/sec)|sum" 6090631.4313801276
+
+value "mona.bus_rx0.channel [0]|bus receiver.throughput (packets/sec)|sum" 5947.8822572071558
+
+value "monb.bus_rx0.channel [0]|bus receiver.packet loss ratio|count" 19531.25
+
+value "monb.bus_rx0.channel [0]|bus receiver.packet loss ratio|mean" 0.62904208767084446
+
+value "monb.bus_rx0.channel [0]|bus receiver.throughput (bits/sec)|sum" 7419158.2465831097
+
+value "monb.bus_rx0.channel [0]|bus receiver.throughput (packets/sec)|sum" 7245.2717251788181
+
+value "monc.bus_rx0.channel [0]|bus receiver.packet loss ratio|count" 39062.5
+
+value "monc.bus_rx0.channel [0]|bus receiver.packet loss ratio|mean" 0.86239022728039461
+
+value "monc.bus_rx0.channel [0]|bus receiver.throughput (bits/sec)|sum" 5504390.9087842153
+
+value "monc.bus_rx0.channel [0]|bus receiver.throughput (packets/sec)|sum" 5375.3817468595853

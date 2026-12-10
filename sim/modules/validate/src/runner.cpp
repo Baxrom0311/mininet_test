@@ -16,6 +16,7 @@
 #include <span>
 #include <system_error>
 
+#include "case_aloha_bus_collisions.hpp"
 #include "case_eth_coax_collisions.hpp"
 #include "case_ospf_convergence.hpp"
 #include "netlab/ethernet/builder.hpp"
@@ -30,7 +31,6 @@
 #include "netlab/process/module.hpp"
 #include "netlab/results/reader.hpp"
 #include "netlab/results/writer.hpp"
-#include "netlab/rng/distributions.hpp"
 #include "case_tcp_transfer.hpp"
 #include "run_support.hpp"
 
@@ -53,36 +53,6 @@ Result<void> ensure_dir(const fs::path& p) {
     if (ec) return fail(Errc::Io, "cannot create " + p.string() + ": " + ec.message());
     return {};
 }
-
-// ---- a Poisson traffic source for the harness ------------------------------------------------
-// This is a measurement instrument, not a protocol model: it offers packets to a transmitter at
-// exponentially distributed intervals so that a case can put a known Poisson load on a medium.
-// Protocol behaviour belongs in the protocol modules' process models.
-class PoissonSource final : public netmodel::ProcessBehaviour {
-public:
-    PoissonSource(double mean_gap_s, std::uint64_t size_bits, double start_s)
-        : mean_gap_(mean_gap_s), size_(size_bits), start_(start_s) {}
-
-    void setup(netmodel::ModuleSetup& s) override {
-        sent_ = &s.stat("Traffic Source.Traffic Sent (packets/sec)", netmodel::StatKind::SumPerTime);
-    }
-    void begin(netmodel::ModuleContext& c) override {
-        c.schedule_self(SimTime::from_seconds(start_ + rng::exponential(c.rng(), mean_gap_)), 0);
-    }
-    void on_self(netmodel::ModuleContext& c, std::uint32_t code, std::uint64_t) override {
-        if (code != 0) return;
-        auto pk = packet::Packet::abstract(c.ids(), c.now(), size_);
-        (void)c.send(0, std::move(pk));
-        if (sent_) sent_->record(c.now(), 1.0);
-        c.schedule_self(SimTime::from_seconds(rng::exponential(c.rng(), mean_gap_)), 0);
-    }
-
-private:
-    double mean_gap_;
-    std::uint64_t size_;
-    double start_;
-    netmodel::Statistic* sent_ = nullptr;
-};
 
 // ---- shared tail of a netmodel run ------------------------------------------------------------
 
@@ -370,62 +340,6 @@ Result<RunOutcome> run_mm1(const RunRequest& rq) {
     return out;
 }
 
-// ---- case 3: N transmit-only stations and one monitor on a shared bus --------------------------
-
-Result<RunOutcome> run_aloha_bus(const RunRequest& rq) {
-    const ValidationCase& c = *rq.kase;
-    const double stations_d = param_or(c.model.params, "stations", 120);
-    if (!(stations_d >= 2 && stations_d <= 4096))
-        return fail(Errc::InvalidArgument, "parameter 'stations' must be in [2, 4096]");
-    const auto stations = static_cast<std::uint32_t>(stations_d);
-    const double rate = param_or(c.model.params, "data_rate_bps", 1e6);
-    const double bits = param_or(c.model.params, "packet_bits", 1024);
-    const double offered_g = param_or(c.model.params, "offered_load_g", 0.4);
-    if (!(rate > 0 && bits > 0 && offered_g > 0))
-        return fail(Errc::InvalidArgument, "the bus case needs positive data_rate_bps, packet_bits and offered_load_g");
-    const double tx_time = bits / rate;                                         // one packet time
-    const double mean_gap = static_cast<double>(stations) * tx_time / offered_g;  // per-station mean interarrival
-
-    netmodel::Network net(rq.seed);
-    netmodel::LinkAttrs ba;
-    ba.bus_delay_s_per_m = 0.0;  // all taps at the same place: the vulnerability window is exactly 2T
-    auto bus = net.add_bus("bus", ba);
-    if (!bus) return fail(Errc::Run, "cannot create the bus: " + bus.error().message);
-    for (std::uint32_t i = 0; i < stations; ++i) {
-        const std::string name = "s" + std::to_string(i);
-        auto n = net.add_node(name);
-        if (!n) return fail(Errc::Run, "cannot add " + name + ": " + n.error().message);
-        auto s = net.add_processor(*n, "src",
-                                  std::make_unique<PoissonSource>(mean_gap, static_cast<std::uint64_t>(bits), 0.0));
-        netmodel::TxChannelAttrs ta;
-        ta.data_rate_bps = rate;
-        auto tx = net.add_transmitter(*n, "tx", netmodel::LinkKind::Bus, {ta});
-        if (!s || !tx) return fail(Errc::Run, "cannot add the modules of " + name);
-        if (auto r = net.add_stream(*n, netmodel::StreamSpec{*s, 0, *tx, 0}); !r)
-            return fail(Errc::Run, "cannot wire " + name + ": " + r.error().message);
-        if (auto r = net.add_bus_tap(*bus, netmodel::Endpoint{*n, *tx, netmodel::kNone}); !r)
-            return fail(Errc::Run, "cannot tap " + name + ": " + r.error().message);
-    }
-    auto mon = net.add_node("mon");
-    if (!mon) return fail(Errc::Run, "cannot add the monitor");
-    netmodel::RxChannelAttrs ra;
-    ra.data_rate_bps = rate;
-    auto rx = net.add_receiver(*mon, "rx", netmodel::LinkKind::Bus, {ra});
-    auto msink = net.add_processor(*mon, "sink", std::make_unique<netmodel::behaviours::Sink>());
-    if (!rx || !msink) return fail(Errc::Run, "cannot add the monitor's modules");
-    if (auto r = net.add_stream(*mon, netmodel::StreamSpec{*rx, 0, *msink, 0}); !r)
-        return fail(Errc::Run, "cannot wire the monitor: " + r.error().message);
-    if (auto r = net.add_bus_tap(*bus, netmodel::Endpoint{*mon, netmodel::kNone, *rx}); !r)
-        return fail(Errc::Run, "cannot tap the monitor: " + r.error().message);
-
-    net.request_vectors("mon.rx.channel [0]", "*");
-    auto out = finish_netmodel_run(net, rq, SimTime::from_seconds(c.duration_s));
-    if (!out) return out;
-    // The offered load the case asked for, recorded so a report can show what was actually set up.
-    out->derived["offered-load|G|mean"] = offered_g;
-    return out;
-}
-
 // ---- case 4: a shared coaxial Ethernet segment (CSMA/CD) --------------------------------------
 // N stations tapped onto one 10Base2 coax segment, built from the ethernet module's own process
 // models (`ethernet_mac_v2` on a bus, `eth_defer_v2`, `eth_bus_tx/rx`, `eth_bus_medium`) through
@@ -546,7 +460,7 @@ RunnerRegistry builtin_runners() {
     RunnerRegistry r;
     r.add("ptp-link", run_ptp_link);
     r.add("mm1-queue", run_mm1);
-    r.add("aloha-bus", run_aloha_bus);
+    r.add("aloha-bus", run_aloha_bus);  // src/case_aloha_bus_collisions.cpp
     r.add("eth-coax-bus", run_eth_coax_bus);
     r.add("eth-coax-collisions", run_eth_coax_collisions);  // src/case_eth_coax_collisions.cpp
     r.add("eth-switched-lan", run_eth_switched_lan);  // src/case_eth_switched_lan.cpp
