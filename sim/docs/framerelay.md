@@ -377,7 +377,7 @@ open item 9.
 
 A clean-room self-check compared every file of the module and this document against every file of
 the reference's Frame Relay directory and its `frms_*` headers, as n-grams of alphanumeric tokens
-with comments and string literals included (43 937 tokens here against 135 476 distinct reference
+with comments and string literals included (44 266 tokens here against 135 476 distinct reference
 8-grams). **Five** 8-grams are shared, **two** 10-grams, and **no** 12-gram:
 
 * `stop discarding all frames stop discarding de frames` — two consecutive attribute names in a
