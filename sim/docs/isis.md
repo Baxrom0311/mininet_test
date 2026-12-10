@@ -94,10 +94,13 @@ from the model.
     its `== 0` callers need; `Id::operator<` and `operator==` have their own (length, bytes)
     total order, because a sorted container cannot use a predicate that answers "incomparable"
     (§24.23). The two agree for every pair of non-empty ids.
-15. **Wire fields are bounded on the way in.** The Holding Time of an IIH and the LSP id of a
-    received LSP or SNP entry are validated or clamped where they enter the model (§24.21). The
-    reference never validates a field, because it decodes none; our serialised PDU can carry
-    anything, and the unbounded values reached arithmetic that is undefined for their full range.
+15. **Unvalidated inputs are bounded on the way in** (§24.21). Off the wire: an IIH's Holding
+    Time is clamped to the standard's 16-bit field, and the LSP id of a received LSP or SNP
+    entry must have the one shape §3.3 defines or the PDU is discarded. Out of the attribute
+    tree: `Timers.Retransmit Interval` is clamped to what the tick counter can reach, and
+    `sim_efficiency_check` clamps before truncating. The reference validates none of them --
+    it decodes no field and range-checks no timer attribute -- and every one of them reached
+    arithmetic that is undefined over its full range.
 16. **The lookups the SPF path runs are indexed, not scans.** The area graph carries an ordered
     index per vertex kind, `Spf::compute` uses a binary heap, and the route table and the LSP
     database are binary-searched on the orders their inserts already maintain. Every one of them
