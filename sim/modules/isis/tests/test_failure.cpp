@@ -304,6 +304,8 @@ TEST_CASE("T-38: a redundant INTERFACE_UP must not disable a circuit that is alr
     // node recovery then invokes it a second time. `Point-to-Point` has no default transition
     // (spec 5), so the second event used to be a missing-transition failure that disabled the
     // interface process -- no hellos, no neighbour and no LSP from that circuit ever again.
+    // The reference would end the whole run on it, so there is nothing to reproduce: we drop
+    // the event (spec 24.19).
     IsisNet t;
     t.add("A", router("1111.1111.1111",
                       {p2p("10.0.1.1", "255.255.255.252", Level::L1), bcast("10.1.0.1")}, Level::L1));

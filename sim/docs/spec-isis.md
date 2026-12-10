@@ -3624,9 +3624,11 @@ said, what the model really does, and what our port does.
    `Point-to-Point`, `DIS`, `DIS-Other` or `Calc DIS` is a missing-transition condition --
    `FSM_TEST_LOGIC` in OPNET, i.e. an aborted simulation run; in our engine it sets the
    process's failed flag, which disables it for good: no further hellos, no neighbour and no LSP
-   from that circuit. The model cannot produce the event, because its circuits are all in `Down`
-   whenever `isis_link_fail_recover` or `isis_system_status_change` invokes them with
-   `ISISC_INTERFACE_UP_CODE`. Our IP event relay can, on three ordinary sequences: a cable
+   from that circuit. There is no reference behaviour to reproduce here: in every sequence the
+   model's own failure and recovery handling produces, the circuits are already in `Down` when
+   `isis_link_fail_recover` or `isis_system_status_change` invokes them with
+   `ISISC_INTERFACE_UP_CODE`, and for any other sequence the model's answer is to end the run.
+   Our IP event relay reaches three ordinary sequences the model would abort on: a cable
    replaced while the node is still failed and the node then recovered, a node recovery with no
    preceding failure, and a link recovery for a link that never failed. We therefore drop an
    INTERFACE_UP aimed at a circuit that is not in `Down`; the level still counts as affected,
