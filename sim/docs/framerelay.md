@@ -538,6 +538,22 @@ the other half is present or not. A separate case on the IP-over-FR cloud agrees
 partitions and 1 to 4 threads, including both applications' receive logs. The module's
 partition-invariance is real, not an artefact of the conservative window.
 
+**The determinism claim was then taken as far as this machine can take it.** The same two-cell
+scenario was compiled into a standalone program that prints every statistic sample of every module
+at 17 significant digits — 22 modules, 272 series, 11 640 samples, 299 678 bytes — plus the log
+and error lists, keyed by module name. That program was built four ways and run nine ways each:
+
+* optimisation `-O0`, `-O2`, `-O3`, and `-O2 -ffp-contract=fast -funsafe-math-optimizations`;
+* (partitions, threads) of (1,1), (2,2), (4,4), (8,8), (4,1) and (1,8), at unbounded run-ahead,
+  plus (8,8) and (2,4) at each of `max_run_ahead` 0, 1 ms and unbounded.
+
+**All 36 digests are byte-identical**, MD5 `ec170fcbc0ec0a12234ec8e0893074b2`. The digest contains
+non-integer values (queueing delays, utilisations) printed to full precision, so the floating-point
+path is genuinely exercised; that it survives `-funsafe-math-optimizations`, which licenses
+reassociation, is the strongest statement available here that no result depends on
+floating-point evaluation order. Partition count, thread count, run-ahead policy and compiler
+optimisation all move the execution and none of them moves a number.
+
 That the window policy genuinely differed is itself measured, because otherwise the claim would be
 empty: at 4 partitions this scenario runs in **1040 windows with `max_run_ahead` at 0 and 418 with
 the cap lifted** (reproducible to the window), and at 8 partitions with the cap lifted
