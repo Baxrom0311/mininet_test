@@ -167,6 +167,44 @@ TEST_CASE("the case's own numbers agree with the closed form it declares", "[val
     CHECK(cf.routers == 3.0);
 }
 
+TEST_CASE("the seven compared statistics are four quantities", "[validate][ipchain]") {
+    // The accounting the case notes now state, machine-checked so the prose and the arithmetic
+    // cannot drift apart (sim/validation/cases/ip-forward-chain.md, "how many independent
+    // quantities are really compared"). None of this is a property of our model - that is the
+    // point of stating it: it is what the seven rows are worth.
+    const ValidationCase& c = chain_case();
+    const IpChainClosedForm cf = ip_forward_chain_closed_form(c.model.params);
+    const auto forms = closed_forms_of_the_chain(c);
+
+    SECTION("the sink's throughput is the sink's packet rate times a constant payload") {
+        // So row 3 carries no quantity row 2 does not: every datagram of this flow is the same
+        // size, on both sides. It is kept for the statistic's spelling and impulse-pair shape.
+        const double payload_bits = 8.0 * c.model.params.at("payload_bytes");
+        CHECK(forms.at("h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time") ==
+              forms.at("h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time") *
+                  payload_bits);
+    }
+    SECTION("the three packet rates are one quantity measured at three places") {
+        CHECK(forms.at("r2.ip|IP.Traffic Received (packets/sec)|sum-per-time") == cf.packet_rate);
+        CHECK(forms.at("r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time") == cf.packet_rate);
+        CHECK(forms.at("h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time") ==
+              cf.packet_rate);
+    }
+    SECTION("the delay contains the per-hop forwarding delay three times") {
+        const double service = forms.at("r2.ip|IP.Processing Delay (sec)|mean");
+        CHECK_THAT(cf.end_to_end_s - cf.routers * service, WithinRel(cf.links * cf.per_link_s, 1e-15));
+    }
+    SECTION("and the rest of the delay is the constant this case supplies to the engine") {
+        // 99.86 %: `hop_delay` in the runner is exactly `per_link_s`, because there is no
+        // transmitter module. The band is tight on purpose - if a future change makes our side
+        // compute a hop instead of being handed it, this number moves and the notes must be
+        // rewritten with it.
+        const double constant_fraction = cf.links * cf.per_link_s / cf.end_to_end_s;
+        CHECK(constant_fraction > 0.9985);
+        CHECK(constant_fraction < 0.9987);
+    }
+}
+
 TEST_CASE("the two time bands are the ulp argument that sized them", "[validate][ipchain]") {
     const ValidationCase& c = chain_case();
     // Both sides compute a time sample as the difference of two absolute simulation times held as
