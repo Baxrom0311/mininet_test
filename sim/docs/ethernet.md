@@ -278,7 +278,76 @@ building before fixing the first one.
 **Also measured, and NOT a difference:** `Ethcoax.Traffic Received (bits/sec)` is an impulse on
 both sides (the reference writes its 1000 and its 0 at the same timestamp, `0.10012105` twice), and
 `Ethcoax.Transmission Attempts` is written at the end of transmission on both sides. So this is
-specific to `Load`, not a general disagreement about how statistics are written.
+specific to `Load`, not a general disagreement about how statistics are written. (The *non-coax*
+MAC's `Ethernet.Traffic Received (bits/sec)` is an impulse on both sides too, but it does not carry
+the same number of rows: issue **E-V7** below, found by `eth-switched-lan`.)
+
+### Issue E-V7 (open, OURS): the station MAC's per-second `Traffic Received` is one zero short
+
+Found by `eth-switched-lan`, in the same place E-V5 was found - the raw series rather than a
+reduction - and it is a defect of ours against **our own spec**, not only against the reference.
+Numbered E-V7 because the concurrent `eth-coax-collisions` case takes E-V6 on its own branch; if
+the two land in either order the numbering is still unique.
+
+**What the reference does.** Measured in the raw series of
+`lan.s1.mac.Ethernet.Traffic Received (bits/sec)` (capture mode `"normal"`, one 1000-bit payload
+received every 10 ms):
+
+    0                      Undefined
+    5.0002446000000003     1000
+    5.0002446000000003     0
+    5.0002446000000003     0
+    5.0102446              1000
+    5.0102446              0
+    5.0102446              0
+
+**three** rows per received frame, all at the same instant: the value and *two* zeros. Reading the
+installed `ethernet_mac_v2` confirms the mechanism rather than leaving it as a guess: its shared
+throughput-statistics helper writes the value and one terminating zero for all four
+`Traffic Received` statistics, and the reception path then writes a **second** zero to the two
+per-second ones only - its own comment says this is to make a sum-over-time reduction come out
+right. The cumulative `(bits)` and `(packets)` therefore keep two rows per frame; the `(bits/sec)`
+and `(packets/sec)` twins get three.
+
+**What we do.** `EthernetMac` writes the value and one zero to each of the four
+(`sim/modules/ethernet/src/mac.cpp`, the reception path): two rows per frame, for all four.
+
+`sim/docs/spec-ethernet-arp.md` section 5.3's statistic table already carries the rule - its
+`Traffic Received` row ends with "Extra 0.0 written again to `(bits/sec)` and `(packets/sec)`" - so
+unlike E-V5 the spec is right here and the implementation is what drifted from it. That is why this
+is an implementation defect and not a specification defect.
+
+**Which reductions it changes** (`s1.mac`, window [10.0005, 100.0005) s, 9000 received frames,
+seed 1; both sides' numbers measured, ours with `netlab-validate run-stats eth-switched-lan`):
+
+| reduction of `s1.mac Ethernet.Traffic Received (bits/sec)` | reference | ours | difference |
+|---|---|---|---|
+| `sum` | 9e6 | 9e6 | none - the extra row is a zero |
+| `sum-per-time` (what the case compares) | 100000 | 100000 | **none** |
+| `count` | 27000 | 18000 | **1.5x** |
+| `count-per-time` | 300 /s | 200 /s | **1.5x** |
+| `mean` | 333.33333333333331 | 500 | **+50 % on ours**, because the divisor is 2 rows and not 3 |
+| `time-average` | 0 | 0 | none - an impulse either way, on both sides |
+
+So the case's verdict does not turn on it (`sum-per-time` is identical to the last bit), and a case
+that reduced the same statistic with `mean` or `count` would have reported a 50 % disagreement.
+
+**Scope, and what is not measured.** The probe list carries a probe for `(bits/sec)` only, so the
+`(packets/sec)` twin is **not** measured; the shared mechanism above says it behaves the same way,
+but that is a reading of their model and not a measurement, and the fix must not be applied to
+`(bits)` / `(packets)`, which really do carry two rows on both sides. The bridge's own
+`Bridge.Traffic Forwarded (packets/sec)` and `(bits/sec)` were captured in the same run and carry
+**two** rows per frame on both sides (72000 in-window rows each, on both sides, for 36000 forwarded
+frames), so this is specific to the station MAC's reception path and not a general rule about their
+per-second statistics.
+
+**Smallest reproduction.** One station receiving one frame: the reference writes three rows and we
+write two. No switch, no second pair and no traffic pattern are needed.
+
+It is quantified and left **unfixed**, for the same reason as E-V5: the ethernet module's code is
+not this case's to change, and a model edited to make a comparison look better is what this harness
+exists to prevent. The fix is one `op_stat_write` of 0.0 to each of the two per-second
+`Traffic Received` statistics on the reception path, which is what the spec row already says.
 
 ### A capture-boundary artifact, measured so it is not mistaken for a model difference
 
