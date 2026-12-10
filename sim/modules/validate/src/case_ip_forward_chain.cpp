@@ -355,6 +355,12 @@ ip::IfaceConfig chain_iface(const std::string& address, double speed_bps, std::u
     // datagram can wait in is the forwarding CPU's.
     f.qos_scheme = ip::QueueScheme::None;
     f.routing_protocols = 0;  // static routes only: no RIP, no OSPF, no control traffic at all
+    // A PPP point-to-point interface, which is what the reference node models of this scenario
+    // have (`ppp_ip_station_adv`, `slip2_gtwy_adv` on PPP links): IP adds one 56-bit PPP header
+    // per datagram on the way out and strips it on the way in. Leaving it Unspecified is what the
+    // first capture caught - it made our links a different kind of link from theirs, worth 224 us
+    // of end-to-end delay over four hops.
+    f.lower = ip::LowerLayer::Ppp;
     return f;
 }
 
@@ -387,14 +393,20 @@ IpChainClosedForm ip_forward_chain_closed_form(const Params& p) {
     const double fwd = param_or(p, "forwarding_rate_pps", 100000);
     const double payload_bits = 8.0 * payload_bytes;
     c.dgram_bits = payload_bits + static_cast<double>(ip::kIpv4HeaderBits);
-    c.transmission_s = c.dgram_bits / rate;
+    // Both sides' interfaces are PPP point-to-point interfaces, and an IP layer that puts a
+    // datagram on one adds a 56-bit PPP header to it (`ip::kPppHeaderBits`, spec 10.3). So what a
+    // link serialises is the datagram PLUS that header - MEASURED on the reference side, where it
+    // is 4 * 56 bits = 224 us of this case's end-to-end delay (see the case notes).
+    c.frame_bits = c.dgram_bits + static_cast<double>(ip::kPppHeaderBits);
+    c.transmission_s = c.frame_bits / rate;
     c.per_link_s = prop + c.transmission_s;
     c.router_service_s = 1.0 / fwd;
     c.end_to_end_s = c.links * c.per_link_s + c.routers * c.router_service_s;
     c.packet_rate = 1.0 / interval;
     c.sink_bits_per_s = payload_bits / interval;
     c.hops = c.routers + 1;
-    c.link_utilisation = c.dgram_bits / interval / rate;
+    // Utilisation is of the WIRE, so it is the framed size that counts.
+    c.link_utilisation = c.frame_bits / interval / rate;
     return c;
 }
 

@@ -21,6 +21,7 @@
 #include "netlab/ip/types.hpp"
 #include "netlab/results/reader.hpp"
 #include "netlab/validate/reduction.hpp"
+#include "netlab/validate/reference.hpp"
 
 using namespace netlab;
 using namespace netlab::validate;
@@ -29,6 +30,8 @@ using Catch::Matchers::WithinAbs;
 using Catch::Matchers::WithinRel;
 
 namespace {
+
+std::filesystem::path reference_root() { return std::filesystem::path(NETLAB_VALIDATE_REFERENCE_DIR); }
 
 const ValidationCase& chain_case() {
     static const ValidationCase c = ip_forward_chain();
@@ -89,6 +92,22 @@ struct ShortRun {
 
 Params base_params() { return ip_forward_chain().model.params; }
 
+// The closed-form value of every statistic the case declares, keyed the way the case keys them.
+// `test_cases.cpp` derives the same numbers a second time straight from the parameters, without
+// `ip_forward_chain_closed_form()`, so a mistake in that helper cannot check out against itself.
+std::map<std::string, double> closed_forms_of_the_chain(const ValidationCase& c) {
+    const IpChainClosedForm cf = ip_forward_chain_closed_form(c.model.params);
+    return {
+        {"h2.traf_gen|IP Traffic Generator.Delay (secs)|mean", cf.end_to_end_s},
+        {"h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time", cf.packet_rate},
+        {"h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time", cf.sink_bits_per_s},
+        {"(global)|IP.Number of Hops|mean", cf.hops},
+        {"r2.ip|IP.Processing Delay (sec)|mean", cf.router_service_s},
+        {"r2.ip|IP.Traffic Received (packets/sec)|sum-per-time", cf.packet_rate},
+        {"r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time", cf.packet_rate},
+    };
+}
+
 }  // namespace
 
 TEST_CASE("the closed form is the sum of the per-hop terms", "[validate][ipchain]") {
@@ -98,17 +117,27 @@ TEST_CASE("the closed form is the sum of the per-hop terms", "[validate][ipchain
     CHECK(cf.routers == 3.0);
     CHECK(cf.links == 4.0);
     CHECK(cf.dgram_bits == 4160.0);             // 500 bytes of payload + 20 bytes of IPv4 header
-    CHECK_THAT(cf.transmission_s, WithinRel(0.00416, 1e-15));
-    CHECK_THAT(cf.per_link_s, WithinRel(0.00516, 1e-15));
+    CHECK(cf.frame_bits == 4216.0);             // + the 56-bit PPP header the interface adds
+    CHECK_THAT(cf.transmission_s, WithinRel(0.004216, 1e-15));
+    CHECK_THAT(cf.per_link_s, WithinRel(0.005216, 1e-15));
     CHECK_THAT(cf.router_service_s, WithinRel(1e-5, 1e-15));
-    CHECK_THAT(cf.end_to_end_s, WithinRel(0.02067, 1e-15));
+    CHECK_THAT(cf.end_to_end_s, WithinRel(0.020894, 1e-15));
     CHECK(cf.packet_rate == 50.0);
     CHECK(cf.sink_bits_per_s == 200000.0);
     CHECK(cf.hops == 4.0);
-    CHECK_THAT(cf.link_utilisation, WithinRel(0.208, 1e-15));
+    CHECK_THAT(cf.link_utilisation, WithinRel(0.2108, 1e-15));
 
     SECTION("the datagram counts the IPv4 header exactly once") {
         CHECK(cf.dgram_bits == 8.0 * 500.0 + static_cast<double>(ip::kIpv4HeaderBits));
+    }
+    SECTION("the wire carries one PPP header per datagram, and the payload rate does not") {
+        // MEASURED on the reference side: 4 * 56 bits = 224 us of the end-to-end delay, which is
+        // what a scenario whose interfaces were not declared PPP was missing. The sink's
+        // throughput is the payload alone, so neither header appears in it.
+        CHECK(cf.frame_bits == cf.dgram_bits + static_cast<double>(ip::kPppHeaderBits));
+        CHECK_THAT(cf.end_to_end_s - (cf.links * (1e-3 + cf.dgram_bits / 1e6) + cf.routers * cf.router_service_s),
+                   WithinRel(4.0 * 56.0 / 1e6, 1e-12));
+        CHECK(cf.sink_bits_per_s == 8.0 * 500.0 / 0.02);
     }
     SECTION("one more router costs one more link plus one more service") {
         Params p = base_params();
@@ -126,15 +155,7 @@ TEST_CASE("the closed form is the sum of the per-hop terms", "[validate][ipchain
 TEST_CASE("the case's own numbers agree with the closed form it declares", "[validate][ipchain]") {
     const ValidationCase& c = chain_case();
     const IpChainClosedForm cf = ip_forward_chain_closed_form(c.model.params);
-    const std::map<std::string, double> expected = {
-        {"h2.traf_gen|IP Traffic Generator.Delay (secs)|mean", cf.end_to_end_s},
-        {"h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time", cf.packet_rate},
-        {"h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time", cf.sink_bits_per_s},
-        {"(global)|IP.Number of Hops|mean", cf.hops},
-        {"r2.ip|IP.Processing Delay (sec)|mean", cf.router_service_s},
-        {"r2.ip|IP.Traffic Received (packets/sec)|sum-per-time", cf.packet_rate},
-        {"r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time", cf.packet_rate},
-    };
+    const std::map<std::string, double> expected = closed_forms_of_the_chain(c);
     REQUIRE(c.stats.size() == expected.size());
     for (const auto& t : c.stats) {
         INFO(t.key.to_string());
@@ -169,6 +190,46 @@ TEST_CASE("the two time bands are the ulp argument that sized them", "[validate]
     CHECK(one_bit > 100.0 * 3e-14);                 // one bit of datagram size
     CHECK(cf.router_service_s > 100.0 * 3e-14);     // one missing forwarding-CPU service
     CHECK(cf.per_link_s > 100.0 * 3e-14);           // one missing hop
+}
+
+TEST_CASE("the captured reference is the evidence this case rests on", "[validate][ipchain]") {
+    const ValidationCase& c = chain_case();
+    auto bundle = load_reference_bundle(reference_root(), c.id);
+    REQUIRE(bundle.has_value());
+    // Without this the case would silently fall back to its analytic reference if the captured
+    // file were renamed, deleted or emptied - which is exactly the regression worth catching,
+    // because the report would still say PASS while comparing theory against itself.
+    REQUIRE(bundle->opnet.has_value());
+    CHECK(bundle->opnet->kind == ReferenceKind::Opnet);
+    // Provenance the comparison depends on: the probe route (six of the seven statistics are
+    // local to a module, which -record_gstats TRUE cannot reach) and the run length the capture
+    // was reduced over, which `run_case` refuses to compare against once the case's own changes.
+    CHECK(bundle->opnet->meta_value("statistic-selection") == "probe " + c.opnet_probe);
+    CHECK(bundle->opnet->meta_value("case-duration").rfind("100.005", 0) == 0);
+
+    const auto forms = closed_forms_of_the_chain(c);
+    for (const auto& t : c.stats) {
+        const std::string key = t.key.to_string();
+        INFO(key);
+        const ReferenceEntry* e = bundle->opnet->find(key);
+        REQUIRE(e != nullptr);
+        // Paired replications: one reference run per seed of ours, the same seeds in the same
+        // order. Unpaired samples would still compare, but the claim would be weaker than it
+        // reads.
+        std::vector<std::uint64_t> seeds;
+        for (const auto& [seed, v] : e->samples) seeds.push_back(seed);
+        CHECK(seeds == c.seeds);
+        // Three-way agreement, per seed rather than on the mean, so that one disagreeing run
+        // cannot be averaged away: every captured replication is inside the case's own band of
+        // the number the closed form derives from the parameters.
+        const double expect = forms.at(key);
+        const double tol = t.band.half_width(expect);
+        REQUIRE(tol > 0);
+        for (const auto& [seed, v] : e->samples) {
+            INFO("seed " << seed << ": reference " << v << " vs closed form " << expect);
+            CHECK(std::abs(v - expect) <= tol);
+        }
+    }
 }
 
 TEST_CASE("the measurement window misses every write instant and is a whole number of them",

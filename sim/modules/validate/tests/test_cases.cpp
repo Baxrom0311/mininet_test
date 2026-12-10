@@ -63,7 +63,10 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         const double routers = p.at("routers");
         const double links = routers + 1.0;
         const double dgram = 8.0 * p.at("payload_bytes") + static_cast<double>(ip::kIpv4HeaderBits);
-        const double hop = p.at("prop_delay_s") + dgram / p.at("link_rate_bps");
+        // What a PPP interface puts on the wire is the datagram plus one 56-bit PPP header, on
+        // both sides: MEASURED as 4 * 56 bits = 224 us of the reference's end-to-end delay.
+        const double frame = dgram + static_cast<double>(ip::kPppHeaderBits);
+        const double hop = p.at("prop_delay_s") + frame / p.at("link_rate_bps");
         const double service = 1.0 / p.at("forwarding_rate_pps");
         const double interval = p.at("interval_s");
         out["(global)|IP.Number of Hops|mean"] = routers + 1.0;

@@ -531,6 +531,15 @@ int cmd_parse_export(const std::vector<std::string>& args) {
     }
     auto ref = build_reference(out_case, docs, mappings, window);
     if (!ref) return die(ref.error());
+    // The same provenance `capture-reference` writes, when the case is known here too. Without
+    // the `case-duration` line `run` cannot check that the capture came from runs of the case's
+    // own length and says so in a warning, which would make an offline re-derivation of a
+    // reference weaker than the capture it reproduces.
+    if (c != nullptr) {
+        ref->meta.emplace_back("captured-by", "netlab-validate parse-export");
+        ref->meta.emplace_back("statistic-selection", opnet_statistic_selection(*c));
+        ref->meta.emplace_back("case-duration", std::to_string(c->duration_s) + " s");
+    }
     if (out.empty()) out = reference_file(default_reference_root(), case_id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, out); !r) return die(r.error());
     std::printf("wrote %s (%zu statistics, %zu runs)\n", out.string().c_str(), ref->entries.size(), docs.size());

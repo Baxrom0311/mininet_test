@@ -257,13 +257,9 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
     return out;
 }
 
-namespace {
-
-std::string selection_of(const ValidationCase& c) {
+std::string opnet_statistic_selection(const ValidationCase& c) {
     return c.opnet_probe.empty() ? std::string("record_gstats TRUE") : ("probe " + c.opnet_probe);
 }
-
-}  // namespace
 
 Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& reference_root, const VmOptions& opt) {
     if (auto r = c.validate(); !r) return std::unexpected(r.error());
@@ -316,7 +312,7 @@ Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& refe
     auto ref = build_reference(c.id, docs, mappings, c.window());
     if (!ref) return std::unexpected(ref.error());
     ref->meta.emplace_back("captured-by", "netlab-validate capture-reference");
-    ref->meta.emplace_back("statistic-selection", selection_of(c));
+    ref->meta.emplace_back("statistic-selection", opnet_statistic_selection(c));
     ref->meta.emplace_back("case-duration", std::to_string(c.duration_s) + " s");
     const fs::path file = reference_file(reference_root, c.id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, file); !r) return std::unexpected(r.error());

@@ -28,8 +28,9 @@ Result<RunOutcome> run_ip_forward_chain(const RunRequest& rq);
 struct IpChainClosedForm {
     double routers = 0;            // transit nodes between the two hosts
     double links = 0;              // routers + 1
-    double dgram_bits = 0;         // payload + IP header, i.e. what one hop puts on the wire
-    double transmission_s = 0;     // dgram_bits / link_rate, per link
+    double dgram_bits = 0;         // payload + IP header, i.e. the datagram IP hands down
+    double frame_bits = 0;         // dgram_bits + the 56-bit PPP header: what goes on the wire
+    double transmission_s = 0;     // frame_bits / link_rate, per link
     double per_link_s = 0;         // propagation + transmission, per link
     double router_service_s = 0;   // 1 / forwarding_rate, per router
     double end_to_end_s = 0;       // links * per_link + routers * router_service
