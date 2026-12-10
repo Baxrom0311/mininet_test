@@ -584,14 +584,15 @@ partitions never changes which node is which.
 ## 14. Measured numbers in this document, and what measured them
 
 Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 15 and Clang at
-`-O0` with ASan and UBSan on, and the whole module is 74 test cases and 3447 assertions:
+`-O0` with ASan and UBSan on, and the whole module is 88 test cases and 3628 assertions:
 
 | Figure | Where |
 |---|---|
 | padding table, length-check invariants, loss scenarios | `test_aal5.cpp` |
 | 0.081 vs 0.082 burst tolerance, `ADADADAD`, period-3 trace, MBS edge | `test_gcra.cpp` |
 | 0 CBR waits over one slot in 300 slots | `test_queueing.cpp` |
-| 410.905 µs floor over three switches | `test_endtoend.cpp` |
+| 410.905 µs floor over three switches, 428.905 µs with a 6 µs VC lookup | `test_endtoend.cpp` |
+| the smallest and largest SDU, a zero-length run, a port with no rate, a switch with no ports, the parser's value bounds, a next hop on an ICI | `test_edges.cpp` |
 | CBR worst 412 µs, UBR worst 237 ms, CLR 0 vs > 0.3 | `test_endtoend.cpp` |
 | 100 kB signature identical over 6 partition/thread combinations | `test_endtoend.cpp` |
 | 22 cells for a 1020-octet datagram, 23 when fragmented | `test_ipoveratm.cpp` |
