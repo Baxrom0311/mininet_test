@@ -3,6 +3,12 @@
 // anywhere - because the shortest-path package's tie order is not established
 // (sim/docs/ospf.md item 1) and a tie would make the comparison depend on it.
 //
+// Then, at the end of the file, the REFERENCE simulator's own measured side of the same table:
+// the addresses it gave every interface and the costs its exported routing tables carry, keyed by
+// prefix. That half exists because the case's literals were once a different address map from the
+// reference's while the notes claimed they were the same - the costs still agreed, because they
+// were in fact matched by link, and only a comparison keyed by prefix catches it.
+//
 // The table below is written out by hand, independently of ospf_conv_costs(), so the case's own
 // Dijkstra and the derivation in sim/validation/cases/ospf-convergence.md check each other.
 #include <algorithm>
