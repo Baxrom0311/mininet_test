@@ -217,6 +217,22 @@ TEST_CASE("the Tc timer and a frame on the same picosecond leave the same lattic
     CHECK(second == first);
 }
 
+TEST_CASE("an early close does not let the next on-lattice timer claim a stale interval",
+          "[framerelay][determinism][policer]") {
+    // `fr_access` always schedules its Tc interrupt exactly on the lattice, so a caller that
+    // closes an interval EARLY is outside what the model does - but the bookkeeping that makes the
+    // frame/timer tie safe must not turn an early close into a lost interval if anything ever does
+    // it. 1 s intervals, a frame at 0.3 s, an early close at 0.5 s, then the lattice timer at
+    // 1.0 s: the early close reports the 900 bits, and the 1.0 s timer must report the 400 bits
+    // offered after it rather than handing back the 900 a second time.
+    Policer p(PvcRate{1000, 1000, 0}, SimTime{});
+    (void)p.offer(SimTime::from_seconds(0.3), 900);
+    CHECK(p.close_interval(SimTime::from_seconds(0.5)) == 900);
+    CHECK(p.offer(SimTime::from_seconds(0.7), 400) == PolicerVerdict::Conforming);
+    CHECK(p.close_interval(SimTime::from_seconds(1.0)) == 400);
+    CHECK(p.bit_usage_counter() == 0);
+}
+
 TEST_CASE("a frame on a Tc boundary does not push the lattice past the clock",
           "[framerelay][determinism][policer]") {
     // The failure this guards against is not a single wrong sample: once the lattice is a whole

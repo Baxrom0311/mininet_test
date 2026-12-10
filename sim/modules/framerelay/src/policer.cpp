@@ -134,6 +134,9 @@ std::uint64_t Policer::close_interval(SimTime now) {
         // reached the boundary yet; the timer has now reached it, so it was not an efficiency
         // close after all. Keeps `efficient_intervals == 0` meaning "the Tc timer did all of it".
         if (c_.efficient_intervals > 0) c_.efficient_intervals -= 1;
+        // One shot: a boundary is handed back to the timer once. A second close at the same
+        // instant is a caller error, and it must not keep claiming the same interval.
+        closed_at_ = SimTime::max();
         return closed_counter_;
     }
     // The timer is doing the work the efficiency path would otherwise have to: advance the
@@ -142,10 +145,13 @@ std::uint64_t Policer::close_interval(SimTime now) {
         advance_to(now, /*count_efficient=*/false);
         return closed_counter_;
     }
+    // The timer came EARLY, off the lattice: close the interval in progress and let the next one
+    // start on the lattice point ahead. `closed_at_` is deliberately NOT set here - it names a
+    // boundary the lattice was carried across at `now`, and this is not one, so claiming it would
+    // let the next on-lattice timer hand back this stale total instead of its own interval's.
+    // Unreachable from `fr_access`, whose Tc interrupt is always exactly on the lattice.
     const std::uint64_t reached = counter_;
     interval_start_ = next_interval_start();
-    closed_at_ = interval_start_;
-    closed_counter_ = reached;
     counter_ = 0;
     c_.intervals_closed += 1;
     return reached;
