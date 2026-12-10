@@ -211,7 +211,10 @@ TEST_CASE("acceptance 22: a three-hop CR-LDP LSP distributes 3 then 16") {
 }
 
 // Acceptance test 23.
-TEST_CASE("acceptance 23: topology LDP answers an unknown FEC with label 3") {
+TEST_CASE("acceptance 23: topology LDP answers a label request with 3, or with the FEC's own label") {
+    // A real Label Request has to reach R2 for this to prove anything: the request is queued on
+    // R1 before the adjacency comes up, which is the path `act_queued_send` drains when the
+    // session is established (spec 11.5).
     Scenario sc;
     sc.add_router("R1");
     sc.add_router("R2");
@@ -224,25 +227,61 @@ TEST_CASE("acceptance 23: topology LDP answers an unknown FEC with label 3") {
         r.data->ldp_topo_enabled = true;
     });
     sc.publish();
-    // Give R1 one FEC it does know, so an answer of 3 for the unknown one is a real decision.
-    REQUIRE(sc.run(sec(30), false).has_value());
-
-    NodeData& r2 = *sc.router("R2").data;
-    const std::size_t ftn_before = r2.spaces.find(0)->ftn_size();
-    LdpShared* s2 = sc.ldp_of("R2");
-    REQUIRE(s2 != nullptr);
-    const std::uint64_t mappings_before = s2->sent_count(LdpMessageType::MplsC_Ldp_Label_Mapping);
-
-    // R1 asks R2 for a prefix R2 has no FTN entry for.
+    // The processes exist and no hello has gone out yet, so nothing is up.
+    REQUIRE(sc.run(sec(0.5), false).has_value());
     LdpShared* s1 = sc.ldp_of("R1");
+    LdpShared* s2 = sc.ldp_of("R2");
     REQUIRE(s1 != nullptr);
-    REQUIRE(s1->adjacencies.size() == 1);
-    CHECK(sc.net().post_remote(sc.router("R1").ldp, sc.net().now(), 0).has_value());
+    REQUIRE(s2 != nullptr);
+    NodeData& r2 = *sc.router("R2").data;
+
+    // One FEC R2 does know, so an answer of 3 for the unknown one is a real decision: an FTN
+    // entry for 10.0.6.0 with incoming label 16 and one NHLFE bound to it.
+    LabelSpace& r2ls = *r2.spaces.find(0);
+    Nhlfe known;
+    known.outgoing_label = 40;
+    known.outgoing_interface = 0;
+    const std::int32_t known_index = r2ls.nhlfe_add(known);
+    NhlfeInfo bind;
+    bind.nhlfe_index = known_index;
+    bind.weight = 1.0;
+    bind.original_weight = 1.0;
+    r2ls.bind_nhlfe_to_fec("10.0.6.0", bind, 16);
+    const std::size_t ftn_before = r2ls.ftn_size();
+
+    // R1 asks for both: one prefix R2 has no FTN entry for and the one it has.
+    const std::string key = AdjacencyTable::node_and_iface_key("R2", 0);
+    s1->pending_requests[key].push_back(PendingRequest{0, {"10.0.6.0"}});
+    s1->pending_requests[key].push_back(PendingRequest{0, {"10.0.5.0"}});
     REQUIRE(sc.run(sec(60)).has_value());
 
-    // Whatever else happened, R2 never grew a FEC because a neighbour asked about one.
-    CHECK(r2.spaces.find(0)->ftn_size() == ftn_before);
-    CHECK(s2->sent_count(LdpMessageType::MplsC_Ldp_Label_Mapping) >= mappings_before);
+    // Two requests in, exactly two mappings back.
+    CHECK(s2->received_count(LdpMessageType::MplsC_Ldp_Label_Request) == 2);
+    CHECK(s2->sent_count(LdpMessageType::MplsC_Ldp_Label_Mapping) == 2);
+    CHECK(s1->received_count(LdpMessageType::MplsC_Ldp_Label_Mapping) == 2);
+    // R2 never grew a FEC because a neighbour asked about one.
+    CHECK(r2ls.ftn_size() == ftn_before);
+
+    // The unknown FEC was answered with the null label, so R1's NHLFE for it pops and the FEC
+    // keeps plain IP forwarding; the known one was answered with that entry's own label 16, so
+    // R1 pushes it.
+    LabelSpace& r1ls = *sc.router("R1").data->spaces.find(0);
+    const LabelInfo* unknown = r1ls.ftn_entry("10.0.5.0");
+    REQUIRE(unknown != nullptr);
+    REQUIRE(unknown->nhlfes.size() == 1);
+    const Nhlfe* un = r1ls.nhlfe(unknown->nhlfes.front().nhlfe_index);
+    REQUIRE(un != nullptr);
+    CHECK(un->outgoing_label == MPLSC_NULL_LABEL);
+    CHECK(un->label_operation == LabelOperation::Label_Operation_Pop);
+    CHECK(un->outgoing_interface == 0);
+
+    const LabelInfo* found = r1ls.ftn_entry("10.0.6.0");
+    REQUIRE(found != nullptr);
+    REQUIRE(found->nhlfes.size() == 1);
+    const Nhlfe* fn = r1ls.nhlfe(found->nhlfes.front().nhlfe_index);
+    REQUIRE(fn != nullptr);
+    CHECK(fn->outgoing_label == 16);
+    CHECK(fn->label_operation == LabelOperation::Label_Operation_Push);
 }
 
 TEST_CASE("Label Withdraw and Label Abort Request are received and silently discarded") {

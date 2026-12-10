@@ -1,5 +1,6 @@
 // The label information base (spec-mpls.md section 4): allocation, the two selectors, the FTN
 // build and the failure/recovery weight flip.
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstdint>
@@ -10,6 +11,7 @@
 
 using namespace netlab;
 using namespace netlab::mpls;
+using Catch::Approx;
 
 namespace {
 
@@ -143,10 +145,17 @@ TEST_CASE("acceptance 13: weighted selection is a probability split, and a failu
     CHECK(hits[static_cast<std::size_t>(p3)] > 19000);
     CHECK(hits[static_cast<std::size_t>(p3)] < 21000);
 
-    // The first primary fails: both loops skip weight -2, so its share goes to the backup.
-    LabelInfo* e = ls.ftn_entry("f");
+    // The first primary fails, through the path a failure notification really takes. The
+    // surviving primaries are RENORMALISED over what is left of the split -- 0.3 and 0.2 become
+    // 0.6 and 0.4 -- so the whole of the failed LSP's share goes to them and the backup still
+    // takes nothing: a backup is reached only when no primary is left (spec 4.3, 22.4).
+    lsp_weight_set(ls, "p1", MPLSC_LSP_FAILURE);
+    const LabelInfo* e = ls.ftn_entry("f");
     REQUIRE(e != nullptr);
-    e->nhlfes[0].weight = Failed_LSP_Weight;
+    CHECK(e->nhlfes[0].weight == Failed_LSP_Weight);
+    CHECK(e->nhlfes[1].weight == Approx(0.6));
+    CHECK(e->nhlfes[2].weight == Approx(0.4));
+    CHECK(e->nhlfes[3].weight == Backup_LSP_Weight);
     std::vector<int> hits2(4, 0);
     for (int i = 0; i < kN; ++i) {
         const std::int32_t idx = ls.nhlfe_from_fec_find("f", uniform).nhlfe_index;
@@ -154,12 +163,39 @@ TEST_CASE("acceptance 13: weighted selection is a probability split, and a failu
         ++hits2[static_cast<std::size_t>(idx)];
     }
     CHECK(hits2[static_cast<std::size_t>(p1)] == 0);
-    CHECK(hits2[static_cast<std::size_t>(p2)] > 29000);
-    CHECK(hits2[static_cast<std::size_t>(p2)] < 31000);
-    CHECK(hits2[static_cast<std::size_t>(p3)] > 19000);
-    CHECK(hits2[static_cast<std::size_t>(p3)] < 21000);
-    CHECK(hits2[static_cast<std::size_t>(bk)] > 49000);
-    CHECK(hits2[static_cast<std::size_t>(bk)] < 51000);
+    CHECK(hits2[static_cast<std::size_t>(bk)] == 0);
+    CHECK(hits2[static_cast<std::size_t>(p2)] > 59000);
+    CHECK(hits2[static_cast<std::size_t>(p2)] < 61000);
+    CHECK(hits2[static_cast<std::size_t>(p3)] > 39000);
+    CHECK(hits2[static_cast<std::size_t>(p3)] < 41000);
+}
+
+TEST_CASE("a bind renormalises the entry's configured weights into a probability split") {
+    // Two primaries each configured with weight 1.0 are a RATIO, so each gets half the traffic;
+    // without the renormalisation the first entry whose running total reached the draw took
+    // everything (spec 4.3).
+    LabelSpace ls;
+    const std::int32_t a = add_nhlfe(ls, 20, "a");
+    const std::int32_t b2 = add_nhlfe(ls, 21, "b");
+    ls.bind_nhlfe_to_fec("f", info(a, 1.0, "a"));
+    CHECK(ls.ftn_entry("f")->nhlfes[0].weight == Approx(1.0));
+    ls.bind_nhlfe_to_fec("f", info(b2, 1.0, "b"));
+    const LabelInfo* e = ls.ftn_entry("f");
+    REQUIRE(e != nullptr);
+    CHECK(e->nhlfes[0].weight == Approx(0.5));
+    CHECK(e->nhlfes[1].weight == Approx(0.5));
+    // The configured weight is kept, so a recovery can restore it.
+    CHECK(e->nhlfes[0].original_weight == Approx(1.0));
+    CHECK(ls.nhlfe_from_fec_find("f", [] { return 0.25; }).nhlfe_index == a);
+    CHECK(ls.nhlfe_from_fec_find("f", [] { return 0.75; }).nhlfe_index == b2);
+
+    // The same on an ILM entry, and a backup is left out of the divisor.
+    ls.bind_nhlfe_to_label(16, info(a, 1.0, "a"));
+    ls.bind_nhlfe_to_label(16, info(b2, Backup_LSP_Weight, "b"));
+    const LabelInfo* ilm = ls.ilm_entry(16);
+    REQUIRE(ilm != nullptr);
+    CHECK(ilm->nhlfes[0].weight == Approx(1.0));
+    CHECK(ilm->nhlfes[1].weight == Backup_LSP_Weight);
 }
 
 TEST_CASE("a weighted list of only failed LSPs and no backup selects nothing") {
@@ -167,23 +203,52 @@ TEST_CASE("a weighted list of only failed LSPs and no backup selects nothing") {
     CHECK(LabelSpace::weighted_selection_function(list, [] { return 0.5; }) == NHLFE_INDEX_NOT_SET);
 }
 
-TEST_CASE("a global label space builds exactly one FTN mapping, a per-interface one builds one per interface") {
+TEST_CASE("ftn_build installs one mapping per bound interface, keyed by the interface's own FEC name") {
+    // The label SPACE depends on the allocation mode, but the FEC NAME always carries the bound
+    // interface in its seventh field, because that is the name the forwarding path computes for
+    // a packet arriving there. With three bound interfaces there are three mappings in both
+    // modes -- all three in space 0 when the node allocates globally, one per space otherwise
+    // (spec 5.1, 5.3).
+    const FecInfo configured = fec_info_create(-1, -1, std::nullopt, std::nullopt, -1, -1, -1);
     TeBinding b;
     b.bound_ifaces = {1, 2, 3};
-    b.bound_fecs = {fec_info_create(-1, -1, std::nullopt, std::nullopt, -1, -1, -1)};
+    b.bound_fecs = {configured};
+    auto name_for = [&configured](std::int32_t iface) {
+        FecInfo f = configured;
+        f.in_iface = iface;
+        return fec_compute(f);
+    };
 
     LabelSpaceTable global(true);
     LabelSpace& gls = global.handle_get(0);
     const std::int32_t n = add_nhlfe(gls, 16, "L1");
     ftn_build(global, b, n, 1.0, process::kInvalidObjId, "L1");
     CHECK(global.size() == 1);
-    CHECK(global.handle_get(0).ftn_size() == 1);
+    CHECK(global.handle_get(0).ftn_size() == 3);
+    for (std::int32_t i : {1, 2, 3}) {
+        INFO("interface " << i);
+        CHECK(global.handle_get(0).ftn_entry(name_for(i)) != nullptr);
+    }
+    // The configured name itself, with its unspecified interface, is never a key.
+    CHECK(global.handle_get(0).ftn_entry(configured.fec_name) == nullptr);
 
     LabelSpaceTable per(false);
     const std::int32_t n1 = add_nhlfe(per.handle_get(1), 16, "L1");
     ftn_build(per, b, n1, 1.0, process::kInvalidObjId, "L1");
     CHECK(per.size() == 3);
-    for (std::int32_t i : {1, 2, 3}) CHECK(per.handle_get(i).ftn_size() == 1);
+    for (std::int32_t i : {1, 2, 3}) {
+        INFO("interface " << i);
+        CHECK(per.handle_get(i).ftn_size() == 1);
+        CHECK(per.handle_get(i).ftn_entry(name_for(i)) != nullptr);
+    }
+
+    // A binding with no bound interface installs nothing at all, in either mode.
+    TeBinding none;
+    none.bound_fecs = {configured};
+    LabelSpaceTable empty(true);
+    const std::int32_t n2 = add_nhlfe(empty.handle_get(0), 16, "L2");
+    ftn_build(empty, none, n2, 1.0, process::kInvalidObjId, "L2");
+    CHECK(empty.handle_get(0).ftn_size() == 0);
 }
 
 // Acceptance test 34.
@@ -209,6 +274,55 @@ TEST_CASE("acceptance 34: a failure sets every FTN weight of the LSP to -2 and r
     CHECK(ls.ftn_entry("f")->nhlfes[0].weight == 1.0);
     CHECK(ls.nhlfe(prim)->lsp_status);
     CHECK(ls.nhlfe_from_fec_find("f", [] { return 0.5; }).nhlfe_index == prim);
+}
+
+TEST_CASE("releasing a FEC's binding gives its label and its NHLFE record back") {
+    // Topology LDP's route withdrawal: clearing the binding list alone left the FTN entry, the
+    // NHLFE record and its label behind, so one prefix flapping N times left N dead NHLFEs in
+    // the node's label space for the rest of the run (spec 11.8).
+    LabelSpace ls;
+    const std::int32_t first = add_nhlfe(ls, 40, "L1");
+    const std::int32_t label = ls.allocate_new_label();
+    ls.bind_nhlfe_to_fec("10.0.5.0", info(first, 1.0, "L1"), label);
+    REQUIRE(ls.nhlfe_count() == 1);
+    REQUIRE(ls.ftn_size() == 1);
+    REQUIRE(ls.fecs_of_lsp("L1") != nullptr);
+
+    CHECK(ls.ftn_entry_release("10.0.5.0") == 1);
+    CHECK(ls.ftn_size() == 0);
+    CHECK(ls.fecs_of_lsp("L1") == nullptr);
+    CHECK(ls.nhlfes_of_lsp("L1") == nullptr);
+    // The label came back, and so did the record's slot.
+    CHECK(ls.allocate_new_label() == label);
+    const std::int32_t again = add_nhlfe(ls, 41, "L1");
+    CHECK(again == first);
+    CHECK(ls.nhlfe_count() == 1);  // the table did not grow
+
+    // Ten flaps leave the table exactly as it started.
+    for (int i = 0; i < 10; ++i) {
+        ls.bind_nhlfe_to_fec("10.0.5.0", info(again, 1.0, "L1"));
+        CHECK(ls.ftn_entry_release("10.0.5.0") == 1);
+        CHECK(add_nhlfe(ls, 41, "L1") == first);
+    }
+    CHECK(ls.nhlfe_count() == 1);
+}
+
+TEST_CASE("a label space finds one LSP's rows without walking the tables") {
+    // The index a network-wide failure notification uses: every node of the scenario runs the
+    // reset for every failure anywhere, so it must touch only the failed LSP's rows (spec 22.4).
+    LabelSpace ls;
+    const std::int32_t a = add_nhlfe(ls, 20, "L1");
+    const std::int32_t b = add_nhlfe(ls, 21, "L2");
+    const std::int32_t c = add_nhlfe(ls, 22, "L1");
+    ls.bind_nhlfe_to_fec("f1", info(a, 1.0, "L1"));
+    ls.bind_nhlfe_to_fec("f2", info(b, 1.0, "L2"));
+    ls.bind_nhlfe_to_fec("f1", info(c, 1.0, "L1"));
+    REQUIRE(ls.nhlfes_of_lsp("L1") != nullptr);
+    CHECK(*ls.nhlfes_of_lsp("L1") == std::vector<std::int32_t>{a, c});
+    CHECK(*ls.nhlfes_of_lsp("L2") == std::vector<std::int32_t>{b});
+    REQUIRE(ls.fecs_of_lsp("L1") != nullptr);
+    CHECK(*ls.fecs_of_lsp("L1") == std::vector<std::string>{"f1"});
+    CHECK(ls.nhlfes_of_lsp("L3") == nullptr);
 }
 
 TEST_CASE("the registered-LSP registry maps a name onto its TE binding") {

@@ -68,16 +68,27 @@ std::string digest(Scenario& sc, const std::vector<std::string>& names) {
             }
         }
     }
-    for (const PathObject& p : sc.paths().all()) {
-        out += std::format(" lsp {} active={} attempts={} rte={}\n", p.lsp_name, p.attrs.lsp_active ? 1 : 0,
-                           p.attrs.max_attempts, p.attrs.next_attempt_rte);
+    // Everything a node learns about an LSP during the run is in that node's own runtime record,
+    // not in the path object the whole scenario shares, so the digest reads it per node. A
+    // network-wide failure notification reaches every node at the same instant, on every
+    // partition thread at once, and the values below are what it writes.
+    for (const std::string& name : names) {
+        Router& r = sc.router(name);
+        for (const PathObject& p : sc.paths().all()) {
+            const LspRuntime* rt = r.data->lsp_rt_find(p.objid);
+            if (rt == nullptr) continue;
+            out += std::format(" [{}] lsp {} active={} fail={:.9g} left={} rte={} rec={}\n", name, p.lsp_name,
+                               rt->lsp_active ? 1 : 0, rt->failed ? rt->fail_time.seconds() : -1.0,
+                               rt->attempts_left, rt->next_attempt_rte, rt->recorded_in_label);
+        }
     }
     return out;
 }
 
 // A five-node chain with one CR-LDP LSP, one RSVP-TE LSP on a second scenario, and discovery
 // running throughout, built so that every node has work to do in every partition.
-std::string run_chain(std::uint32_t partitions, std::uint32_t threads, std::int32_t protocol) {
+std::string run_chain(std::uint32_t partitions, std::uint32_t threads, std::int32_t protocol,
+                      bool fail_middle = false) {
     process::NetworkConfig cfg;
     cfg.seed = 20260101;
     cfg.partitions = partitions;
@@ -121,6 +132,14 @@ std::string run_chain(std::uint32_t partitions, std::uint32_t threads, std::int3
         r.data->gateway = true;
     });
     sc.publish();
+    if (fail_middle) {
+        // The middle node of the chain goes down and comes back up. Both are NETWORK-WIDE
+        // notifications: every MPLS manager of the scenario runs `act_lsp_fail_rec` at the same
+        // instant, on every partition thread at once, which is the one path on which several
+        // nodes used to write the same LSP's state.
+        REQUIRE(sc.net().fail(sc.router("C").node, sec(80)).has_value());
+        REQUIRE(sc.net().recover(sc.router("C").node, sec(100)).has_value());
+    }
     REQUIRE(sc.run(sec(150)).has_value());
     return digest(sc, names);
 }
@@ -147,6 +166,24 @@ TEST_CASE("an RSVP-TE run gives the same result for 1, 2 and 4 partitions and 1,
             const std::string other = run_chain(partitions, threads, MPLSC_LSP_SIGNALING_PROTOCOL_RSVP);
             INFO("partitions=" << partitions << " threads=" << threads);
             CHECK(other == reference);
+        }
+    }
+}
+
+TEST_CASE("a failure and a recovery of one node keep the run bit-identical for any partitioning") {
+    // The notification both injections raise is network-wide, so every node processes it in the
+    // same conservative window. Nothing it writes may depend on the interleaving: the LSP state
+    // it touches is per node (`NodeData::lsp_runtime`), and a recovery must be recognised as one
+    // even on a node with no ip module attached -- otherwise the recovery re-failed the LSP.
+    for (std::int32_t protocol : {MPLSC_LSP_SIGNALING_PROTOCOL_CR_LDP, MPLSC_LSP_SIGNALING_PROTOCOL_RSVP}) {
+        const std::string reference = run_chain(1, 1, protocol, true);
+        CHECK(!reference.empty());
+        for (std::uint32_t partitions : {2u, 4u}) {
+            for (std::uint32_t threads : {1u, 4u, 8u}) {
+                const std::string other = run_chain(partitions, threads, protocol, true);
+                INFO("protocol=" << protocol << " partitions=" << partitions << " threads=" << threads);
+                CHECK(other == reference);
+            }
         }
     }
 }

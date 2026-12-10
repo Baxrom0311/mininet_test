@@ -153,6 +153,15 @@ TEST_CASE("a configured map wins over the standard table for the rows it holds")
     CHECK(m.exp_from_phb(phb_from_psc_and_drop_class(4, 1)) == 6);
     CHECK(m.phb_from_exp(6) == phb_from_psc_and_drop_class(4, 1));
     CHECK(m.exp_from_phb(phb_from_psc_and_drop_class(2, 0)) == 1);
-    // A PHB the map does not hold still resolves through the standard table.
-    CHECK(m.exp_from_phb(phb_from_psc_and_drop_class(7, 0)) == 7);
+    // A PHB a CONFIGURED map does not hold answers EXP 0: the map is the whole of the node's
+    // promise, so no value is derived from the standard projection behind its back, or the next
+    // hop would recover a class the map never promised (spec 21.2).
+    CHECK(m.exp_from_phb(phb_from_psc_and_drop_class(7, 0)) == 0);
+    // Likewise an EXP value the map does not hold.
+    CHECK(m.phb_from_exp(3) == 0);
+    // Anything outside the three-bit EXP range is AF11, decided before the map is consulted.
+    CHECK(m.phb_from_exp(8) == kPhbAf11);
+    CHECK(ExpPhbMap{}.phb_from_exp(8) == kPhbAf11);
+    // An empty map IS "standard mappings", so it still answers from the standard tables.
+    CHECK(ExpPhbMap{}.exp_from_phb(phb_from_psc_and_drop_class(7, 0)) == 7);
 }

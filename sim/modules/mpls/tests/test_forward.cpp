@@ -3,6 +3,8 @@
 // Acceptance tests 6, 7, 8, 9, 10, 11, 12.
 #include <catch2/catch_test_macros.hpp>
 
+#include "netlab/ip/types.hpp"
+
 #include "mplsfix.hpp"
 
 using namespace netlab;
@@ -154,11 +156,12 @@ TEST_CASE("acceptance 9: a push onto an existing stack inherits the label TTL") 
     PathObject bypass;
     bypass.lsp_name = "BP";
     bypass.attrs.lsp_name = "BP";
-    bypass.attrs.lsp_active = true;
     bypass.hops = {StaticHopInfo{}, StaticHopInfo{}};
     bypass.hops[0].node_name = "R1";
     bypass.hops[1].node_name = "R3";
-    b.paths().add(bypass);
+    // Whether an LSP's mappings are up is what THIS node learned, so it lives in the node's own
+    // runtime record and not in the path object every node of the scenario shares.
+    b.nd.lsp_rt(b.paths().add(bypass)).lsp_active = true;
     PathObject primary;
     primary.lsp_name = "L1";
     primary.attrs.lsp_name = "L1";
@@ -291,7 +294,10 @@ TEST_CASE("an unlabelled arrival whose FEC has no NHLFE is dropped with the mode
 
 TEST_CASE("the Null0 pseudo-interface discards with the model's reason") {
     Bench b;
-    const std::int32_t n = b.add_nhlfe(16, IPC_INTF_TBL_INDEX_NULL0);
+    // The ip module's own constant, because IP is what writes the sentinel onto a next hop: a
+    // private copy of it in this module could (and did) hold a different value, so the discard
+    // never fired on a real Null0 hop (spec 3.5).
+    const std::int32_t n = b.add_nhlfe(16, ip::kIfaceNull0);
     b.ls().bind_nhlfe_to_fec("f", binding(n));
     DgramView dg;
     dg.ttl = 64;
@@ -456,10 +462,10 @@ TEST_CASE("a bypass whose own LSP is inactive is not used") {
     PathObject bypass;
     bypass.lsp_name = "BP";
     bypass.attrs.lsp_name = "BP";
-    bypass.attrs.lsp_active = false;  // the bypass itself is down
     bypass.hops = {StaticHopInfo{}};
     bypass.hops[0].node_name = "R3";
-    b.paths().add(bypass);
+    b.nd.lsp_rt(b.paths().add(bypass)).lsp_active = false;  // the bypass itself is down
+    
     const std::int32_t n = b.add_nhlfe(200, 1);
     const std::int32_t bp = b.add_nhlfe(500, 2, "BP");
     b.ls().bind_nhlfe_to_label(16, binding(n));

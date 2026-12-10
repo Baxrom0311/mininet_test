@@ -22,8 +22,8 @@ struct LdpBench {
     }
 
     packet::Packet make(LdpMessageType type, std::int32_t ldp_type = MPLSC_LDP_TYPE_CR_LDP,
-                        const LdpIdentifier* id = nullptr) {
-        return ldp_packet_create(ids, SimTime{}, fmt, type, ldp_type, id);
+                        const LdpIdentifier* id = nullptr, std::uint32_t message_id = 0) {
+        return ldp_packet_create(ids, SimTime{}, fmt, type, ldp_type, id, message_id);
     }
 };
 
@@ -333,11 +333,15 @@ TEST_CASE("the LDP type field tells plain LDP from CR-LDP on one shared format")
     CHECK(ldp_type_get(cr) == 2);
 }
 
-TEST_CASE("the PDU carries the version and a message id derived from the packet id") {
+TEST_CASE("the PDU carries the version and the sender's own message id, never the packet id") {
     LdpBench b;
-    packet::Packet pk = b.make(LdpMessageType::MplsC_Ldp_Hello);
+    packet::Packet pk = b.make(LdpMessageType::MplsC_Ldp_Hello, MPLSC_LDP_TYPE_CR_LDP, nullptr, 7);
     CHECK(*pk.get_uint(ldp_field::version) == 1u);
-    CHECK(*pk.get_double(ldp_field::message_id) == static_cast<double>(pk.id()));
+    // The sender's own per-run sequence number. The packet id must never reach a packet field:
+    // its high bits are the partition number, so the field's value would depend on how the
+    // scenario was partitioned (spec 12.1, CONTRACT.md).
+    CHECK(*pk.get_double(ldp_field::message_id) == 7.0);
+    CHECK(*pk.get_double(ldp_field::message_id) != static_cast<double>(pk.id()));
     // The two fields no sender ever writes stay at their defaults.
     CHECK(*pk.get_uint(ldp_field::pdu_length) == 0u);
     CHECK(*pk.get_uint(ldp_field::message_length) == 0u);

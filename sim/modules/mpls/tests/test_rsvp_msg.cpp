@@ -126,8 +126,11 @@ TEST_CASE("a message packet carries the header length and the whole size in bits
 
     packet::Packet pk = msg_packet_create(ids, SimTime{}, reg.find(kRsvpFormat), MessageType::RsvpC_Path, f);
     CHECK(message_type(pk) == MessageType::RsvpC_Path);
-    CHECK(message_length(pk) == 8 + 112);        // the header counts in the length in BYTES
-    CHECK(pk.size_bits() == (8 + 112) * 8);
+    // The message length is the WHOLE message in bytes, header included -- `msg_size_bytes`
+    // already counts the eight header bytes, so a Path is 112 bytes on the wire with a message
+    // length of 112, not 120 (spec 14.4).
+    CHECK(message_length(pk) == 112);
+    CHECK(pk.size_bits() == 112 * 8);
 
     const MessageFields back = fields_get(pk);
     REQUIRE(back.session.has_value());

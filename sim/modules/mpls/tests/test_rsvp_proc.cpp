@@ -21,7 +21,8 @@ struct Chain {
     std::vector<std::string> names;
     process::ObjId lsp_objid = process::kInvalidObjId;
 
-    explicit Chain(std::size_t n, double bandwidth = 0, double start_time = 20.0, bool jitter = false) {
+    explicit Chain(std::size_t n, double bandwidth = 0, double start_time = 20.0, bool jitter = false,
+                   double end_time = -1.0) {
         for (std::size_t i = 0; i < n; ++i) {
             names.push_back(std::string(1, static_cast<char>('A' + i)));
             sc.add_router(names.back());
@@ -33,7 +34,7 @@ struct Chain {
         lsp.attrs.lsp_name = "L1";
         lsp.attrs.lsp_type = MplsC_Lsp_Type_Dyn_Elsp;
         lsp.attrs.start_time = start_time;
-        lsp.attrs.end_time = -1.0;
+        lsp.attrs.end_time = end_time;
         lsp.attrs.weight = 1.0;
         lsp.attrs.retry_timer = 45.0;
         lsp.attrs.max_attempts = 0;
@@ -60,6 +61,75 @@ struct Chain {
         sc.publish();
     }
 };
+
+// 7.5 Mbit/s reservable on both interfaces of every node of the chain, i.e. 75 % of a 10 Mbit/s
+// link, so a 3 Mbit/s LSP fits twice and the reserved figure can be read back.
+void reservable_everywhere(Chain& c) {
+    for (const std::string& name : c.names) {
+        TeIfaceInfo te;
+        te.link_bandwidth = 10e6;
+        te.max_reservable = rsvp_max_reservable_bw_get("75%", 10e6, &te.max_reservable_pct);
+        te.rsvp_enabled = true;
+        te.mpls_enabled = true;
+        c.sc.router(name).data->te.configure(0, te);
+        c.sc.router(name).data->te.configure(1, te);
+    }
+}
+
+// A one-event process that builds a packet inside its own event and delivers it to another
+// module's input stream. A test cannot do that itself: a delivery needs an execution context, so
+// the replay of a message has to happen from inside the simulation like any other send.
+class Injector final : public process::Process {
+public:
+    struct Shared {
+        SimTime at{};
+        process::ObjId target = process::kInvalidObjId;
+        int instrm = 0;
+        // Builds the packet at `at`, with the network to read live state from.
+        std::function<packet::Packet(process::Network&, SimTime, packet::PacketIdGenerator&)> build;
+        std::size_t delivered = 0;
+    };
+    static Shared& shared() {
+        static Shared s;
+        return s;
+    }
+
+    const process::FsmDef& fsm() const override {
+        static const process::FsmDef def = [] {
+            process::FsmDef d;
+            d.model = "rsvp_injector";
+            d.initial = "init";
+            d.states = {{"init", true, "init", "", ""}, {"wait", false, "", "wait", ""}};
+            d.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "", "", "tr_1"}};
+            d.intrpts.begsim = true;
+            return d;
+        }();
+        return def;
+    }
+    void bind(process::Binder& b) override {
+        b.exec("init", &Injector::init_enter);
+        b.exec("wait", &Injector::wait_exit);
+    }
+
+private:
+    void init_enter() { (void)process::kp::op_intrpt_schedule_self(shared().at, 1); }
+    void wait_exit() {
+        Shared& s = shared();
+        if (intrpt().type != process::IntrptType::Self || !s.build) return;
+        packet::Packet pk = s.build(module().network(), module().now(),
+                                    module().network().packet_ids(module().partition()));
+        if (!pk.valid()) return;
+        const auto r = process::kp::op_pk_deliver(std::move(pk), s.target, s.instrm);
+        if (r.has_value()) ++s.delivered;
+    }
+};
+
+// The Rsvp process of one router, read from the live module.
+Rsvp* live_rsvp(process::Network& net, process::ObjId module) {
+    process::ProcessorModule* m = net.module(module);
+    if (m == nullptr) return nullptr;
+    return dynamic_cast<Rsvp*>(m->process(m->root()));
+}
 
 }  // namespace
 
@@ -153,8 +223,8 @@ TEST_CASE("acceptance 29: a three-hop RSVP-TE LSP distributes 3 then 16") {
     CHECK(c.sc.rsvp_of("B")->path_sent() >= 1);
     CHECK(c.sc.rsvp_of("C")->resv_sent() == 1);
     CHECK(c.sc.rsvp_of("B")->resv_sent() == 1);
-    // The LSP is active at the head end.
-    CHECK(c.sc.paths().by_name("L1")->attrs.lsp_active);
+    // The LSP is active at the head end, in the head end's own runtime record.
+    CHECK(c.sc.router("A").data->lsp_is_active(c.lsp_objid));
 }
 
 // Acceptance test 27.
@@ -167,19 +237,19 @@ TEST_CASE("acceptance 27: the state lifetimes follow the refresh interval and th
     CHECK(a->refresh_timer() == 30.0);
     REQUIRE(a->path_states().size() == 1);
     // A path state created to signal an LSP expires one refresh interval after its creation.
-    CHECK(a->path_states().front().exp_time == Approx(20.0 + 30.0));
+    CHECK(a->path_states().front().exp_time.seconds() == Approx(20.0 + 30.0));
 
     // A transit node's path state came from a received Path whose time_values was 30, so it
     // lives for time_values * lifetime_multiplier.
     Rsvp* b = c.sc.rsvp_of("B");
     REQUIRE(b != nullptr);
     REQUIRE(b->path_states().size() == 1);
-    CHECK(b->path_states().front().exp_time == Approx(20.0 + 90.0).margin(0.01));
+    CHECK(b->path_states().front().exp_time.seconds() == Approx(20.0 + 90.0).margin(0.01));
 
     // At the first refresh tick the ingress state is extended to refresh * lifetime_multiplier.
     REQUIRE(c.sc.run(sec(31)).has_value());
     REQUIRE(a->path_states().size() == 1);
-    CHECK(a->path_states().front().exp_time == Approx(30.0 + 90.0).margin(0.01));
+    CHECK(a->path_states().front().exp_time.seconds() == Approx(30.0 + 90.0).margin(0.01));
 }
 
 // Acceptance test 36.
@@ -311,7 +381,11 @@ TEST_CASE("acceptance 30: the retry policy walks the routes, then waits one retr
     // of acceptance test 30 stated; the correction is recorded in the specification.
     CHECK(a->setup_attempts() == 7);
     CHECK(a->switchover_log().size() == 7);
-    CHECK(sc.paths().by_name("L1")->attrs.max_attempts == 0);
+    // The retry budget is spent in the node's own runtime record; the configured value stays.
+    CHECK(sc.paths().by_name("L1")->attrs.max_attempts == 2);
+    const LspRuntime* rt = sc.router("A").data->lsp_rt_find(sc.paths().by_name("L1")->objid);
+    REQUIRE(rt != nullptr);
+    CHECK(rt->attempts_left == 0);
     CHECK(a->path_sent() == 0);  // no Path ever went out
     // The three immediate attempts happen at the start time, the next three one timer later.
     CHECK(a->switchover_log()[0] == "L1@10");
@@ -343,6 +417,176 @@ TEST_CASE("an LSP with no attempts left is never retried again") {
     sc.publish();
     REQUIRE(sc.run(sec(200)).has_value());
     CHECK(sc.rsvp_of("A")->setup_attempts() == 1);
+}
+
+
+// The release path of spec 15.8/15.9: without it a torn or failed LSP left permanent state and
+// permanently consumed bandwidth on every node it had reached, so after `max_reservable/bw`
+// teardowns admission control rejected every further request on that interface and the old
+// path's ILM kept label-switching packets into a dead LSP.
+TEST_CASE("a torn-down LSP leaves no state, no label binding and no reserved bandwidth anywhere") {
+    Chain c(3, 3e6, 20.0, false, 60.0);  // up at 20, torn down at its own end time of 60
+    reservable_everywhere(c);
+    REQUIRE(c.sc.run(sec(50), false).has_value());
+
+    // Established: every node holds its state, and the two nodes that answered a Resv hold the
+    // bandwidth on the interface the Resv arrived on.
+    for (const std::string& name : c.names) {
+        INFO("node " << name);
+        CHECK(c.sc.rsvp_of(name)->path_states().size() == 1);
+        CHECK(c.sc.rsvp_of(name)->resv_states().size() == 1);
+    }
+    CHECK(c.sc.router("A").data->te.iface(1)->reserved == Approx(3e6));
+    CHECK(c.sc.router("B").data->te.iface(1)->reserved == Approx(3e6));
+    const LabelSpace& bls = *c.sc.router("B").data->spaces.find(0);
+    REQUIRE(bls.ilm_entry(16) != nullptr);
+    CHECK(bls.ilm_entry(16)->nhlfes.size() == 1);
+
+    // Eleven refresh intervals past the teardown: a transit node's state is kept alive by the
+    // refresh pass for as long as it exists, so only a real PathTear can remove it.
+    REQUIRE(c.sc.run(sec(400)).has_value());
+    for (const std::string& name : c.names) {
+        INFO("node " << name);
+        CHECK(c.sc.rsvp_of(name)->path_states().empty());
+        CHECK(c.sc.rsvp_of(name)->resv_states().empty());
+        CHECK(c.sc.router(name).data->te.iface(0)->reserved == Approx(0.0));
+        CHECK(c.sc.router(name).data->te.iface(1)->reserved == Approx(0.0));
+        CHECK_FALSE(c.sc.router(name).data->lsp_is_active(c.lsp_objid));
+    }
+    // The tear really travelled: the head end sent one and so did the transit node.
+    CHECK(c.sc.rsvp_of("A")->path_tear_sent() == 1);
+    CHECK(c.sc.rsvp_of("B")->path_tear_sent() == 1);
+    // And the label the transit node had allocated is free again, with nothing bound to it: the
+    // next allocation in that space hands 16 back out.
+    CHECK(bls.ilm_entry(16)->nhlfes.empty());
+    CHECK(c.sc.router("B").data->spaces.handle_get(0).allocate_new_label() == 16);
+}
+
+// The ordering of spec 15.6: a repeated Resv for a session this node already answered is a
+// refresh and must be absorbed BEFORE admission control, or every re-signalling event takes the
+// bandwidth a second time and counts a second success, until the node rejects its own LSP.
+TEST_CASE("a repeated Resv for an established session reserves nothing a second time") {
+    Chain c(3, 3e6);
+    reservable_everywhere(c);
+    (void)c.sc.net().models().add<Injector>("rsvp_injector");
+    process::ModuleAttrs ia;
+    ia.process_model = "rsvp_injector";
+    REQUIRE(c.sc.net().add_module(c.sc.router("C").node, "inject", process::ModuleKind::Processor, ia).has_value());
+
+    // At t = 40 the LSP is long up. The injected message is exactly the Resv the egress sent:
+    // same session, same sender, same flowspec, the null label, onto the interface it arrived on.
+    const process::ObjId b_rsvp = c.sc.router("B").rsvp;
+    Injector::Shared& inj = Injector::shared();
+    inj = Injector::Shared{};
+    inj.at = sec(40);
+    inj.target = b_rsvp;
+    inj.instrm = 1;  // B's interface towards C
+    inj.build = [b_rsvp](process::Network& net, SimTime now, packet::PacketIdGenerator& ids) {
+        Rsvp* b = live_rsvp(net, b_rsvp);
+        REQUIRE(b != nullptr);
+        REQUIRE(b->path_states().size() == 1);
+        const PathState& ps = b->path_states().front();
+        r::MessageFields f;
+        f.session = ps.session;
+        f.hop = Scenario::addr_of("C", 0);
+        f.style = r::Style::RsvpC_Fixed_Filter;
+        f.time_values = 30.0;
+        r::SenderDescr d;
+        d.traff_spec = ps.tspec;
+        d.traff_spec->lsp_label = static_cast<std::uint32_t>(MPLSC_NULL_LABEL);
+        d.senders = {ps.sender};
+        f.sender_descrs = {d};
+        return r::msg_packet_create(ids, now, net.formats().find(r::kRsvpFormat), r::MessageType::RsvpC_Resv, f);
+    };
+
+    REQUIRE(c.sc.run(sec(35), false).has_value());
+    Rsvp* b = c.sc.rsvp_of("B");
+    REQUIRE(b != nullptr);
+    REQUIRE(b->resv_states().size() == 1);
+    const double reserved_before = c.sc.router("B").data->te.iface(1)->reserved;
+    const std::uint64_t ok_before = b->successful_resv();
+    const std::uint32_t label_before = b->resv_states().front().lsp_label;
+    const std::uint64_t resv_sent_before = b->resv_sent();
+    REQUIRE(reserved_before == Approx(3e6));
+
+    REQUIRE(c.sc.run(sec(120)).has_value());
+    CHECK(inj.delivered == 1);
+    CHECK(b->successful_resv() == ok_before);
+    CHECK(b->rejected_resv() == 0);
+    CHECK(c.sc.router("B").data->te.iface(1)->reserved == Approx(reserved_before));
+    REQUIRE(b->resv_states().size() == 1);
+    // The state was refreshed, not rebuilt: the same label still goes upstream, and the node
+    // re-sent that label rather than allocating a second one.
+    CHECK(b->resv_states().front().lsp_label == label_before);
+    CHECK(b->resv_sent() == resv_sent_before + 1);
+    CHECK(c.sc.router("B").data->spaces.handle_get(0).next_available_max_label() == 17);
+}
+
+// The hop object of a refreshed Path: it names the node that sends it, which is what the
+// receiver stores as its previous hop and answers its Resv to. Sending the state's own previous
+// hop instead made every node's upstream neighbour drift one hop back on the first refresh, and
+// a head end's refresh left a transit node with no previous hop at all -- which the Resv handler
+// reads as "this node is the ingress" (spec 15.7).
+TEST_CASE("a refreshed Path still names the refreshing node as the previous hop") {
+    Chain c(3, 0, 20.0, false);  // unjittered: refresh ticks every 30 s
+    REQUIRE(c.sc.run(sec(21), false).has_value());
+    REQUIRE(c.sc.rsvp_of("B")->path_states().size() == 1);
+    CHECK(c.sc.rsvp_of("B")->path_states().front().previous_hop == Scenario::addr_of("A", 1));
+    CHECK(c.sc.rsvp_of("C")->path_states().front().previous_hop == Scenario::addr_of("B", 1));
+
+    // Three refresh intervals later, still the same two neighbours.
+    REQUIRE(c.sc.run(sec(120)).has_value());
+    REQUIRE(c.sc.rsvp_of("B")->path_states().size() == 1);
+    CHECK(c.sc.rsvp_of("B")->path_states().front().previous_hop == Scenario::addr_of("A", 1));
+    CHECK_FALSE(c.sc.rsvp_of("B")->path_states().front().previous_hop.is_unspecified());
+    REQUIRE(c.sc.rsvp_of("C")->path_states().size() == 1);
+    CHECK(c.sc.rsvp_of("C")->path_states().front().previous_hop == Scenario::addr_of("B", 1));
+}
+
+// A session with no LSP identifier is a plain RSVP reservation. Nothing in this module can start
+// one (spec 13.4's application interface is not modelled), and every state here is keyed by the
+// session and its LSP name, so such a Path is dropped at the entry instead of being folded into
+// the first LSP's state (sim/docs/mpls.md, open items).
+TEST_CASE("a Path whose session names no LSP is counted and dropped, not folded into LSP state") {
+    Chain c(3, 0);
+    (void)c.sc.net().models().add<Injector>("rsvp_injector");
+    process::ModuleAttrs ia;
+    ia.process_model = "rsvp_injector";
+    REQUIRE(c.sc.net().add_module(c.sc.router("A").node, "inject", process::ModuleKind::Processor, ia).has_value());
+
+    Injector::Shared& inj = Injector::shared();
+    inj = Injector::Shared{};
+    inj.at = sec(40);
+    inj.target = c.sc.router("B").rsvp;
+    inj.instrm = 0;  // B's interface towards A
+    inj.build = [](process::Network& net, SimTime now, packet::PacketIdGenerator& ids) {
+        r::MessageFields f;
+        r::Session plain;
+        plain.dest_address = Scenario::addr_of("C", 0);
+        plain.dest_port = 99;
+        plain.protocol_id = 17;
+        f.session = plain;  // no lsp_id at all
+        f.hop = Scenario::addr_of("A", 1);
+        f.time_values = 30.0;
+        r::SenderDescr d;
+        d.traff_spec = r::Tspec{};
+        d.senders = {r::Sender{}};
+        f.sender_descrs = {d};
+        return r::msg_packet_create(ids, now, net.formats().find(r::kRsvpFormat), r::MessageType::RsvpC_Path, f);
+    };
+
+    REQUIRE(c.sc.run(sec(35), false).has_value());
+    Rsvp* b = c.sc.rsvp_of("B");
+    REQUIRE(b != nullptr);
+    REQUIRE(b->path_states().size() == 1);
+    const std::string lsp_before = b->path_states().front().lsp_name;
+
+    REQUIRE(c.sc.run(sec(80)).has_value());
+    CHECK(inj.delivered == 1);
+    CHECK(b->non_te_sessions_ignored() == 1);
+    REQUIRE(b->path_states().size() == 1);  // the LSP's own state, untouched
+    CHECK(b->path_states().front().lsp_name == lsp_before);
+    CHECK(b->path_states().front().session.lsp_id.has_value());
 }
 
 TEST_CASE("the RSVP process registers exactly the fifteen statistic names") {

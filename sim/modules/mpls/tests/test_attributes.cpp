@@ -128,10 +128,13 @@ TEST_CASE("the resource-class mask is built from the names and the conformance p
     // An empty include mask includes everything; an excluded class disqualifies the interface.
     CHECK(rc_constraint_conformance_check(0b1u, 0, 0));
     CHECK_FALSE(rc_constraint_conformance_check(0b1u, 0, 0b1u));
-    CHECK(rc_constraint_conformance_check(0b11u, 0b1u, 0, false));
-    CHECK_FALSE(rc_constraint_conformance_check(0b01u, 0b11u, 0, true));  // all-of fails
-    CHECK(rc_constraint_conformance_check(0b11u, 0b11u, 0, true));        // all-of holds
-    CHECK(rc_constraint_conformance_check(0b01u, 0b11u, 0, false));       // any-of holds
+    // The predicate takes exactly three masks, as the reference model's exported one does, and
+    // the include test is always any-of: `ConstraintInfo::include_all` is configured and read by
+    // nothing (spec 16.2, 26).
+    CHECK(rc_constraint_conformance_check(0b11u, 0b1u, 0));
+    CHECK(rc_constraint_conformance_check(0b01u, 0b11u, 0));  // one of the two included is enough
+    CHECK(rc_constraint_conformance_check(0b11u, 0b11u, 0));
+    CHECK_FALSE(rc_constraint_conformance_check(0b100u, 0b11u, 0));  // none of them
 }
 
 TEST_CASE("an unspecified TE link cost is derived from the link rate") {

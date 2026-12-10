@@ -78,7 +78,15 @@ TEST_CASE("a static E-LSP is parsed into the three tables and carries a packet e
     CHECK(sc.mgr_of("A")->config_errors().empty());
     LabelSpace& als = *a.spaces.find(0);
     REQUIRE(als.ftn_size() == 1);
-    const LabelInfo& ftn = *als.ftn_entry(fec.fec_name);
+    // The FTN key carries the BOUND interface in its seventh field, not the interface the
+    // attributes happened to name: that is the name the forwarding path computes for a packet
+    // arriving on that interface (spec 5.1, 5.3).
+    FecInfo bound = fec;
+    bound.in_iface = 0;
+    bound.fec_name = fec_compute(bound);
+    CHECK(als.ftn_entry(fec.fec_name) == nullptr);
+    REQUIRE(als.ftn_entry(bound.fec_name) != nullptr);
+    const LabelInfo& ftn = *als.ftn_entry(bound.fec_name);
     REQUIRE(ftn.nhlfes.size() == 1);
     const Nhlfe* an = als.nhlfe(ftn.nhlfes.front().nhlfe_index);
     REQUIRE(an != nullptr);
@@ -104,7 +112,7 @@ TEST_CASE("a static E-LSP is parsed into the three tables and carries a packet e
     dg.ttl = 64;
     Invocation inv;
     inv.intf_recvd_index = 0;
-    inv.mpls_fec_name = fec.fec_name;
+    inv.mpls_fec_name = bound.fec_name;
 
     RecordingHost ha;
     ForwardResult ra = packet_process(a, ha, bench.datagram(1000), inv, dg);
@@ -179,23 +187,22 @@ TEST_CASE("acceptance 33: the point of local repair pushes the bypass label over
     PathObject primary;
     primary.lsp_name = "L1";
     primary.attrs.lsp_name = "L1";
-    primary.attrs.lsp_active = true;
     primary.hops.resize(4);
     primary.hops[0].node_name = "A";
     primary.hops[1].node_name = "B";
     primary.hops[2].node_name = "C";
     primary.hops[2].recorded_in_label = 77;  // the label the merge node recorded
     primary.hops[3].node_name = "D";
-    plr.paths().add(primary);
+    // "Active" is what this node learned, so it is set in the node's own runtime record.
+    plr.nd.lsp_rt(plr.paths().add(primary)).lsp_active = true;
     PathObject bypass;
     bypass.lsp_name = "BP";
     bypass.attrs.lsp_name = "BP";
-    bypass.attrs.lsp_active = true;
     bypass.hops.resize(3);
     bypass.hops[0].node_name = "B";
     bypass.hops[1].node_name = "E";
     bypass.hops[2].node_name = "C";  // the merge node
-    plr.paths().add(bypass);
+    plr.nd.lsp_rt(plr.paths().add(bypass)).lsp_active = true;
 
     // B's own tables: the protected LSP's ILM entry (in 16, out 20 on interface 1) plus the
     // bypass NHLFE (label 500 on interface 2).
@@ -305,7 +312,10 @@ TEST_CASE("acceptance 32: make before break enables the new mappings before rele
     // Failed_LSP_Weight to its original value).
     b.ls().ftn_entry("f")->nhlfes[1].original_weight = 1.0;
     lsp_mappings_reset(b.nd.spaces, "new", MPLSC_LSP_RECOVERY);
-    CHECK(b.ls().ftn_entry("f")->nhlfes[1].weight == 1.0);
+    // Both LSPs now carry a share of this FEC, and the shares are renormalised over the two of
+    // them: a configured weight is a ratio, so 1.0 against 1.0 is half each (spec 4.3).
+    CHECK(b.ls().ftn_entry("f")->nhlfes[0].weight == 0.5);
+    CHECK(b.ls().ftn_entry("f")->nhlfes[1].weight == 0.5);
     CHECK(b.ls().nhlfe(new_nhlfe)->lsp_status);
     // A packet in flight at this instant still finds a usable NHLFE.
     const ForwardResult during = forward_one();
@@ -314,6 +324,8 @@ TEST_CASE("acceptance 32: make before break enables the new mappings before rele
     // Step 2: only now is the old LSP's label released, which fails its mappings.
     lsp_mappings_reset(b.nd.spaces, "old", MPLSC_LSP_FAILURE);
     CHECK(b.ls().ftn_entry("f")->nhlfes[0].weight == Failed_LSP_Weight);
+    // The survivor is renormalised back to the whole of the FEC's traffic.
+    CHECK(b.ls().ftn_entry("f")->nhlfes[1].weight == 1.0);
     const ForwardResult after = forward_one();
     CHECK(after.outcome == Outcome::ForwardedToInterface);
     CHECK(after.nhlfe_index == new_nhlfe);
