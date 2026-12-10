@@ -594,7 +594,8 @@ def rip_frr_config(dev):
             lines.append(f" redistribute {r_clean}")
 
     lines.append("exit")
-    return "\n".join(lines) + "\n"
+    from lab.opnet.igp.rip_cfg import rip_extra_config  # OPNET extended attributes
+    return "\n".join(lines) + "\n" + rip_extra_config(dev)
 
 
 def static_frr_config(dev):
@@ -1130,6 +1131,20 @@ exit 0
             n_r = len(fw.get("rules") or [])
             self.bus.log("ok", f"firewall: {n_r} qoida, default {fw.get('default', 'accept')}", name)
 
+    def apply_argvs(self, name, argvs, timeout=10):
+        """OPNET ip-services: validated argv lists (tc/iptables/ip) run in the device namespace."""
+        with self.lock:
+            node = self.net.get(name)
+            if node is None:
+                raise DriverError(f"no such device: {name}")
+            res = []
+            for argv in argvs:
+                if argv[0] not in ("tc", "iptables", "ip"):
+                    raise DriverError(f"command not allowed: {argv[0]}")
+                rc, out = self._exec_node_argv(node, argv, timeout=timeout)
+                res.append({"argv": argv, "rc": rc, "out": out.strip()[-300:]})
+            return res
+
     def firewall_counters(self, name):
         """[[zanjir, #, paketlar, baytlar, target, proto, in, out, manba, manzil, qo'shimcha]]"""
         from lab.firewall import CHAINS, IPT_CHAIN, parse_counters
@@ -1612,7 +1627,7 @@ exit 0
             f.write("service integrated-vtysh-config\n! NetLab\n")
         try:
             with open(os.path.join(etc, "daemons"), "w") as f:
-                for dm_name in ("zebra", "bgpd", "ospfd", "ospf6d", "ripd", "ripngd", "isisd", "pimd", "ldpd", "bfdd", "staticd"):
+                for dm_name in ("zebra", "bgpd", "ospfd", "ospf6d", "ripd", "ripngd", "isisd", "eigrpd", "pimd", "ldpd", "bfdd", "staticd"):
                     f.write(f"{dm_name}={'yes' if dm_name in daemons else 'no'}\n")
         except OSError:
             pass
@@ -1693,6 +1708,19 @@ exit 0
                 out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
                 if "error" in out.lower() or "unknown command" in out.lower():
                     raise DriverError(f"IS-IS config {name}: {out.strip()[-400:]}")
+        for dm_name, mod_fn, label in (("eigrpd", "eigrp_cfg.frr_config", "EIGRP"),
+                                       ("ripngd", "rip_cfg.ripng_config", "RIPng")):
+            if dm_name in daemons:
+                import importlib
+                mod, fn = mod_fn.split(".")
+                conf = getattr(importlib.import_module(f"lab.opnet.igp.{mod}"), fn)(d)
+                if conf:
+                    path = os.path.join(etc, f"{dm_name}-netlab.conf")
+                    with open(path, "w") as f:
+                        f.write(conf)
+                    out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
+                    if "error" in out.lower() or "unknown command" in out.lower():
+                        self.bus.log("warn", f"{label} config: {out.strip()[-300:]}", name)
         if "bgpd" in daemons and cfg.get("bgp"):
             from lab.bgp import frr_config
             path = os.path.join(etc, "bgp-netlab.conf")
@@ -1702,6 +1730,8 @@ exit 0
             out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
             if "error" in out.lower() or "unknown command" in out.lower():
                 self.bus.log("warn", f"bgp config: {out.strip()[-400:]}", name)
+        if cfg.get("mpls"):
+            self._opnet_mpls_apply(name, d, daemons, etc)
         if "pimd" in daemons:
             from lab.mcast import frr_config_lines
             ifs = [k for k, v in (cfg.get("interfaces") or {}).items() if (v or {}).get("ip")]
@@ -1724,6 +1754,45 @@ exit 0
             pass
 
         self.bus.log("ok", f"FRR ishga tushdi: {', '.join(daemons)}", name)
+
+    def _opnet_mpls_apply(self, name, d, daemons, etc):
+        """OPNET MPLS slice: kernel MPLS sysctls, static LSPs, VRFs, ldpd and L3VPN (lab/opnet/bgp_mpls_mcast/mpls.py)."""
+        from lab.opnet.bgp_mpls_mcast import mpls as opnet_mpls
+        node = self.net.get(name)
+        ifs = [k for k, v in ((d.get("config") or {}).get("interfaces") or {}).items() if (v or {}).get("ip")]
+        plan = opnet_mpls.render_all(name, d, ifs)
+        for c in plan["shell"]:
+            out = node.cmd(c + " 2>&1")
+            if out.strip() and "File exists" not in out:
+                self.bus.log("warn", f"mpls: {c}: {out.strip()[-200:]}", name)
+        for key, fname in (("vtysh", "mpls-ldp-netlab.conf"), ("vtysh_vpn", "mpls-l3vpn-netlab.conf")):
+            lines = plan[key]
+            if not lines or (key == "vtysh" and "ldpd" not in daemons) or (key == "vtysh_vpn" and "bgpd" not in daemons):
+                continue
+            path = os.path.join(etc, fname)
+            with open(path, "w") as f:
+                f.write("\n".join(lines) + "\n")
+            time.sleep(0.3)
+            out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
+            if "error" in out.lower() or "unknown command" in out.lower():
+                self.bus.log("warn", f"{key} config: {out.strip()[-400:]}", name)
+
+    def opnet_stats(self, name, tcpdump_seconds=0):
+        """OPNET-named statistics (BGP.*, MPLS*, IGMP/PIM-SM) read from real FRR/Linux counters of one router."""
+        from lab.opnet.bgp_mpls_mcast import stats as opnet_stats
+        with self.lock:
+            self._require_running()
+            d = self.project["devices"].get(name)
+            if not d or d["type"] != "router":
+                raise DriverError(f"{name} FRR router emas")
+            node = self.net.get(name)
+            cfg = d.get("config") or {}
+            local = [str(v["ip"]).split("/")[0] for v in (cfg.get("interfaces") or {}).values() if (v or {}).get("ip")]
+            vrfs = [v["name"] for v in ((cfg.get("mpls") or {}).get("l3vpn") or {}).get("vrfs") or []]
+            daemons = list(cfg.get("daemons") or []) + (["mpls"] if cfg.get("mpls") else [])
+            vty = lambda c: node.cmd(f"vtysh -N {name} -c {shlex.quote(c)} 2>&1")  # noqa: E731
+            sh = lambda c: node.cmd(c)  # noqa: E731
+            return opnet_stats.collect_all(vty, sh, name, daemons, vrfs, local, int(tcpdump_seconds))
 
     def _vrrp_apply(self, name, d):
         """VRRPv3 konfiguratsiyasi (vtysh). Macvlan (VRRP MAC + VIP) _config_ns_node'da yaratiladi."""

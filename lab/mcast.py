@@ -103,6 +103,8 @@ def validate_project(p):
         for ifn in pim.get("interfaces") or []:
             if ifn not in ((d.get("config") or {}).get("interfaces") or {}):
                 errs.append(f"{name}: PIM interfeysi '{ifn}' sozlanmagan")
+        from lab.opnet.bgp_mpls_mcast import mcast_ext
+        errs += [f"{name}: {e}" for e in mcast_ext.validate(pim, list((d.get("config") or {}).get("interfaces") or {}))]
     return errs
 
 
@@ -202,6 +204,8 @@ def frr_config_lines(name, cfg, iface_names):
         except ValueError as exc:
             raise ValueError(f"PIM rp noto'g'ri IPv4: {pim['rp']!r} ({exc})") from exc
         lines.append(f"ip pim rp {rp_ip} 224.0.0.0/4")
+    from lab.opnet.bgp_mpls_mcast import mcast_ext     # OPNET multicast parameters (no-op if unset)
+    lines += mcast_ext.global_lines(pim)
     seen_ifs = set()
     for ifn in ifs:
         if not isinstance(ifn, str) or not ifn.strip():
@@ -209,5 +213,5 @@ def frr_config_lines(name, cfg, iface_names):
         ifn_clean = ifn.strip()
         if ifn_clean not in seen_ifs:
             seen_ifs.add(ifn_clean)
-            lines += [f"interface {ifn_clean}", "ip pim", "ip igmp", "exit"]
+            lines += [f"interface {ifn_clean}", "ip pim", "ip igmp", *mcast_ext.iface_lines(pim, ifn_clean), "exit"]
     return lines

@@ -23,6 +23,8 @@ export interface Project {
   devices: Record<string, Device>; links: Record<string, Link>
   p4_programs: Record<string, string>; controllers: Record<string, Controller>
   scenarios: Record<string, Scenario>
+  /** OPNET workflow metadata (probes, attribute defaults, schedules, traffic config); see lib/opnet/types.ts */
+  opnet?: Record<string, any>
 }
 export interface Status { driver?: string; running: boolean; project?: string | null; capture?: boolean }
 export interface WifiModel {

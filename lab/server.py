@@ -816,6 +816,8 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     app.state.max_body_bytes = max_body_bytes
     app.state.telemetry = telemetry_manager
     app.include_router(cli_router)
+    from lab.opnet.igp.api import router as opnet_igp_router
+    app.include_router(opnet_igp_router)
 
     # ───────────── token himoyasi ─────────────
     def _authorized(cookies, query):
@@ -2919,9 +2921,23 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     from lab.qos.api import qos_router
     app.include_router(qos_router)
 
+    # ───────────── OPNET IP-layer / services port (queueing, NAT, route policy, IP stats) ─────────────
+    from lab.opnet.ip_services.api import opnet_ip_router
+    app.include_router(opnet_ip_router)
+
     # ───────────── Segment Routing (SRv6/SR-MPLS) & BGP Looking Glass ─────────────
     from lab.routing.api import routing_router
     app.include_router(routing_router)
+
+    # ───────────── OPNET port: L2 / WAN / wireless link catalog & analytic models ─────────────
+    from lab.opnet.l2_wan_wireless.api import l2wan_router
+    app.include_router(l2wan_router)
+    # ───────────── OPNET transport/application/traffic models ─────────────
+    from lab.opnet.transport_apps.api import transport_apps_router
+    app.include_router(transport_apps_router)
+    # ───────────── OPNET slice: BGP policy / MPLS / multicast ─────────────
+    from lab.opnet.bgp_mpls_mcast.api import build_router as opnet_bmm_router
+    app.include_router(opnet_bmm_router(lambda: app.state.driver))
 
     # ───────────── Geo Physics, Global Fiber & BGP Anycast ─────────────
     from lab.geo.api import geo_router
@@ -2995,6 +3011,9 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
             "project": proj,
             "message": "Mini-Internet topologiyasi muvaffaqiyatli yuklandi",
         }
+
+    from lab.opnet.framework.api import register as register_opnet_framework
+    register_opnet_framework(app)     # statistics registry, diff, lint, matrix, effective-config, trace diff
 
     # ───────────── statik UI ─────────────
     if os.path.isdir(SHARED_CSS):

@@ -111,6 +111,9 @@ def _run(driver, sc, progress, log, workers):
     def at(t_rel, fn, label=None):
         return workers.schedule(max(T0 + t_rel - time.time(), 0), fn, label or f"launch t={t_rel:g}")
 
+    from lab.opnet.transport_apps.probe import TcpProbe     # real per-connection TCP stats + per-app TCP config
+    tcp_probe = TcpProbe(sc.get("apps") or [], pid, log)
+    tcp_probe.apply()
     apps = []
     port_users, shared_ports, port_count = {}, {}, {}
     mc_groups = {}          # multicast ilova id -> UDP port
@@ -197,6 +200,9 @@ def _run(driver, sc, progress, log, workers):
             ["-n", str(nbytes)] if nbytes else ["-t", str(dur)])
         if nbytes:
             rec["bytes"] = nbytes
+        if a["type"] == "tcp" and a.get("tcp"):
+            from lab.opnet.transport_apps import tcp_config
+            cli += tcp_config.iperf_args(a["tcp"])      # -C variant, -w window, -M mss, -N no-delay
         if a["type"] == "udp":
             cli += ["-u", "-b", str(a.get("rate", "1M")).replace("bps", ""), "-l", str(int(a.get("size", 1000)))]
 
@@ -258,13 +264,18 @@ def _run(driver, sc, progress, log, workers):
     from lab.mobility import has_moves, positions_at
     movers = has_moves(sc)
     k = 0
-    from lab.engines.nodestats import L3_NS, RouteTracker, SnmpSampler, convergence, read_proc_routes, read_proc_snmp
+    from lab.engines.nodestats import L3_NS, RouteTracker, SnmpSampler, convergence, quiet_from_scenario, read_proc_routes, read_proc_snmp
     l3 = [n for n, d in project["devices"].items() if d["type"] in L3_NS]
     node_series = {n: [] for n in l3}
     rtrack, snmp_s = RouteTracker(), SnmpSampler()
+    from lab.opnet.framework.routemon import RouteMonitor     # sub-second route timestamps (ip monitor)
+    rmon = RouteMonitor(rtrack, lambda p: read_proc_routes(p), clock=lambda: time.time() - T0)
     for n in l3:            # boshlang'ich holat (t=0) — keyingi o'zgarishlar route_events'ga
-        rtrack.update(0, n, read_proc_routes(pid[n]))
+        rmon.baseline(n, pid[n])
         snmp_s.point(0, n, read_proc_snmp(pid[n]), set())
+    for n in l3:            # ip monitor route: har marshrut o'zgarishida darhol qayta o'qish
+        rmon.attach(n, pid[n], lambda argv, n=n: workers.spawn(argv, label=f"{n} ip-monitor",
+                                                               success_codes=tuple(range(-64, 256))), reader)
     while k < int(duration):
         k += 1
         if stop_ev.wait(max(T0 + k - time.time(), 0)):
@@ -301,8 +312,10 @@ def _run(driver, sc, progress, log, workers):
             _fix_userspace_drops(project, link_series, sw_pk, sw_prev)
         for n in l3:
             rts = read_proc_routes(pid[n])
-            rtrack.update(time.time() - T0, n, rts)
+            rmon.poll(n, pid[n])
             node_series[n].append(snmp_s.point(k, n, read_proc_snmp(pid[n]), rts))
+        if tcp_probe.active:
+            tcp_probe.sample(float(k))
         progress(k / duration)
 
     stop_ev.wait(_OUTPUT_DRAIN_S)    # oxirgi iperf3 intervallari
@@ -339,9 +352,11 @@ def _run(driver, sc, progress, log, workers):
         flows[a["id"]] = {**a, "series": series, "summary": summ}
         if a.get("bytes"):
             flows[a["id"]]["done_t"] = rec.get("done_t")
+    tcp_report = tcp_probe.report() if tcp_probe.active else None
     return {"engine": "mininet", "engine_label": "Mininet (real emulyatsiya)", "duration": duration,
+            **({"tcp": tcp_report} if tcp_report else {}),
             "flows": flows, "links": link_series, "events": applied,
-            "nodes": node_series, "route_events": rtrack.events,
-            "convergence": convergence(applied, rtrack.events, duration), "wall_s": round(time.time() - t_wall, 2),
+            "nodes": node_series, "route_events": rtrack.events, "route_monitor": rmon.summary(),
+            "convergence": convergence(applied, rtrack.events, duration, quiet_from_scenario(sc), source="measured"), "wall_s": round(time.time() - t_wall, 2),
             "notes": ["real vaqt, haqiqiy Linux TCP/UDP/FRR/OVS — natijalar host CPU yuklamasiga bog'liq",
                       "delay_ms = parallel ping RTT/2 (bir tomonlama kechikish taxmini)"]}

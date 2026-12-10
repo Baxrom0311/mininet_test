@@ -5,12 +5,13 @@ import { api, formatApiError } from './api'
 import { on } from './bus'
 import { storage } from './format'
 import { renameScenarioDevice } from './scenario'
+import { applyDeviceDefaults, newLinkDefaults } from './opnet/attributes.js'
 import { toast } from '@/components/ui/toast'
 import type { Device, DeviceType, Info, Link, LinkParams, LinkStats, Project, ScenarioEvent, Selection, Status, ServerRole, ServerServicesConfig } from './types'
 
 export type Mode = 'select' | 'link' | 'delete' | 'place' | 'pick' | 'ping'
 export type WinKind = 'device' | 'p4' | 'sdn' | 'scenario' | 'results' | 'telemetry' | 'pdu' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'routing' | 'ipam' | 'guided_lab' | 'cluster_cli' | 'chaos' | 'isp' | 'internet'
-export type ActiveTab = 'canvas' | 'telemetry' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'results' | 'ipam' | 'chaos' | 'routing' | 'isp' | 'internet'
+export type ActiveTab = 'canvas' | 'telemetry' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'results' | 'ipam' | 'chaos' | 'routing' | 'isp' | 'internet' | 'opnet'
 export interface Win { id: string; kind: WinKind; ref: string; tab?: string; z: number; x: number; y: number; w: number; h: number; arg?: any }
 
 const TYPE_PREFIX: Record<DeviceType, string> = {
@@ -422,6 +423,7 @@ export async function addDevice(type: DeviceType, x: number, y: number, rolePres
     name = pre + i
     const id = Object.values(p.devices).reduce((m, d) => Math.max(m, d.id || 0), 0) + 1
     p.devices[name] = { id, type, x: Math.round(x), y: Math.round(y), config: defaultConfig(p, type, role) }
+    applyDeviceDefaults(p, name) // OPNET attribute defaults (project.opnet), no-op when none are set
   })
   set({ selection: { kind: 'device', id: name } })
   if (!await live(() => api.post('/api/net/device/' + name, { project: p }), undefined, before)) return null
@@ -531,7 +533,7 @@ export async function addLink(a: string, b: string) {
     const ta = p.devices[a].type, tb = p.devices[b].type
     const sta = ta === 'wifiap' && L3.includes(tb) ? b : tb === 'wifiap' && L3.includes(ta) ? a : null
     const hasWifi = sta && Object.values(p.links).some((x) => x.params?.medium === 'wifi' && (x.a.dev === sta || x.b.dev === sta))
-    const params: LinkParams = { bw: 100, delay: '1ms', jitter: '0ms', loss: 0, queue: 1000, medium: sta && !hasWifi ? 'wifi' : 'wire' }
+    const params: LinkParams = { bw: 100, delay: '1ms', jitter: '0ms', loss: 0, queue: 1000, medium: sta && !hasWifi ? 'wifi' : 'wire', ...newLinkDefaults(p, !!sta && !hasWifi) }
     p.links[lid] = { a: { dev: a, port: freePort(p, a) }, b: { dev: b, port: freePort(p, b) }, params, up: true }
   })
   set({ selection: { kind: 'link', id: lid } })

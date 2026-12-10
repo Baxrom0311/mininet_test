@@ -52,6 +52,7 @@ const EducationStudio = lazy(() => import('@/features/EducationStudio').then((m)
 const ISPOperatorStudio = lazy(() => import('@/features/ISPOperatorStudio').then((m) => ({ default: m.ISPOperatorStudio })))
 const InternetObservatoryStudio = lazy(() => import('@/features/InternetObservatoryStudio').then((m) => ({ default: m.InternetObservatoryStudio })))
 const ResultsWindow = lazy(() => import('@/features/ResultsWindow').then((m) => ({ default: m.ResultsWindow })))
+const OpnetWorkbench = lazy(() => import('@/features/OpnetWorkbench').then((m) => ({ default: m.OpnetWorkbench })))
 const RoutingStudio = lazy(() => import('@/features/RoutingStudio').then((m) => ({ default: m.RoutingStudio })))
 
 function StudioFallback() {
@@ -280,6 +281,8 @@ export default function App() {
                 <EducationStudio />
               ) : activeTab === 'results' ? (
                 <ResultsWindow />
+              ) : activeTab === 'opnet' ? (
+                <OpnetWorkbench />
               ) : activeTab === 'routing' ? (
                 <RoutingStudio />
               ) : activeTab === 'isp' ? (
