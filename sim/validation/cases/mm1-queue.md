@@ -83,6 +83,12 @@ magnitude below what sixty replications resolve. It is still carried in the clos
 (`W + 1e-12`, `lambda (W + 1e-12)`) rather than dropped, so the number in `analytic.ref` is the
 number the model produces.
 
+MEASURED after the change, so that 1 ps is not merely assumed to be enough lookahead:
+`netlab-validate determinism mm1-queue` gives identical numbers over all six effective
+configurations - 1 partition with 1 and 2 threads, 2 partitions with 1, 2, 4 and 8 - over the full
+sixty-seed list. The cut survives at 1 ps and the case keeps every bit of the determinism coverage
+it had at 1 ms.
+
 Two structural differences remain and are declared rather than bounded away:
 
 * **our generator is in its own node, the reference's is not.** The reference scenario is one node
