@@ -137,3 +137,51 @@ TEST_CASE("loading the table costs a constant number of lookups per destination"
     CHECK(f.eng->topology().lookups() <= 16 * static_cast<std::uint64_t>(kRoutes));
     CHECK(f.eng->topology().sorted());
 }
+
+TEST_CASE("a withdrawal longer than the membership threshold lists each destination once",
+          "[eigrp][tables][failure]") {
+    // The working lists dedupe with an ordered set once they are longer than 32 entries, and with
+    // a scan below that. Both paths must give the same answer: a link failure whose destinations
+    // were each learned from two neighbours on that link pushes every destination twice, and the
+    // triggered Query must still name it once.
+    AsConfig cfg;
+    cfg.auto_summary = false;
+    Fixture f{{iface(0, "10.1.1.1", 24, 100'000'000.0), iface(1, "172.16.1.1", 24, 100'000'000.0)},
+              cfg};
+    f.start();
+    f.discover(0, "10.1.1.2");
+    f.discover(0, "10.1.1.3");
+    f.discover(1, "172.16.1.2");  // so other neighbours exist and the destinations go active
+
+    constexpr int kRoutes = 60;  // comfortably past the threshold
+    std::vector<Ipv4Prefix> learned;
+    for (int i = 0; i < kRoutes; ++i) {
+        const std::string p = std::format("10.{}.{}.0", 20 + i / 50, i % 50);
+        learned.push_back(prefix(p + "/24"));
+        f.receive(Opcode::Update, 0, "10.1.1.2", {Fixture::tlv(p, 24, "10.1.1.2", 0, 2000, 1000, 1)});
+        f.receive(Opcode::Update, 0, "10.1.1.3", {Fixture::tlv(p, 24, "10.1.1.3", 0, 2100, 1000, 1)});
+    }
+    for (const Ipv4Prefix& p : learned) {
+        const auto di = f.eng->topology().find(p, DestType::Explicit);
+        REQUIRE(di.has_value());
+        CHECK(f.eng->topology().at(*di).routes.size() == 2);
+    }
+
+    f.host.clear_sent();
+    f.eng->link_fail_rec(EventType::LinkFail, 0);
+
+    std::map<std::string, int> queried;
+    for (const OutMessage& m : f.host.sent) {
+        if (m.opcode != Opcode::Query) continue;
+        for (const RouteTlv& t : m.tlvs) ++queried[t.prefix().to_string()];
+    }
+    for (const Ipv4Prefix& p : learned) {
+        CHECK(queried[p.to_string()] == 1);
+    }
+    // And the table itself is still ordered and consistent after the whole withdrawal.
+    CHECK(f.eng->topology().sorted());
+    for (std::size_t i = 0; i < f.eng->topology().num_destinations(); ++i) {
+        const DestId id = f.eng->topology().at(i).id;
+        CHECK(f.eng->topology().index_of(id) == i);
+    }
+}

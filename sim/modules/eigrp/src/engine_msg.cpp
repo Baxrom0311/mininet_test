@@ -123,7 +123,7 @@ void AsEngine::delayed_replies_send(Indices replied) {
     while (!replied.empty()) {
         Indices group;
         group.push_back(replied.front());
-        replied.erase(replied.begin());
+        replied.pop_front();
         const auto first = topo_.index_of(group.front());
         if (!first.has_value()) continue;
         const Ipv4Address owed = topo_.at(*first).query_neighbor;
@@ -162,7 +162,7 @@ void AsEngine::delayed_replies_send(Indices replied) {
             if (i.has_value() && topo_.at(*i).has_query_neighbor && topo_.at(*i).query_neighbor == owed) {
                 group.push_back(replied[k]);
                 if (found || !dev_.opnet_stale_query_neighbor) clear_owner(replied[k]);
-                replied.erase(replied.begin() + static_cast<std::ptrdiff_t>(k));
+                replied.erase_at(k);
             } else {
                 ++k;
             }

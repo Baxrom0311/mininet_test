@@ -44,7 +44,7 @@ double AsEngine::metric_compute(const MetricComponents& c) const {
 
 void AsEngine::add_unique(Indices& v, DestId id) {
     if (id == kInvalidDestId) return;
-    if (std::find(v.begin(), v.end(), id) == v.end()) v.push_back(id);
+    if (!v.contains(id)) v.push_back(id);
 }
 
 void AsEngine::merge_unique(Indices& into, const Indices& from) {
@@ -567,12 +567,10 @@ void AsEngine::dest_delete(Indices deleted) {
 void AsEngine::exclude_active_destinations(Indices& updated) const {
     // spec 13.3: a destination that went active while another neighbour was being processed must
     // not appear in the triggered update.
-    updated.erase(std::remove_if(updated.begin(), updated.end(),
-                                 [this](DestId id) {
-                                     const auto i = topo_.index_of(id);
-                                     return i.has_value() && topo_.at(*i).active();
-                                 }),
-                  updated.end());
+    updated.erase_if([this](DestId id) {
+        const auto i = topo_.index_of(id);
+        return i.has_value() && topo_.at(*i).active();
+    });
 }
 
 void AsEngine::arm_sia(std::size_t di) {

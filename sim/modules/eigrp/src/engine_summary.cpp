@@ -277,7 +277,7 @@ AsEngine::Indices AsEngine::summary_dest_update(std::size_t di, bool new_dest, b
         const bool updated = new_dest ? summary_component_insert(t, *dest_index)
                                       : summary_component_replace(t, *dest_index, follow_upward);
         summary_ifaces_update(t, *dest_index);
-        if (updated) out.insert(out.begin(), topo_.at(t).id);
+        if (updated) out.push_front(topo_.at(t).id);
     }
     return out;
 }

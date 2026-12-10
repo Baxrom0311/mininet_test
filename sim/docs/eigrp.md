@@ -46,7 +46,11 @@ of §4.1 produced, so the state machine decides what runs.
   message — is unchanged. Resolving an id is a binary search over a `(id, index)` list the table
   maintains in every mutator, not a scan: a link failure withdrawing n routes resolves O(n) ids and
   the scan made that quadratic. `TopologyTable::lookups()` counts the resolutions so a test can pin
-  the cost per destination (`tests/test_tables.cpp`).
+  the cost per destination (`tests/test_tables.cpp`). Membership in a working list is answered by
+  an ordered set once the list passes 32 entries — a link failure pushes every affected destination
+  onto it, and the scan `add_unique` used was quadratic in the table — while short lists stay a
+  bare vector and allocate nothing. The set is never iterated, so no order a result depends on can
+  come from it.
 * The sort of §5.3.1 is only *re*-applied when something can be out of order. The ordering key is
   never changed in place — an explicit destination that becomes a summarised component keeps its
   rank — so the head insert of deviation 19.13 is the only thing that dirties the table, and the

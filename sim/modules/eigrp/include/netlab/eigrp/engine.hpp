@@ -7,8 +7,10 @@
 // it. Everything is deterministic: interfaces in index order, neighbours in discovery order,
 // destinations sorted by (network, length, summary rank), routes by ascending cost with
 // insertion-order stability for ties (spec 20.7).
+#include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -180,7 +182,65 @@ private:
     // The handlers' working lists ("updated", "dual", "replied", "deleted", "summary"). They
     // hold stable destination ids, not topology-table indices (deviation 19.33), and keep the
     // order in which the handler added them, which is the order a message lists them in.
-    using Indices = std::vector<DestId>;
+    //
+    // A link failure pushes every affected destination onto these lists, so they grow to the size
+    // of the table and the duplicate test `add_unique` performs was quadratic in it (31 million
+    // comparisons at 8 000 routes). Membership is therefore answered by an ordered set, which the
+    // list builds once it is long enough for a scan to matter and then keeps exact; short lists,
+    // which is nearly all of them, stay a bare vector and allocate nothing. The set is never
+    // iterated, so it cannot affect any order a result depends on.
+    class Indices {
+    public:
+        using const_iterator = std::vector<DestId>::const_iterator;
+        const_iterator begin() const { return v_.begin(); }
+        const_iterator end() const { return v_.end(); }
+        std::size_t size() const { return v_.size(); }
+        bool empty() const { return v_.empty(); }
+        DestId front() const { return v_.front(); }
+        DestId operator[](std::size_t i) const { return v_[i]; }
+        bool contains(DestId id) const {
+            if (!set_.empty()) return set_.contains(id);
+            return std::find(v_.begin(), v_.end(), id) != v_.end();
+        }
+        void push_back(DestId id) {
+            v_.push_back(id);
+            note(id);
+        }
+        // The summary scan builds its list from the bottom up, so the summary nearest the top
+        // ends up first.
+        void push_front(DestId id) {
+            v_.insert(v_.begin(), id);
+            note(id);
+        }
+        void pop_front() { erase_at(0); }
+        void erase_at(std::size_t i) {
+            set_.erase(v_[i]);
+            v_.erase(v_.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+        template <class Pred>
+        void erase_if(Pred pred) {
+            const auto it = std::remove_if(v_.begin(), v_.end(), pred);
+            for (auto k = it; k != v_.end(); ++k) set_.erase(*k);
+            v_.erase(it, v_.end());
+        }
+        void clear() {
+            v_.clear();
+            set_.clear();
+        }
+
+    private:
+        void note(DestId id) {
+            if (!set_.empty()) {
+                set_.insert(id);
+            } else if (v_.size() > kSetFrom) {
+                set_.insert(v_.begin(), v_.end());
+            }
+        }
+        // Below this length the scan is cheaper than a node allocation.
+        static constexpr std::size_t kSetFrom = 32;
+        std::vector<DestId> v_;
+        std::set<DestId> set_;
+    };
 
     // ---- metric ------------------------------------------------------------------------------
     double metric_compute(const MetricComponents& c) const;
