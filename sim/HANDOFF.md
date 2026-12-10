@@ -53,6 +53,19 @@ Owner asked for more parallelism: from wave 3 use many independent protocol modu
 and 3 reviewers per module (lenses: correctness, determinism, OPNET fidelity). Server cap is
 min(16, cores-2) = 16 concurrent agents.
 
+## Repository layout and trunk (2026-12-10)
+
+`main` is now this project's trunk and holds both products: `sim/` (the C++23 simulator) and
+`lab/` with the Python tooling around it (the real-mode service that drives Mininet, FRR and OVS).
+Everything `main` carried before is preserved, unchanged, on the branch `legacy/python-netlab`,
+and the Python line's later work was merged in rather than dropped, so moving the trunk cost the
+running service nothing. `origin` is the private repository `Baxrom0311/mininet_test`; the move
+was a fast-forward, so no published history was rewritten.
+
+Commit messages in this repository carry no attribution trailer and no co-author line. The
+unpushed history was rewritten once to remove them, and `.git/hooks/commit-msg` strips them from
+every future commit, including those made by agents in worktrees of this repository.
+
 ## Status (2026-12-10, after wave 4)
 25 modules on `sim/foundation`: core, kernel, rng, results, model, packet, netaddr, netmodel,
 process (waves 1-2), ethernet, arp, ip, udp, tcp, apps, cli, validate (wave 3), rtesupport, rip,
