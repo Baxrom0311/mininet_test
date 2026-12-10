@@ -1,0 +1,293 @@
+# Case notes: `udp-app-throughput`
+
+The case itself is **data in code** (`sim/modules/validate/src/case_udp_app_throughput.cpp`),
+because the harness reads a `ValidationCase` and nothing else; this file is the long form of its
+justification, which does not fit in a comment, plus the recipe for the reference side.
+
+## What the case is
+
+One application's traffic carried end to end by UDP over IP across a router. A
+video-conferencing application on `client` sends a constant 1000-byte frame every 100 ms to a peer
+application on `server`, two hops away:
+
+```
+client                        router                         server
+  application (gna_clsvr_mgr + gna_video_calling_mgr)          application (+ gna_video_called_mgr)
+  tpal        (tpal_v3)                                        tpal
+  udp         (rip_udp_v3)                                     udp
+  ip_encap    (ip_encap_v4)   ip_encap (ip_encap_v4)           ip_encap
+  ip          (ip_dispatch)   ip       (ip_dispatch,           ip
+                                        Central Processing)
+       \__________ 184.32 us ________/ \________ 184.32 us ________/
+```
+
+It is the first case in which the whole stack above the link is in the path. `eth-coax-bus-csmacd`
+validated one MAC on one shared medium; this one validates everything that sits on top of a link:
+the application layer's frame geometry and its rate statistics, TPAL's session machinery, UDP's
+header and its own traffic statistics, the protocol multiplexer, and IP forwarding through a router
+with a finite forwarding rate.
+
+Runner: `udp-app-throughput` in `sim/modules/validate/src/case_udp_app_throughput.cpp`.
+
+## Why the application is video conferencing
+
+It is the only standard application of the reference's application framework that is **deterministic
+in both dimensions a traffic source has**: `Frame Interarrival Time Information` and
+`Frame Size Information` are distribution attributes that accept `constant (x)`, and the model draws
+one outcome of each per frame. Every other standard application is stochastic by construction
+(exponential inter-request times, normal file sizes, talk-spurt/silence voice), so a comparison
+would be dominated by two different random streams - which the case brief forbids - and no number
+could be exact.
+
+It is also one of only two standard applications whose transport is **UDP by default**
+(`Video Conferencing Transport` and `Voice Transport` = UDP, every other type TCP;
+`sim/docs/spec-udp-apps.md` 7.3). Both sides still set the transport explicitly rather than relying
+on that default.
+
+What it costs: the application carries a SETUP/CONNECT handshake before the first frame
+(64 bits out, 512 bits back, `sim/docs/spec-udp-apps.md` 10.2), so the first frame leaves about
+0.8 ms after the profile's start time rather than exactly at it. That is why the measurement window
+starts 9.5 s later, and why **no compared number depends on when the first frame left** - see "Why
+the signalling round trip cannot move a number" below.
+
+## Why one direction and not two
+
+Video conferencing is natively bidirectional: the called party mirrors the calling party using the
+*incoming* stream parameters. The reverse stream is switched off here, and the reason is not
+simplicity:
+
+* a bidirectional stream of the same frames would put a frame in each direction of the same link at
+  nearly the same instant. Whether the two interfere depends on whether the reference's Ethernet MAC
+  runs the link in full duplex, which is a property of the MAC and the link model and **not** a
+  property of anything this case is about. In half duplex the two frames would collide, back off by
+  a random number of slot times and the end-to-end delay would stop being a single value;
+* with one direction every compared number is exact, which is what makes a disagreement a modelling
+  difference rather than noise.
+
+**How it is switched off matters, and the obvious way is wrong.** MEASURED in the installed
+`std/applications/application_config.pr.c`: the video description parser treats the WHOLE
+application as undefined when *either* frame size reads exactly `constant (0)` -
+
+```
+if ((strcmp (incoming_frame_size, "constant (0)")) && (strcmp (outgoing_frame_size, "constant (0)")))
+```
+
+- so an incoming frame size of zero would have defined no application at all, and the scenario would
+have run with no traffic and no error. The reverse stream is therefore switched off by making its
+**interarrival** longer than any run (`constant (1e+06)`) while leaving its frame size at the same
+1000 bytes as the forward stream. The called party then sends exactly one frame when the session is
+established, 9.5 s before the window opens, and never again. Both sides are configured the same way,
+so both take the ordinary "a constant distribution" code path rather than a symbol's special case.
+
+## Every parameter, and why it has that value
+
+| parameter | value | why |
+|---|---|---|
+| `frame_bytes` | 1000 | one TPAL segment (the default `Application: Segment Size` is 64000 bits = 8000 bytes), so one UDP datagram and one IP datagram of 1028 bytes - under the 1500-byte MTU, so IP does not fragment either. Segmentation and fragmentation are both real mechanisms and both are *deliberately* out of this case: each would add a layer of arithmetic between the application's number and the wire's, and the case would stop being able to say which layer a disagreement came from. The runner refuses the case if either limit is crossed. |
+| `frame_interval_s` | 0.1 | the reference's own `10 frames/sec` symbol value, i.e. `constant (0.1)`. 10 frames/s of 8432 wire bits is 0.084 % of the link, so nothing ever queues anywhere and the delay has no random part. |
+| `link_rate_bps` | 1e8 | a `100BaseT` link, the rate its shipped link model declares. 10 Mbit/s would have worked too; 100 Mbit/s keeps the transmission term (84.32 us) smaller than the propagation term, so the two are separable in the arithmetic. |
+| `link_delay_s` | 1e-4 | the link's `delay` attribute, set to a number instead of left at the shipped `Distance Based` symbol. It is 2.4x the transmission time, so a scenario in which the attribute had been ignored would read 188.64 us instead of 388.64 us - a factor of two, not a rounding difference. That makes the parameter self-checking. |
+| `router_forward_pps` | 50000 | **MEASURED**, not chosen: `Datagram Forwarding Rate` of the reference's `ethernet2_gtwy_adv` is 50000 packets/s with `Processing Scheme` = Central Processing, while `ethernet_wkstn_adv` and `ethernet_server_adv` both declare `Infinity` (Efficiency Mode, no CPU delay). Our three nodes are configured with exactly those two values, so the 20 us the router adds is a *modelled* quantity on both sides. Reading the defaults out of the installed node models was the cheap half of this case: guessing them would have put a 20 us error on a 388.64 us quantity and left it looking like a 5 % modelling disagreement. |
+| `udp_header_bytes` / `ip_header_bytes` / `mac_overhead_bits` | 8 / 20 / 208 | not assumptions but compared quantities (see below). The 208-bit MAC overhead with the 64-bit preamble inside it is the number `eth-coax-bus-csmacd` already pinned against the reference simulator. |
+| `start_s` | 0.5 | the profile's `Start Time`. Late enough that every layer has initialised, early enough that the warm-up still clears the transient. |
+| `duration_s` / `warmup_s` | 100.005 / 10.005 | the window `[10.005, 100.005)` is 90 s = exactly 900 frame intervals, so every sum is exact, and **both ends are offset by 5 ms off the write instants**. That is the rule `eth-coax-bus-csmacd` had to learn the hard way (`sim/docs/validation.md` section 6, "The window edge"): a window edge on a write instant is the one place where a few picoseconds of the reference converter's own clock drift decide a whole sample, and 25.6 % of the write instants measured in that capture drift far enough to lose theirs. Here the nearest write instant is 4.2 ms from either edge - eight orders of magnitude outside the measured drift envelope. |
+| `seeds` | 1, 9001, 17001, ..., 73001 | ten widely separated seeds, the same list `eth-coax-bus-csmacd` uses and the same list the reference side is captured over, so the samples are paired. The operating point is deterministic, so they are there to *prove* that (all ten come out bit-identical) rather than to average anything. Measured: standard deviation 0 on every one of the nine statistics. |
+| `partitions` / `threads` | 2 / 2 | three nodes, so two partitions are really occupied and both links cross the boundary; the 184.32 us hop latency is the lookahead. `netlab-validate determinism udp-app-throughput` reports **bit-identical numbers over 6 effective configurations** (1p/1t, 1p/2t, 2p/1t, 2p/2t, 2p/4t, 2p/8t); the seventh requested configuration (4 partitions) collapses onto 2p, because three nodes cannot occupy four partitions. |
+
+## The one parameter that cannot be made to correspond, and what it costs
+
+**Our side joins the three `ip` modules with pure-delay streams; the reference carries the datagram
+over an Ethernet MAC on a 100BaseT link.** There is no way around it today: our `ip` module has no
+lower-layer interface to the `ethernet` module (no module in the tree depends on both, and building
+that interface is a protocol-integration job, not a validation one), so a link in our scenario is a
+stream with a delay.
+
+What we do about it, and why it is a declared difference rather than a fitted constant:
+
+* the per-hop delay our side uses is **derived** from the frame geometry -
+  `(1000 + 8 + 20) * 8 + 208 = 8432` bits at 1e8 plus the link's own 1e-4 s = 184.32 us - and it was
+  written down **before** the reference side was built, not read off a capture. If our UDP or IP
+  header size disagreed with theirs, the number would be wrong and the delay comparison would fail;
+* for a **constant** frame size a pure delay and a serialising MAC are the same number, so the
+  substitution is exact at this operating point and only at this operating point. The runner refuses
+  the case if a hop no longer clears within one frame interval.
+
+**What it costs, precisely: this case cannot catch a link-model error.** If our Ethernet MAC
+mis-counted the preamble, or our link pipeline dropped the propagation term, this case would not
+notice - it has no MAC and no link in it. That is what `eth-coax-bus-csmacd` is for, and it already
+covers exactly those two: it pins the 208-bit frame overhead and the tap-to-tap propagation against
+the reference simulator to the last bit the arithmetic allows.
+
+**What it still catches** is everything the case is actually about, because the three rate
+statistics are layered on purpose:
+
+| layer | number | what it pins |
+|---|---|---|
+| application | 10000 bytes/s | the frame the application produced |
+| TPAL session | 10000 bytes/s | that the frame reached the transport whole - one segment, not three |
+| UDP | 10080 bytes/s | the UDP header, as the difference from the two above: exactly 8 bytes per frame |
+
+and the end-to-end delay is 2 x 84.32 us of transmission, which is a function of the IP header as
+well: a 20-byte IP header is 1.6 us per hop at 100 Mbit/s, 3.2 us end to end, **four orders of
+magnitude above the 3e-14 s band**. So an IP header size error is a hard failure of the delay
+comparison, and a UDP header size error is a hard failure of both the delay and the UDP rate.
+
+One more layer makes the delay attributable rather than merely right: `UDP.Session Delay (sec)` on
+the receiving `tpal` module is the same 388.64 us. TPAL stamps its wrapper packet in the same event
+in which the application stamps the frame, and reads it in the same event in which it delivers the
+frame up, so if the two numbers differed the application layer itself would be holding the frame.
+
+## Why the signalling round trip cannot move a number
+
+The first frame leaves at `0.5 s + one SETUP/CONNECT round trip`, and that round trip is a modelled
+quantity that the two simulators need not agree on to the picosecond. None of the nine numbers
+depends on it:
+
+* every **rate** is a count over a fixed window divided by the window length. The writes are at
+  `t0 + k * 0.1 s` for some `t0` near 0.5008 s, and a half-open window of exactly 900 intervals holds
+  exactly 900 of them for *any* `t0` whose offset is not within picoseconds of the window edge's own
+  offset (0.005 s mod 0.1 s). The margin is 4.2 ms;
+* every **delay** is a constant per sample, so a window mean of 900 or 899 of them is the same
+  number.
+
+So a disagreement about the handshake timing shows up as nothing at all here. It is a real thing to
+compare and it belongs in a case of its own.
+
+## The nine numbers
+
+| statistic | reduction | value | derivation |
+|---|---|---|---|
+| `(global)` `Video Conferencing.Packet End-to-End Delay (sec)` | mean | 388.64 us | `2 * (8432/1e8 + 1e-4) + 1/50000`. Registered `OPC_STAT_GLOBAL` as well as locally by both video managers under the same name, so it carries no node path in an export. |
+| `server.application` `Video Conferencing.Traffic Received (bytes/sec)` | sum/time | 10000 | `frame_bytes / interval`; the statistic counts the complete reassembled application frame. |
+| `server.application` `Video Conferencing.Traffic Received (packets/sec)` | sum/time | 10 | `1 / interval`, one sample per frame. |
+| `client.application` `Video Conferencing.Traffic Sent (bytes/sec)` | sum/time | 10000 | paired with the received number: nothing is lost and nothing is duplicated across the router. |
+| `client.application` `Video Conferencing.Traffic Sent (packets/sec)` | sum/time | 10 | |
+| `client.udp` `UDP.Traffic Sent (Bytes/Sec)` | sum/time | 10080 | `(frame_bytes + 8) / interval`. Note the capitals: the reference spells the UDP statistics `Packets/Sec` / `Bytes/Sec` and the application ones `packets/sec` / `bytes/sec`, and a case that spelled either the other way would match nothing in a real export. `tests/test_udp_app_case.cpp` pins both spellings. |
+| `server.udp` `UDP.Traffic Received (Bytes/Sec)` | sum/time | 10080 | the same, on the far side of the router. |
+| `client.tpal` `UDP.Session Send Rate (bytes/sec)` | sum/time | 10000 | one sample per application packet handed to UDP, counting the application packet. Equal to the application's own rate *only* because the frame is not segmented. |
+| `server.tpal` `UDP.Session Delay (sec)` | mean | 388.64 us | TPAL-to-TPAL latency; see above. |
+
+`sim/modules/validate/tests/test_udp_app_case.cpp` recomputes all nine from the case's own
+parameters and checks the checked-in `analytic.ref` against them, so the file cannot drift away from
+its stated derivation.
+
+### The bands, sized before the comparison was looked at
+
+* the seven rates: `max(1e-6, 1e-12 * |reference|)`. The quantity is a sum of 900 identical doubles
+  divided by 90, which is exact in binary, so the band is numerical noise only. For scale, **one
+  frame more or less in the window would move the byte rate by 11.1** - seven orders of magnitude
+  outside the band - so the band refuses any difference that could possibly be a model.
+* the two delays: `3e-14 s` absolute, no relative term. This is the `2 * ulp(duration_s)` bound
+  `eth-coax-bus-csmacd` argued and `sim/docs/validation.md` section 6 derives: both simulators form
+  the delay as the difference of two absolute simulation times held as **doubles**, so each sample
+  lands on the double grid at its own instant and carries up to `ulp(t)`, and a window mean of such
+  samples carries up to `ulp(duration)`. `tests/test_udp_app_case.cpp` checks the declared band
+  against `2 * ulp(duration_s)` so it cannot be left behind by a duration change, and also checks
+  that it stays below 1e-12 s - our own time grid - so it can never accept a difference that *is* a
+  model. Against the smallest modelling difference this case could make (one byte of header, 80 ns
+  per hop) the band has six orders of magnitude of margin.
+
+## Why there is no `.nlm`
+
+The same reason as `eth-coax-bus-csmacd` and `mm1-queue`: the `.nlm` model format carries a
+`netmodel` network, and has no representation for a `process::Network` of FSM-table process models.
+Nothing about the case definition would change if it grew one.
+
+## The `udp` transport under TPAL, and what it is
+
+`sim/modules/validate/src/udp_app_bridge.{hpp,cpp}` is the transport interface child
+(`tpal_intf_udp_v3`'s job) that carries a TPAL session's packets over the `udp` module's UDP
+process. It exists because the two modules each own a `tpal_v3`: the `apps` module's TPAL has one
+built-in transport, `ddp`, and the `udp` module's TPAL has its own `tpal_intf_udp_v3` written against
+its own copy. Reconciling them is an open design item (`sim/docs/apps.md` "Transport", item 12 of
+`sim/docs/spec-udp-apps.md` section 21) and is deliberately not done inside a validation case; the
+bridge is the smallest thing that lets the two real model stacks be driven together, through the
+plug point `apps::tpal::TpalTransport` exists for. When the modules reconcile, the file is deleted
+and the case keeps its numbers.
+
+**Two declared differences from the reference's own interface child**, neither of them visible in a
+compared statistic:
+
+1. the (TPAL address -> IPv4 address) binding is supplied by the scenario as read-only data, instead
+   of being looked up in a simulation-wide TPAL address table during the run. The harness knows both
+   sides of that binding, and a registry written during the run is exactly the determinism hazard
+   `sim/docs/udp.md` describes;
+2. the reference's interface child keeps a session record of its own beside TPAL's; ours does not,
+   because TPAL's record already carries everything the datagram needs. The reference's duplicate
+   record is observable only through `UDP.Number of Sessions over UDP` at a failed open, which this
+   case does not compare and the `udp` module's own tests already pin.
+
+Three things about the netlab scenario are worth writing down because each cost a debugging round:
+
+* **module creation order is part of the node model, and it is not the order of the layers.** A
+  module's events at one simulation instant are ordered by its objid, so `udp` must be created
+  before `application`: the application manager's t = 0 self interrupt opens the server's passive
+  session and forces a CREATE_PORT at UDP, and with `application` created first UDP was still in its
+  `init` state, answered "no transition for this interrupt", bound no port and the whole scenario ran
+  41 events. Every layer reported success.
+* **a host reaches anything off its own subnet through `Default Route` and nothing else.** The
+  forwarding core of a non-gateway node never consults the route table (`spec-ip-icmp.md` section 9),
+  so the static default route this case first configured was installed and then ignored, and every
+  datagram was dropped as "no route to destination host".
+* **`op_ici_install` takes a copy**, so UDP's `status` answer has to be read back out of the
+  *installed* ICI and not out of the local object - which is how the `udp` module's own interface
+  child does it. Reading the local one made every open fail silently.
+
+## The reference side
+
+Built by **program**, never in the GUI: `nludp.em.c` in `~/netlab-oracles/opnet/ema/` (outside this
+repository, with the reference tooling), following the recipe in `sim/docs/validation.md`
+section 13. The invocation is
+
+```
+nludp.dev32.i0.em.x NLUDP-vconf 1e8 1e-4 1000 0.1 0.5
+```
+
+(base name, link rate bps, link delay s, frame BYTES, frame interval s, profile start s) and it
+writes both `NLUDP-vconf.nt.m` and the probe list `NLUDP-vconf.pb.m` straight into the simulator's
+model directory. What the scenario is, numerically:
+
+* a subnet `net` holding `client` (`ethernet_wkstn_adv`), `router` (`ethernet2_gtwy_adv`) and
+  `server` (`ethernet_server_adv`), plus an `Application Config` node and a `Profile Config` node;
+* two `100BaseT` duplex links, `client.hub_tx_0_0`/`hub_rx_0_0` to `router.hub_tx_0_0`/`hub_rx_0_0`
+  and `router.hub_tx_1_0`/`hub_rx_1_0` to `server.hub_tx_0_0`/`hub_rx_0_0`, each with `data rate`
+  1e8 and `delay` **1e-4 s** instead of the shipped `Distance Based` symbol;
+* one application definition `nludp_video` of type Video Conferencing with
+  `Frame Interarrival Time Information` {Incoming `constant (1e+06)`, Outgoing `constant (0.1)`} and
+  `Frame Size Information` {Incoming `constant (1000)`, Outgoing `constant (1000)`} **bytes**,
+  `Symbolic Destination Name` `Video Destination`, `Type of Service` 0, `Traffic Mix` 0 and RSVP
+  disabled. Every one of those fields is set because every one is read unconditionally by the
+  installed parser;
+* one profile `nludp_profile` with that one application, `Operation Mode` 2 (Simultaneous),
+  `Start Time` `constant (0.5)`, application `Start Time Offset` `constant (0)`, both `Duration`
+  fields `constant (1e+06)` (longer than any run, so neither side depends on how the
+  `End of Simulation` symbol is resolved) and `Repeatability` {`Number of Repetitions`
+  `constant (0)`, `Repetition Pattern` 0 (Serial), `Inter-repetition Time` `constant (0)`};
+* on the client, `Application: Supported Profiles` = {`nludp_profile`, `Traffic Type` 100} and
+  `Application: Destination Preferences` mapping `Video Destination` for application `nludp_video`
+  to the actual name `server` with selection weight 1; on the server,
+  `Application: Supported Services` = {`nludp_video`, Enabled, Processing Speed 1e6,
+  Overhead 1e-6, Selection Weight 10, Type of Service "As Requested by Client"};
+* **the IP addresses are left auto-assigned on the reference side** and are ours on our side
+  (10.0.1.2 / 10.0.1.1 - 10.0.2.1 / 10.0.2.2 with the hosts' `Default Route` pointing at the
+  router). Addresses are a declared non-correspondence with zero cost: no compared statistic is a
+  function of an address, and both scenarios have the same two-subnets-one-router shape. Both sides
+  therefore need no routing protocol - the router has both subnets directly connected;
+* a probe list of the same base name with one global probe (`Video Conferencing` /
+  `Packet End-to-End Delay (sec)`) and eight node probes on the modules `application`, `udp` and
+  `tpal`, every probe at `capture mode "normal"` so that the export is the raw sample series and
+  reduces with exactly our own arithmetic.
+
+The hierarchical name of a probe-collected local statistic is
+`<subnet>.<node>.<module>.<group>.<statistic>` when the probe names a module (MEASURED 2026-12-10,
+`sim/docs/validation.md` section 13), which is why the eight patterns carry `.application.`,
+`.udp.` and `.tpal.`. Writing a pattern without the module is the one mistake that makes it match
+nothing, and `build_reference` refuses an export in which a mapping matches nothing, so a wrong
+guess is a named error rather than a silent zero.
+
+### Status of the capture
+
+See `sim/docs/validation.md` section 6 for where this case stands: what is captured, what the
+measured numbers are, and any disagreement the capture found. Re-deriving the numbers from the
+staged text needs no VM (`netlab-validate parse-export --case udp-app-throughput --out <file>
+<staging files>`); a fresh capture is `netlab-validate capture-reference udp-app-throughput`.

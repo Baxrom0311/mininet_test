@@ -99,7 +99,26 @@ the `tpal_req` / `tpal_ind` ICIs). The transport below it is a `tpal::TpalTransp
   (`tpal_intf_udp_v3`, `tpal_intf_tcp_v3`) through the same interface, or by moving `tpal_v3` into
   one of those modules. See item 12 of spec section 21: **this is the one interface that must be
   reconciled** with the parallel wave-3 work. Until then, a node's
-  `Application: Transport Protocol Specification` is set to `ddp` in every test.
+  `Application: Transport Protocol Specification` is set to `ddp` in every test of this module.
+
+`TpalTransport` grew two virtuals for that interface, and they are what makes a transport whose
+peer module sits in the **same node** possible at all:
+
+- `owns_input(src_module)` — TPAL's own classification of a stream interrupt is "from another
+  `tpal` module ⇒ transport data, anything else ⇒ an application request", which is right for
+  Direct Delivery and wrong for UDP and TCP: their datagram comes back up from a module of this
+  node, so without the claim it would be taken for an application's send. Default false, so `ddp`
+  keeps the old rule exactly.
+- `read_arrival(ici)` — the sender's identity, as the ICI installed with an arriving packet says
+  it. The default is the `tpal_ddp_cmd` layout, where `src_addr` already holds the peer's TPAL
+  address; a transport that names the peer by a *network* address translates here, so that TPAL
+  keeps matching sessions on TPAL addresses only.
+
+`TpalRoot::attach_transport` adds one before the run, the way a node model adds a
+`tpal_intf_<protocol>_v3` module. The first user is
+`sim/modules/validate/src/udp_app_bridge.{hpp,cpp}`, the `udp` transport the validation case
+`udp-app-throughput` needs; that file states what it is, what it is not, and that it disappears
+when the two modules' TPALs reconcile.
 
 ## Memory and the hot path
 

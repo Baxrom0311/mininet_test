@@ -325,6 +325,7 @@ ones and the parsers now check their own column labels against the declared form
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
+| `udp-app-throughput` | one application's traffic carried end to end by UDP over IP across a router: a video-conferencing source with a CONSTANT 1000-byte frame every 100 ms, through `gna_clsvr_mgr`/`gna_video_*`, `tpal_v3`, `rip_udp_v3`, `ip_encap_v4` and `ip_dispatch` on three nodes, the router with the Central Processing CPU at its measured 50000 packets/s. The first case with the whole stack above the link in the path. Nine numbers in three layers (application bytes and packets, UDP bytes, TPAL session bytes and session delay) plus the end-to-end delay at the receiving application; the layering is what pins the UDP and IP header sizes the delay arithmetic depends on. Runs on 2 partitions / 2 threads. One declared non-correspondence: our link is a pure-delay stream and theirs an Ethernet MAC (see `sim/validation/cases/udp-app-throughput.md`) | analytic, **exact** (10000 and 10080 bytes/s, 10 packets/s, 388.64 us); reference simulator pending the capture of `NLUDP-vconf` | pass against theory, sd = 0 on every statistic over ten seeds |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
 
@@ -725,13 +726,13 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 12`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 21`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
 twelve passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. Twelve is the total of the four ready cases' statistics (2 + 4 + 4 + 2); adding a ready case
-means raising it.
+all. Twenty-one is the total of the five ready cases' statistics (2 + 4 + 2 + 4 + 9); adding a ready
+case means raising it.
 
 The suite's cost is dominated by two cases: M/M/1 (20 seeds x 2000 simulated seconds) and, since
 the coax case was paired with its ten captured reference runs, `eth-coax-bus-csmacd`
@@ -744,9 +745,9 @@ in the suite.
 
 ## 11. Known gaps
 
-* Three of the four ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd` is validated
-  against the reference simulator, `ptp-link-throughput-delay`, `mm1-queue` and
-  `aloha-bus-collisions` are not. Nothing blocks them that blocked the coax case - the scenario
+* Four of the five ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd` is validated
+  against the reference simulator, `ptp-link-throughput-delay`, `mm1-queue`,
+  `aloha-bus-collisions` and `udp-app-throughput` are not. Nothing blocks them that blocked the coax case - the scenario
   builder route of section 13 applies to all three - but each needs its own scenario written, and
   the point-to-point and M/M/1 cases need the reference-side statistic names confirmed first
   (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).

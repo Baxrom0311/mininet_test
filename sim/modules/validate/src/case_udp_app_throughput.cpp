@@ -197,13 +197,13 @@ ValidationCase udp_app_throughput() {
                 "...client.application.Video Conferencing.Traffic Sent (packets/sec)", "1 / interval = 10"),
         // 6-7. UDP's own view, on both sides. These are the numbers that pin the datagram size.
         stat_of("client.udp", "UDP.Traffic Sent (Bytes/Sec)", Reduction::SumPerTime, "UDP sent", "bytes/sec",
-                exact_rate, "...client.udp.UDP.UDP.Traffic Sent (Bytes/Sec)",
+                exact_rate, "...client.udp.UDP.Traffic Sent (Bytes/Sec)",
                 "(frame_bytes + 8) / interval = 10080. UDP counts the datagram including its own 8-byte "
                 "header, so this number minus the application's is the header size times the frame rate. "
                 "Note the capitals: the reference spells the UDP statistics 'Packets/Sec' and 'Bytes/Sec' "
                 "and the application ones 'packets/sec' and 'bytes/sec'."),
         stat_of("server.udp", "UDP.Traffic Received (Bytes/Sec)", Reduction::SumPerTime, "UDP received",
-                "bytes/sec", exact_rate, "...server.udp.UDP.UDP.Traffic Received (Bytes/Sec)",
+                "bytes/sec", exact_rate, "...server.udp.UDP.Traffic Received (Bytes/Sec)",
                 "(frame_bytes + 8) / interval = 10080, measured on the far side of the router."),
         // 8. TPAL's session view on the sending side.
         stat_of("client.tpal", "UDP.Session Send Rate (bytes/sec)", Reduction::SumPerTime, "TPAL session sent",
