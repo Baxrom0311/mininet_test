@@ -18,6 +18,7 @@ studied for behaviour, names, numbers and orderings only; every line of this mod
 | `formats.hpp` / `formats.cpp` | the five packet formats of §7, their typed views, builders, parsers and the MTU-fit arithmetic |
 | `config.hpp` / `config.cpp` | the attribute tree of §12: exact names, exact defaults, the symbol maps and the auto-cost formula |
 | `stats.hpp` / `stats.cpp` | the statistic names of §14, the "value then 0.0" rate convention and the dimensioned per-process and per-area registration |
+| `convergence.hpp` / `src/convergence.cpp` | the routing-convergence statistics of §14.5: the per-router object, the idle-timer rule that decides when a convergence cycle is over, and the two series it writes |
 | `log.hpp` / `log.cpp` | the notification-log subcategories and limits of §15.1, every message text of §15.2-§15.4, and the per-module `Journal` that also answers the trace-tag predicate |
 | `graph.hpp` / `graph.cpp` | the directed graph and the Dijkstra package of §9.3-§9.5: insertion order throughout, the bidirectionality hook, the equal-cost first-hop vector |
 | `model.hpp` | the data model: `OspfRouter`, `OspfArea`, `OspfInterface`, `OspfNeighbor`, `VirtualLink`, `OspfRteTable` and `OspfModuleData`, plus every operation declared on them |
@@ -189,7 +190,7 @@ paraphrase.
 
 ## 5. Tests
 
-`netlab_ospf_tests`, 141 cases. Three harnesses:
+`netlab_ospf_tests`, 150 cases. Three harnesses:
 
 * `tests/ospffix.hpp` — `in_process(fn)` runs one function inside a real process invocation (the
   packet builders, the statistic writers and every KP need one); `in_process_at(script, until)`
@@ -211,6 +212,14 @@ self-loop state trace (`test_election.cpp`), the two inactivity-timer entry poin
 (`test_timers.cpp`), the virtual-link flood scope (`test_vlink.cpp`) and three further
 determinism scenarios (`test_determinism.cpp`).
 
+`tests/test_convergence_stat.cpp` covers the routing-convergence statistics of §14.5, which the
+`ospf-convergence` validation case needed: the idle-timer rule driven directly (a cycle closing
+one idle timer after the activity time it was given, a later timer never replaced by an earlier
+one, an activity time already in the past, two separated disturbances, the timer value coming from
+the attribute), the two series' sample values and their instants, and on the four-router chain of
+`test_convergence.cpp`: one cycle per router for the bring-up, a second cycle that starts at a
+link failure, and bit-identical numbers over a two-partition run at one and four threads.
+
 Coverage of the 75 acceptance tests of spec §18: 1-10 (`test_packets.cpp`), 11-13 and 44-45
 (`test_graph.cpp`, `test_lsadb.cpp`), 14-20 (`test_election.cpp`), 21-22, 30, 67
 (`test_bringup.cpp`), 23-28, 54 (`test_exchange.cpp`), 31-39, 55 (`test_lsadb.cpp`), 40
@@ -228,9 +237,16 @@ neighbour schedules on reaching Full). All three are in spec §20.
 1. **The `prg_djk` tie order is a documented choice, not a verified fact.** Spec §19.1 item 1 says
    the reference package's order could not be determined. Ours is edge insertion order, asserted
    by a test. Any multipath comparison against a real capture must settle this first.
-2. **Absolute convergence times are untested against the reference simulator.** Every number this
-   module asserts is derived from the sources; the `[needs capture]` items of §18 remain open and
-   belong to the validate module's reference-capture work.
+2. **Absolute convergence times are only partly tested against the reference simulator.** Every
+   number this module asserts was derived from the sources; the validate module's
+   `ospf-convergence` case (`sim/validation/cases/ospf-convergence.md`) now compares, on a
+   four-router single-area topology, the OSPF control traffic a router sends and receives, the
+   re-convergence duration at two routers, and the converged database and routing table. What is
+   still untested against the reference simulator: the bring-up timeline itself (the instant each
+   adjacency reaches Full is not observable in the reference's batch output by any route we
+   trust - it is not a statistic and the notification log has no batch converter), the DR/BDR
+   election on a shared segment, multi-area behaviour and anything with an equal-cost tie. The
+   remaining `[needs capture]` items of §18 are those.
 3. **A type-5 LSA does not cross an area boundary** (spec §20.4). That is what the reference model
    does, and an inter-area external route therefore depends on the router-wide LSA list plus the
    single-LSA external pass at install time. A test for the multi-area external case is not
@@ -259,3 +275,31 @@ neighbour schedules on reaching Full). All three are in spec §20.
    implemented.** When two type-5 LSAs give a destination the same external cost, our port merges
    the two ASBRs' next hops; the reference first prefers the ASBR that is itself cheaper to reach
    and only merges on an exact tie there too (spec §20.8).
+9. **The NETWORK-level convergence statistics are not implemented** (`convergence.cpp`). The
+   reference's routing-convergence package keeps a second object, keyed by the top subnet and
+   shared by every router in the network, and every router's trigger is forwarded to it; it writes
+   `OSPF.Network Convergence Duration (sec)` and `OSPF.Network Convergence Activity` as *global*
+   statistics. One object mutated from every partition is exactly what `sim/CONTRACT.md`'s
+   determinism rule forbids us to copy directly - the same reason the LSA sequence counter is per
+   router here (§3 item 1) - so only the per-router pair exists. For a single-area scenario the
+   per-router pair carries the same information (`sim/validation/cases/ospf-convergence.md`), and
+   the reference side's global number is captured and kept with the staging text so the gap is
+   measurable rather than assumed. Closing it needs a partition-safe reduction, not a shared
+   object.
+
+## 7. Issues found against the reference simulator
+
+Numbered, with the measurement behind each one. These are differences between this module and the
+reference model, quantified rather than fixed.
+
+**O-V1. The interface bandwidth is truncated to whole kbit/s on the reference side and not on
+ours.** The reference's IP module reads the connected link's `data rate` in bit/s and stores the
+interface's bandwidth user metric as `(int)(data_rate / 1000)` kbit/s; OSPF then multiplies by
+1000 again before dividing the reference bandwidth by it (spec §5.11, §9.10). Our `ip` module hands
+OSPF the rate in bit/s unchanged. So for a link rate that is **not** a whole number of kbit/s the
+two sides can compute different costs: 1 000 600 bit/s gives the reference
+`floor(1e8 / 1000000) = 100` and us `floor(1e8 / 1000600) = 99`. Every rate of the
+`ospf-convergence` case is a whole number of kbit/s, so the case cannot see it; it is recorded
+here because the smallest scenario that reproduces it is one link with an odd rate, and because
+the fix is one truncation in one place once it is decided which side is right for our product.
+No compared number disagrees today.
