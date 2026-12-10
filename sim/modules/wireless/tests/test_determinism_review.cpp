@@ -232,8 +232,9 @@ std::vector<StationNode> build_stations(Scenario& s, const Shape& shape) {
     return nodes;
 }
 
-std::string run_once(const Shape& shape, std::uint32_t partitions, std::uint32_t threads) {
-    Scenario s(1, partitions, threads);
+std::string run_once(const Shape& shape, std::uint32_t partitions, std::uint32_t threads,
+                     SimTime end_lookahead = SimTime{}) {
+    Scenario s(1, partitions, threads, end_lookahead);
     REQUIRE(add_real_cross_partition_load(s, partitions) == kFillerPairs);
     const std::vector<StationNode> nodes = build_stations(s, shape);
     // The point of the load: for more than one partition the kernel really has cross-partition
@@ -306,6 +307,74 @@ TEST_CASE("an infrastructure BSS is bit-identical over the same sixteen configur
                 report_divergence(reference, got, what.c_str());
             }
         }
+}
+
+TEST_CASE("and it is still bit-identical when the partitions really do run ahead of each other",
+          "[wireless][determinism][review]") {
+    // `NetworkConfig::end_lookahead` defaults to 0, which makes the kernel's `max_run_ahead` 0:
+    // no partition may execute an event later than the earliest event still unexecuted anywhere,
+    // so the partitions walk the simulated time line in LOCKSTEP and a YAWNS window is one
+    // timestamp wide. Every partition sweep in this module so far ran that way, which means it
+    // never exercised the case the conservative algorithm exists for: one partition executing at
+    // time t while another is still behind it. Raising the cap to the filler links' lookahead
+    // lets them genuinely diverge, and the answer still has to be the same bytes.
+    Shape shape;
+    shape.stations = 6;
+    shape.rts = true;
+    shape.seconds = 1.0;
+
+    const std::string reference = run_once(shape, 1, 1);
+    REQUIRE(reference.size() > 10'000);
+    for (const std::uint32_t p : {2u, 4u, 8u})
+        for (const std::uint32_t t : {1u, 4u, 8u}) {
+            const std::string got = run_once(shape, p, t, kFillerDelay);
+            if (got != reference) {
+                const std::string what = "run-ahead partitions=" + std::to_string(p) +
+                                         " threads=" + std::to_string(t);
+                report_divergence(reference, got, what.c_str());
+            }
+        }
+}
+
+TEST_CASE("the run-ahead cap really does change how the run is cut into windows",
+          "[wireless][determinism][review]") {
+    // The flip side of the test above: if the cap changed nothing, that test would be a second
+    // copy of the lockstep one. The observable difference is the WINDOW COUNT. With the cap at
+    // zero every window is one timestamp wide, so there is one window per distinct event time;
+    // with the cap at the links' lookahead a window spans a millisecond of simulated time and
+    // there are orders of magnitude fewer.
+    //
+    // `observed_run_ahead()` is NOT the right probe here and the review learned that the hard
+    // way: it is the high-water mark, taken at each window boundary, of (latest event executed
+    // anywhere) - (earliest event still unexecuted anywhere). In this topology no partition has
+    // an inbound cross-partition chain, so every partition gets the SAME window bound
+    // (`Tmin + cap`) and by the next boundary they have all arrived at it together - the figure
+    // is near zero however wide the windows are. It is a real invariant with the cap at zero,
+    // which is asserted below, and says nothing with the cap raised.
+    Shape shape;
+    shape.stations = 6;
+    shape.seconds = 0.6;
+    std::uint64_t lockstep_windows = 0, ahead_windows = 0;
+    {
+        Scenario s(1, 4, 4, SimTime{});
+        REQUIRE(add_real_cross_partition_load(s, 4) == kFillerPairs);
+        (void)build_stations(s, shape);
+        REQUIRE(s.n().run_until(SimTime::from_seconds(shape.seconds)).has_value());
+        CHECK(s.n().sim().max_run_ahead() == SimTime{});
+        CHECK(s.n().sim().observed_run_ahead() == SimTime{});  // the invariant the cap promises
+        lockstep_windows = s.n().sim().windows_executed();
+    }
+    {
+        Scenario s(1, 4, 4, kFillerDelay);
+        REQUIRE(add_real_cross_partition_load(s, 4) == kFillerPairs);
+        (void)build_stations(s, shape);
+        REQUIRE(s.n().run_until(SimTime::from_seconds(shape.seconds)).has_value());
+        CHECK(s.n().sim().max_run_ahead() == kFillerDelay);
+        ahead_windows = s.n().sim().windows_executed();
+    }
+    REQUIRE(ahead_windows > 0);
+    REQUIRE(lockstep_windows > 0);
+    CHECK(lockstep_windows > 10 * ahead_windows);
 }
 
 TEST_CASE("the order the configurations are run in does not change any of them",

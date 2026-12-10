@@ -400,7 +400,11 @@ void RadioMedium::start_transmission() {
 
     // The receiver group is evaluated here, once, and the per-receiver loop walks it in
     // ChannelRef order, which fixes the order in which equal-time interrupts are posted.
-    const std::vector<ChannelRef> group = shared_->receiver_group(tx_radio, p.start_tx);
+    // A reference, not a copy: the group lives in a std::map node inside WirelessShared, nothing
+    // in the loop below touches `groups_`, and a map node does not move. Copying it cost one
+    // O(group size) allocation per transmission, which in a network with the shipped (infinite)
+    // group thresholds means one per receiver channel in the whole network, per frame.
+    const std::vector<ChannelRef>& group = shared_->receiver_group(tx_radio, p.start_tx);
     for (const ChannelRef& ref : group) {
         const auto rx_index = shared_->radio_of(ref);
         if (!rx_index) continue;

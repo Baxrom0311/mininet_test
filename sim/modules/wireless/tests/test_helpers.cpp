@@ -4,11 +4,13 @@
 
 namespace netlab::wireless::test {
 
-Scenario::Scenario(std::uint64_t seed, std::uint32_t partitions, std::uint32_t threads) {
+Scenario::Scenario(std::uint64_t seed, std::uint32_t partitions, std::uint32_t threads,
+                   SimTime end_lookahead) {
     process::NetworkConfig cfg;
     cfg.seed = seed;
     cfg.partitions = partitions;
     cfg.threads = threads;
+    cfg.end_lookahead = end_lookahead;
     // The whole radio cluster lives in one partition, so no interrupt the medium posts can be
     // refused for want of lookahead; `end_lookahead` only affects op_sim_end, which no wireless
     // model calls.

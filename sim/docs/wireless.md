@@ -235,15 +235,56 @@ RTS/CTS with fragmentation, an infrastructure BSS with beacons and relaying, and
 motion. A fifth test checks the fingerprint is sensitive at all: two seeds differ, the same seed
 twice does not.
 
+`test_determinism_review.cpp` (added by the determinism review) sweeps further: **1, 2, 4 and 8
+partitions against 1, 2, 4 and 8 threads - sixteen configurations - twice over**, once on the
+largest scenario in the module (eight stations, all in motion, RTS/CTS and fragmentation) and once
+on an infrastructure BSS, and its fingerprint covers **every statistic the module registers**: all
+twenty-five local MAC statistics, all four radio statistics, all seven `Wireless LAN` globals, the
+`Traffic Sink` globals of the non-radio load, every MAC's whole sequence of drawn backoffs, every
+receiver's accept/reject split and every transmitter's frame count. It also pins that the order
+the configurations run in changes nothing, and that adding a silent station behind an existing one
+leaves the existing one's draws untouched - the per-stream isolation the house rule asks for.
+All sixteen configurations are byte-identical in both scenarios.
+
 What that sweep can and cannot show must be stated plainly. **Every radio node shares the
 medium's partition**, for netmodel's own reason: the medium holds the receiver groups and
 evaluates propagation delay against positions that change continuously, so splitting it would
-need a lookahead no conservative window can give. A wireless network on its own therefore leaves
-the other partitions empty, and a partition-count sweep over it proves nothing. The test adds
-three `simple_source`/`sink` pairs that spread across whatever partitions exist, so the windows
-genuinely interact and the global statistics genuinely have to be merged from several partitions
-in a defined order. **No radio traffic crosses a partition boundary in any of these runs, because
-the module cannot make it**; that is open item 1.
+need a lookahead no conservative window can give. The radio models now *check* this at INIT and
+report it rather than failing silently (the transmitter reaches the medium with a forced remote
+interrupt, which the kernel refuses across a boundary without saying so at the call site). A
+wireless network on its own therefore leaves the other partitions empty, and a partition-count
+sweep over it proves nothing.
+
+Both determinism tests add filler `simple_source`/`sink` pairs to fix that, and **the shape of
+that load is the whole point**. The first version put each source and its sink in the SAME node,
+which gave the network no cross-partition link at all: no message ever crossed a partition, so
+the sweep never touched the outbox, the message handover, the remote-handle table or the
+cross-partition cancellation rule, and the seven `Wireless LAN` globals the fingerprint compared
+were all written in partition 0. MEASURED with the review's cost harness, three filler pairs over
+a 0.5 s run: with both ends in one node `Simulation::min_cross_lookahead()` is `SimTime::max()` at
+1, 2, 4 and 8 partitions; with the pair split over two nodes it is the declared 1 ms at 2, 4 and
+8 partitions. (The window count is 4752 either way, because `NetworkConfig::end_lookahead`
+defaults to 0 - see below - so the lockstep cap, not the links, was cutting the windows.) Each
+pair is now split; both tests assert that `min_cross_lookahead()` is exactly the declared delay,
+that more than one window ran, and that `late_cancels()` stayed 0, and the fillers' own globals
+are in the fingerprint, so the several-partition merge is actually compared.
+
+**And every partition sweep in this project runs in lockstep unless it says otherwise.**
+`NetworkConfig::end_lookahead` defaults to 0, which makes the kernel's `Config::max_run_ahead` 0,
+which means no partition may execute an event later than the earliest event still unexecuted
+anywhere: the partitions walk the simulated time line together and a YAWNS window is one timestamp
+wide. A sweep run that way cannot catch the reordering the conservative algorithm exists to
+prevent. `test_determinism_review.cpp` therefore runs the sweep a third time with the cap raised to
+the filler links' 1 ms lookahead, and the answer is still the same bytes. MEASURED, 6 stations over
+0.6 s at 4 partitions and 4 threads: **15 511 windows with the cap at 0 against 480 with it at
+1 ms**, a factor of 32 - so the windows really are wider and the partitions really are not in
+lockstep. Note that `Simulation::observed_run_ahead()` is *not* a usable probe for this topology
+and the review wasted a test on finding out: no partition here has an inbound cross-partition
+chain, so every partition gets the same window bound `Tmin + cap` and has reached it by the next
+boundary, which leaves that high-water mark at zero however wide the windows are.
+
+**No radio traffic crosses a partition boundary in any of these runs, because the module cannot
+make it**; that is open item 1.
 
 Mobility does not threaten determinism because a position is a pure function of simulated time:
 `Trajectory::at(t, start)` is linear within a segment, clamped at both ends, and independent of
@@ -259,7 +300,10 @@ moot, which is why that restriction exists rather than being a convenience.
 
 ## 6. Tests (`netlab_wireless_tests`)
 
-52 test cases, 11 626 assertions.
+60 test cases, 11 973 assertions. MEASURED on the shared build machine (32 cores, load average
+40+ from sibling agents, every build at `-O0` because the project sets no `CMAKE_BUILD_TYPE`):
+453 s under GCC 15 + ASan/UBSan and 396 s under Clang 21 + ASan/UBSan, 594 MB and 557 MB peak
+resident. Of that, the review's sixteen-configuration double sweep is about 160 s.
 
 | File | What it establishes |
 |---|---|
@@ -271,7 +315,8 @@ moot, which is why that restriction exists rather than being a convenience.
 | `test_hidden_terminal.cpp` | the senders proved hidden; RTS/CTS lifting the success rate from 0.462 to 0.995; fairness between the two senders; the light-load case where the handshake is only overhead; the CTS reservation to the picosecond |
 | `test_bss.cpp` | beacons on their interval; association and relaying; two BSSs on one channel; the ICI contract the existing `ip` and `arp` modules rely on; the retry-threshold drop statistics |
 | `test_mobility.cpp` | the trajectory as a function of time; the link lost and gained through the measured cliff; the propagation delay following the node |
-| `test_determinism.cpp` | the fingerprint invariant over partitions and threads, with cross-partition load |
+| `test_determinism.cpp` | the fingerprint invariant over partitions and threads, with real cross-partition load (`min_cross_lookahead`, `windows_executed` and `late_cancels` asserted) |
+| `test_determinism_review.cpp` | the same invariant over 1/2/4/8 partitions by 1/2/4/8 threads on the largest scenario and on a BSS, over every statistic the module registers; order independence; per-stream isolation; the receiver group frozen at the first transmission; a radio in the wrong partition reported rather than silently dropped; a `WirelessShared` refused for a second run |
 
 ### 6.1 Saturated throughput against the published analysis
 
@@ -389,6 +434,13 @@ whose results looked wrong and going back to check.
 7. Physical carrier sense is `op_stat_local_read(channel) > threshold`, the threshold coming from
    the attribute `"Packet Reception-Power Threshold"` in dBm converted as `pow(10, dBm/10)/1000`.
    The statistic wire's `"high threshold trigger"` is set to the same value.
+   **The comparison and the conversion are implemented; the wire's high threshold is NOT** - the
+   builder installs the received-power wire with default triggers (rising and falling, no
+   threshold). The determinism review found this. It is not a free fix: `stat_wires_evaluate` ORs
+   its triggers, so adding `high` on top of rising/falling would change nothing, and the
+   reference's own behaviour (presumably rising/falling off and the threshold alone) was not
+   measured. The consequence is in the cost section: every power change at every receiver in the
+   group wakes that node's MAC, whether or not it is anywhere near able to decode. Open item 17.
 8. Frame and PLCP sizes in bits: ACK 112, CTS 112, RTS 160, BAR 192, BA 1216, MPDU header 224,
    QoS MPDU header 240, maximum MSDU 18432, SERVICE+TAIL 22, default PLCP overhead field 57.
 9. Frame-type codes, from the MAC frame-type enumeration: Beacon 0x08, Action 0x0D, BAR 0x18, BA 0x19,
@@ -520,3 +572,123 @@ whose results looked wrong and going back to check.
     is to carry a realistic enterprise topology.
 13. **A collision costs the ACK timeout plus an EIFS here.** Correct per the standard, more than
     Bianchi charges, and unverified against the reference.
+
+The following were added by the determinism/concurrency/cost review (see section 11 for the
+measurements behind 16 and 19).
+
+14. **The receiver group is computed once per transmitter and never recomputed.** `kRxGroupRecompute`
+    is defined and handled and `recompute_groups()` exists, but nothing in the module ever
+    schedules that interrupt and nothing calls that method, so the "calculation start time" and
+    "recomputation interval" of fact 3 are not modelled at all: the group of a transmitter is
+    whatever its geometry said at its FIRST transmission, for the whole run. With the shipped
+    defaults (no distance and no pathloss threshold) the group is every receiver in the network
+    and the freeze is invisible, which is why no test of the module saw it - the mobility tests'
+    distance cliff comes from SNR, not from the group. The moment a scenario sets a threshold and
+    a node moves it matters, in both directions, and
+    `test_determinism_review.cpp` pins both: a station driving from 5 km in to 50 m behind a
+    1000 m group threshold is never heard, and one driving from 50 m out to 5 km keeps being
+    reached. **Both of those tests must be inverted when the recomputation interval is built.**
+15. **A `WirelessShared` belongs to one network and one run.** It holds the radio registry, the
+    receiver-group cache, every receiver's reception state and every receiver's RNG stream, and
+    before the review nothing stopped it being installed into a second network, where all of that
+    would carry over and the second run's answer would depend on the first. `try_install` now
+    refuses it and names the reason, `install` reports the refusal on the network, and `reset()`
+    is the deliberate way to reuse the object.
+16. **The medium does O(N) work per transmission with no spatial pruning in the shipped defaults.**
+    `PipelineDefaults` leaves the closure range, the group distance threshold and the group
+    pathloss threshold all at infinity, so every transmission fans out to every receiver channel
+    in the network however far away it is: a deep packet copy, a `std::map` insertion, two remote
+    interrupts, two received-power samples and two statistic-wire interrupts into that node's MAC
+    per (transmitter, receiver) pair. Total work is therefore quadratic in the station count at
+    fixed per-station offered load. A scenario that wants a large network must set
+    `PipelineDefaults::max_range_m` or a group threshold itself - and open item 14 then applies.
+17. **The received-power wire's high threshold trigger is not set** (fact 7). The MAC's own
+    comparison against the dBm-derived threshold is implemented and tested; the wire that wakes it
+    fires on every rising and falling edge instead. This is what makes the per-pair MAC
+    invocations of item 16 happen at all. Fixing it needs the reference's own trigger
+    configuration measured first, because `stat_wires_evaluate` ORs its triggers and simply adding
+    the threshold would change nothing.
+18. **`Network::errors()` is ordered by arrival, not deterministically** (a pre-existing `process`
+    property, not this module's). Errors are appended under a mutex from whichever partition
+    raised them, so with more than one partition their ORDER depends on the threads. Both
+    determinism tests only ever assert the list is empty, and the review's fingerprint records
+    only its size, which is safe; a future test that indexes into it would be flaky under threads.
+19. **Nothing in this tree is ever built optimised.** `sim/CMakeLists.txt` sets no
+    `CMAKE_BUILD_TYPE` and adds no `-O` flag, so every ctest timing and every cost figure in this
+    document and in the module's history is `-O0`, with ASan/UBSan on top by default. The review
+    measured the cost on a separate `-DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF` build to
+    get a figure that means anything; the project has no such configuration of its own.
+
+## 11. Cost, measured
+
+Every figure here is MEASURED by a standalone harness
+(`wlcost.cpp`, kept outside the repository because it reads the wall clock and `/proc/self/statm`,
+which no part of the module may do) linked against a
+`-DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF` build of the libraries. That configuration is
+not one the project has: `sim/CMakeLists.txt` sets no build type and adds no `-O` flag, so every
+ctest timing in this repository is `-O0` with ASan/UBSan on top (open item 19). The machine was
+shared with other agents at a load average above 40 throughout, so wall times are a floor, not a
+benchmark; the event, reception, sample and memory counts are exact and load-independent.
+
+**Node scaling at fixed per-station offered load.** An ad-hoc ring of radius 40 m, every station
+sending one 8000-bit MSDU every 5 ms to its neighbour at 11 Mbit/s, 1 s of simulated time:
+
+| stations | events | events/s | transmissions | receptions begun | MSDUs delivered | statistic samples | resident growth |
+|---|---|---|---|---|---|---|---|
+| 2 | 16 763 | 4.3 M | 979 | 1 958 | 359 | 22 434 | 1.1 MB |
+| 4 | 38 568 | 3.8 M | 1 347 | 5 388 | 645 | 58 598 | 1.6 MB |
+| 8 | 70 701 | 3.0 M | 1 366 | 10 928 | 617 | 108 281 | 2.9 MB |
+| 16 | 143 122 | 2.6 M | 1 492 | 23 872 | 680 | 217 476 | 4.9 MB |
+| 32 | 315 759 | 1.6 M | 1 801 | 57 632 | 832 | 443 791 | 9.9 MB |
+| 64 | 731 907 | 1.9 M | 2 259 | 144 576 | 1 024 | 929 219 | 19.8 MB |
+
+**Receptions begun is exactly `stations x transmissions` at every size**, and events per
+transmission goes 17, 29, 52, 96, 175, 324 - about `5N`. That is the shape of open item 16: with
+the shipped defaults nothing is pruned by distance, so every frame costs four events per other
+station (two reception boundaries and two statistic-wire interrupts into that station's MAC),
+one deep packet copy and one `std::map` insertion, however far away that station is. Total work
+is linear in the station count per frame, i.e. quadratic in the station count at fixed
+per-station load; here the medium saturates before that shows in the total, which is why the
+transmission count barely moves.
+
+**The cost is paid whether or not anybody can decode.** The same ring spread over 4 km: at 8
+stations, 1 257 transmissions produce 10 056 receptions, 55 181 events and **zero** delivered
+MSDUs - no station is within range of the one it addresses, and the full fanout is paid anyway. At
+32 stations over 4 km: 4 869 transmissions, 155 808 receptions, 698 800 events, 1 694 MSDUs.
+
+**Doubling the offered load.** Eight stations, interarrival from 20 ms down to 1.25 ms:
+transmissions stay flat at 1 108, 1 375, 1 366, 1 365, 1 365 and delivered MSDUs at 360, 621, 617,
+630, 630, while events grow only from 51 711 to 83 795. The medium saturates and the surplus
+becomes queue depth rather than work, which is the right behaviour - but see the next paragraph
+for where the surplus goes.
+
+**Two things grow without bound with the length of the run.** With `Buffer Size` at its shipped
+default of 0, which this module documents as "unlimited", an overloaded station's higher-layer
+queue grows for ever. MEASURED, eight stations at a 0.2 ms interarrival (about sixty times the
+carried rate), resident growth against simulated time: 10.6 MB at 1 s, 35.4 MB at 2 s, 56.3 MB at
+4 s, 117.1 MB at 8 s - about 15 MB per simulated second, linear, with no asymptote. Part of that
+is the statistics: `op_stat_write` appends every sample to an in-memory vector and the module
+writes an impulse PAIR for most of them, so the 8 s run holds 2 471 259 samples. Both are design
+choices of the layers below, not bugs, but a long or overloaded wireless run needs a finite
+`Buffer Size` and a results sink. `WlanMac::drawn_backoffs_`, a `std::vector<double>` that exists
+only for the tests to read, also grows one entry per backoff draw for the whole run (about 96 KB
+per station in the 8 s run); it belongs behind a build flag or a bounded ring.
+
+**Memory per node.** At 64 stations the run grew resident by 19.8 MB, i.e. about 310 KB per
+station per simulated second, of which 929 219 statistic samples at 16 bytes account for 14.9 MB.
+Static per-node cost is small: two `RadioRegistration`s, one `RxState` and one `rng::Rng`. There is
+no per-pair state: `RxState::active` and `RxState::inbox` hold only receptions in flight, which is
+bounded by the number of concurrent transmissions and not by the station count squared.
+
+**One allocation removed.** `RadioMedium::start_transmission` copied the cached receiver group
+into a local vector on every transmission - one allocation of O(number of receiver channels in the
+network) per frame. It now takes a reference, which is safe because the group lives in a
+`std::map` node and nothing in the fan-out loop touches `groups_`. Behaviour is unchanged to the
+event: the 64-station run executes 731 907 events before and after. The wall-clock effect is below
+the noise of this machine, so no speedup is claimed.
+
+**Suite cost.** `netlab_wireless_tests`: 60 test cases, 11 973 assertions, 453 s under GCC 15 +
+ASan/UBSan and 396 s under Clang 21 + ASan/UBSan, 594 MB and 557 MB peak resident, all at `-O0`.
+The review's own sixteen-configuration sweeps account for about 275 s of that. The target carries
+no `TIMEOUT`, so it runs against ctest's 1500 s default; at 453 s on an already loaded machine
+that is a margin worth keeping an eye on.
