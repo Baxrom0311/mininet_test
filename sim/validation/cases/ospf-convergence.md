@@ -352,8 +352,9 @@ in all ten runs:
 | the first flooded LS Update reaches r1 | 120.0011224 | 120.0010000 | +122.4 µs |
 | r1's cycle closes (two hops away) | 125.0011224 | 125.0010000 | +122.4 µs |
 
-So **r2's cycle is exact on both sides** - it opens at the interface event and closes one SPF delay
-later, with no packet in between - and **r1's whole cycle is shifted by 122.4 µs**, which is the
+So **r2's cycle is exact on both sides** - it opens at r2's own interface event and closes one SPF
+delay later, so no propagation and no serialisation enters either end of it - and **r1's whole
+cycle is shifted by 122.4 µs**, which is the
 serialisation of the frame that carries the first flooded update on l12 (122.4 µs is 1224 bits at
 that link's 10 Mbit/s; the breakdown of the 608-bit OSPF packet plus the reference's IP and
 link-layer overhead into those 1224 bits has not been measured). The shift lands on the cycle's
