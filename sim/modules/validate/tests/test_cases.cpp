@@ -17,6 +17,8 @@
 #include "netlab/validate/reference.hpp"
 #include "netlab/validate/runner.hpp"
 
+#include "case_rip_convergence.hpp"
+
 using namespace netlab;
 using namespace netlab::validate;
 using Catch::Matchers::WithinRel;
@@ -55,6 +57,64 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["s0.mac|Ethcoax.Load (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
         out["s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
         out["s0.mac|Ethcoax.Transmission Attempts|mean"] = 1.0;
+    } else if (c.id == "rip-convergence") {
+        // Recomputed here from the parameters by a route that does not call the case's own
+        // helpers: a line of R routers, link k (1-based) joining r(k-1) and r(k), link `broken`
+        // failed. Everything below is integer arithmetic.
+        const auto routers = static_cast<int>(p.at("routers"));
+        const auto broken = static_cast<int>(p.at("break_link"));
+        const double window = c.duration_s - c.warmup_s;
+        const double rounds = window / p.at("update_interval_s");
+        // The hop count router i holds for link k before the break, and after it.
+        const auto pre = [&](int i, int k) {
+            if (i == k - 1 || i == k) return 0.0;
+            return i < k - 1 ? static_cast<double>(k - 1 - i) : static_cast<double>(i - k);
+        };
+        const auto post = [&](int i, int k) {
+            if (k == broken) return kRipAbsentMetric;                   // the failed link itself
+            if ((i < broken) != (k < broken)) return kRipAbsentMetric;  // across the partition
+            return pre(i, k);
+        };
+        // How many interfaces router i has (1 at the two ends, 2 inside), how many of them still
+        // carry traffic, and how many entries its post-break route table holds.
+        const auto ifaces = [&](int i) { return (i >= 1 ? 1 : 0) + (i + 1 <= routers - 1 ? 1 : 0); };
+        const auto live = [&](int i) {
+            int n = 0;
+            if (i >= 1 && i != broken) ++n;
+            if (i + 1 <= routers - 1 && i + 1 != broken) ++n;
+            return n;
+        };
+        const auto entries = [&](int i) {
+            int n = ifaces(i);  // a connected entry always stays, poisoned or not
+            for (int k = 1; k <= routers - 1; ++k) {
+                if (k == i || k == i + 1) continue;  // already counted as connected
+                if (post(i, k) != kRipAbsentMetric) ++n;
+            }
+            return n;
+        };
+        const auto bits = [&](int e) { return 32.0 + 160.0 * static_cast<double>(e); };
+        double sent = 0, recv = 0;
+        for (int i = 0; i < routers; ++i) sent += static_cast<double>(ifaces(i)) * bits(entries(i));
+        for (int k = 1; k <= routers - 1; ++k) {
+            if (k == broken) continue;
+            recv += bits(entries(k - 1)) + bits(entries(k));
+        }
+        out["(global)|RIP.Traffic Sent (bits/sec)|sum-per-time"] = sent * rounds / window;
+        out["(global)|RIP.Traffic Received (bits/sec)|sum-per-time"] = recv * rounds / window;
+        for (int i : {0, 1, 3})
+            out["r" + std::to_string(i) + ".rip|RIP.Traffic Sent (packets/sec)|sum"] =
+                static_cast<double>(ifaces(i)) * rounds;
+        for (int i : {0, 4})
+            out["r" + std::to_string(i) + ".rip|RIP.Traffic Received (packets/sec)|sum"] =
+                static_cast<double>(live(i)) * rounds;
+        for (int i = 0; i < routers; ++i)
+            for (int k = 1; k <= routers - 1; ++k) {
+                const std::string prefix = "192.0." + std::to_string(k) + ".0/24";
+                out["r" + std::to_string(i) + ".ip|Harness.FIB metric " + prefix + " (pre-break)|last"] =
+                    pre(i, k);
+                out["r" + std::to_string(i) + ".ip|Harness.FIB metric " + prefix + " (post-break)|last"] =
+                    post(i, k);
+            }
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -86,7 +146,8 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
     std::vector<std::string> ids;
     for (const auto& c : cat.all()) ids.push_back(c.id);
     CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "ip-forward-chain",
-                                          "mm1-queue", "ptp-link-throughput-delay", "tcp-transfer"});
+                                          "mm1-queue", "ptp-link-throughput-delay", "rip-convergence",
+                                          "tcp-transfer"});
     std::size_t ready = 0, pending = 0;
     for (const auto& c : cat.all()) {
         INFO(c.id);
@@ -124,7 +185,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 4);
+    CHECK(ready == 5);
     CHECK(pending == 2);
     CHECK(cat.find("no-such-case") == nullptr);
 }
@@ -145,7 +206,8 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
         }
     }
     CHECK(runners.names() ==
-          std::vector<std::string>{"aloha-bus", "eth-coax-bus", "mm1-queue", "nlm", "ptp-link"});
+          std::vector<std::string>{"aloha-bus", "eth-coax-bus", "mm1-queue", "nlm", "ptp-link",
+                                   "rip-convergence"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -171,7 +233,7 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 12);
+    CHECK(checked == 59);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",
