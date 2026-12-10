@@ -290,3 +290,139 @@ TEST_CASE("the mapping refuses rather than guesses", "[validate][rtable]") {
         CHECK_FALSE(add_rtable_samples(c, *r, RtableMapping{}, out).has_value());
     }
 }
+
+// ---- the install-time channel -------------------------------------------------------------------
+// The same export, reduced the other way: the latest InsertTime over the rows one protocol owns,
+// which is the instant that node's table last changed.
+namespace {
+
+// table_case() plus one install-time statistic per node, for the pre-break snapshot only - the
+// shape rip-convergence has, and the reason the mapping must tolerate a file whose snapshot it
+// declares nothing for.
+ValidationCase time_case() {
+    ValidationCase c = table_case();
+    for (const char* node : {"r0", "r1"}) {
+        StatTarget t;
+        t.key = StatKey{std::string(node) + ".ip", "Harness.RIP convergence time (pre-break)",
+                        Reduction::Last};
+        t.title = "converged at";
+        t.unit = "s";
+        t.band = EquivalenceBand{.absolute = 2.5};
+        t.derived = true;
+        t.comment = "fixture";
+        c.stats.push_back(t);
+    }
+    return c;
+}
+
+// Both routers hold RIP rows, and r0 holds TWO of them at different times, so that a mapping
+// which took the last row rather than the latest time would be caught.
+std::string two_rip_rows_doc(const std::string& snapshot = "pre-break",
+                             const std::string& seed = "1001") {
+    const std::string r0 = row("192.0.1.0/24", "0", "Direct", "192.0.1.1", "IF1", "0.000") +
+                           row("192.0.2.0/24", "1", "RIP", "192.0.1.2", "IF1", "8.412") +
+                           row("192.0.3.0/24", "2", "RIP", "192.0.1.2", "IF1", "6.250");
+    const std::string r1 = row("192.0.1.0/24", "0", "Direct", "192.0.1.2", "IF0", "0.000") +
+                           row("192.0.3.0/24", "1", "RIP", "192.0.2.2", "IF1", "7.125");
+    return document(snapshot, seed, r0, 3, r1, 2);
+}
+
+}  // namespace
+
+TEST_CASE("an install-time statistic is the LATEST install time of the protocol's rows",
+          "[validate][rtable]") {
+    const ValidationCase c = time_case();
+    auto r = parse_rtable_export(two_rip_rows_doc());
+    REQUIRE(r.has_value());
+    ReferenceSet out;
+    out.case_id = c.id;
+    out.kind = ReferenceKind::Opnet;
+    auto n = add_rtable_time_samples(c, *r, RtableTimeMapping{}, out);
+    REQUIRE(n.has_value());
+    CHECK(*n == 2);
+
+    const auto value = [&](const char* node) {
+        const ReferenceEntry* e =
+            out.find(std::string(node) + ".ip|Harness.RIP convergence time (pre-break)|last");
+        REQUIRE(e != nullptr);
+        REQUIRE(e->samples.size() == 1);
+        CHECK(e->samples.front().first == 1001);
+        return e->samples.front().second;
+    };
+    // 8.412 and not 6.250: the latest of r0's two RIP rows, though the 6.250 row is the last one
+    // in the table. A Direct row at 0.000 is not RIP and never drags the answer to zero.
+    CHECK(value("r0") == 8.412);
+    CHECK(value("r1") == 7.125);
+
+    // A second seed appends rather than replaces, as the metric channel does.
+    auto r2 = parse_rtable_export(two_rip_rows_doc("pre-break", "1002"));
+    REQUIRE(r2.has_value());
+    REQUIRE(add_rtable_time_samples(c, *r2, RtableTimeMapping{}, out).has_value());
+    const ReferenceEntry* e = out.find("r0.ip|Harness.RIP convergence time (pre-break)|last");
+    REQUIRE(e != nullptr);
+    CHECK(e->samples.size() == 2);
+}
+
+TEST_CASE("the install-time mapping refuses rather than guesses", "[validate][rtable]") {
+    const ValidationCase c = time_case();
+    ReferenceSet out;
+
+    SECTION("a snapshot the case declares no install time for adds nothing, without an error") {
+        // post-break IS a snapshot of this case (the metric statistics name it), but no install
+        // time is declared for it. That is not an error: after a partition a router can hold no
+        // route of the protocol at all, and the case is entitled to ask for the time from one
+        // snapshot only. The driver is what notices a case that never matches anywhere.
+        auto r = parse_rtable_export(two_rip_rows_doc("post-break", "1001"));
+        REQUIRE(r.has_value());
+        auto n = add_rtable_time_samples(c, *r, RtableTimeMapping{}, out);
+        REQUIRE(n.has_value());
+        CHECK(*n == 0);
+        CHECK(out.entries.empty());
+    }
+    SECTION("a node with no row of the protocol has no install time, and 0 is not the answer") {
+        // r1 holds only Direct routes here. Reading that as 0 would put a "converged before the
+        // run started" outlier into a timing distribution and pull its mean down.
+        auto r = parse_rtable_export(two_router_doc());
+        REQUIRE(r.has_value());
+        auto n = add_rtable_time_samples(c, *r, RtableTimeMapping{}, out);
+        REQUIRE_FALSE(n.has_value());
+        CHECK(n.error().message.find("r1") != std::string::npos);
+        CHECK(n.error().message.find("no RIP row") != std::string::npos);
+    }
+    SECTION("an install time that is not a number") {
+        std::string doc = two_rip_rows_doc();
+        const auto at = doc.find("<s n=\"InsertTime\">8.412</s>");
+        REQUIRE(at != std::string::npos);
+        doc.replace(at, std::string("<s n=\"InsertTime\">8.412</s>").size(),
+                    "<s n=\"InsertTime\">never</s>");
+        auto r = parse_rtable_export(doc);
+        REQUIRE(r.has_value());
+        auto n = add_rtable_time_samples(c, *r, RtableTimeMapping{}, out);
+        REQUIRE_FALSE(n.has_value());
+        CHECK(n.error().message.find("InsertTime") != std::string::npos);
+    }
+    SECTION("a router the capture missed") {
+        const std::string r0 = row("192.0.2.0/24", "1", "RIP", "192.0.1.2", "IF1", "8.412");
+        auto r = parse_rtable_export(document("pre-break", "1001", r0, 1, "", 0));
+        REQUIRE(r.has_value());
+        auto n = add_rtable_time_samples(c, *r, RtableTimeMapping{}, out);
+        REQUIRE_FALSE(n.has_value());
+        CHECK(n.error().message.find("r1") != std::string::npos);
+    }
+    SECTION("an export captured for another case") {
+        std::string doc = two_rip_rows_doc();
+        const auto at = doc.find("rip-convergence");
+        doc.replace(at, std::string("rip-convergence").size(), "ospf-convergence");
+        auto r = parse_rtable_export(doc);
+        REQUIRE(r.has_value());
+        CHECK_FALSE(add_rtable_time_samples(c, *r, RtableTimeMapping{}, out).has_value());
+    }
+    SECTION("no seed means no replication") {
+        std::string doc = two_rip_rows_doc();
+        const auto at = doc.find("#@seed      1001\n");
+        doc.erase(at, std::string("#@seed      1001\n").size());
+        auto r = parse_rtable_export(doc);
+        REQUIRE(r.has_value());
+        CHECK_FALSE(add_rtable_time_samples(c, *r, RtableTimeMapping{}, out).has_value());
+    }
+}

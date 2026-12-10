@@ -109,7 +109,10 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
                 static_cast<double>(live(i)) * rounds;
         for (int i = 0; i < routers; ++i)
             for (int k = 1; k <= routers - 1; ++k) {
-                const std::string prefix = "192.0." + std::to_string(k) + ".0/24";
+                // The reference numbers its links from ZERO, so link k carries 192.0.(k-1).0/24.
+                // Spelled out here rather than taken from rip_link_prefix(), because this routine
+                // exists to recompute the case by a second route.
+                const std::string prefix = "192.0." + std::to_string(k - 1) + ".0/24";
                 out["r" + std::to_string(i) + ".ip|Harness.FIB metric " + prefix + " (pre-break)|last"] =
                     pre(i, k);
                 out["r" + std::to_string(i) + ".ip|Harness.FIB metric " + prefix + " (post-break)|last"] =
@@ -223,7 +226,15 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
         auto bundle = load_reference_bundle(reference_root(), c.id);
         REQUIRE(bundle.has_value());
         REQUIRE(bundle->analytic.has_value());
-        CHECK(expected.size() == c.stats.size());
+        // Every statistic the case declares either has a closed form recomputed above, or says in
+        // its own comment that it has none. A statistic that quietly fell out of this routine
+        // would be a compared number with nothing independent behind it.
+        CHECK(expected.size() <= c.stats.size());
+        for (const StatTarget& t : c.stats) {
+            INFO(c.id << " / " << t.key.to_string());
+            CHECK((expected.find(t.key.to_string()) != expected.end()) ==
+                  !t.comment.starts_with("no closed form"));
+        }
         for (const auto& [key, value] : expected) {
             INFO(c.id << " / " << key);
             const ReferenceEntry* e = bundle->analytic->find(key);

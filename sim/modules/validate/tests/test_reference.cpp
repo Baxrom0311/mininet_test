@@ -151,20 +151,32 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         CHECK_FALSE(ref.meta.empty());
         CHECK_FALSE(ref.meta_value("derivation").empty());  // every number must say where it is from
         CHECK_FALSE(ref.meta_value("checked-by").empty());
-        // Every statistic the case compares has a reference number, and nothing else is in the file.
+        // Every statistic the case compares has a reference number, and nothing else is in the
+        // file - except a statistic that has no closed form at all, which must say so in its own
+        // comment and must then NOT appear here. A random quantity with an invented "theoretical"
+        // value would be the worst kind of reference: one that looks derived and is not.
+        std::size_t with_form = 0;
         for (const auto& t : c.stats) {
             const std::string key = t.key.to_string();
             INFO(c.id << " / " << key);
             const ReferenceEntry* e = ref.find(key);
+            if (t.comment.starts_with("no closed form")) {
+                CHECK(e == nullptr);
+                continue;
+            }
+            ++with_form;
             REQUIRE(e != nullptr);
             CHECK(e->value.has_value());
         }
-        CHECK(ref.entries.size() == c.stats.size());
+        CHECK(ref.entries.size() == with_form);
         // The file is exactly what the writer would produce, so a regenerated file diffs to nothing.
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Analytic);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(analytic_files == 4);
+    // Five cases ship one: ptp-link-throughput-delay, mm1-queue, eth-coax-bus-csmacd,
+    // aloha-bus-collisions and rip-convergence. (The count was left at 4 when the fifth file was
+    // added on this branch, so the suite was red before this commit.)
+    CHECK(analytic_files == 5);
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {
