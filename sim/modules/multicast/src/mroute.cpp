@@ -57,22 +57,21 @@ RteEntry& MrouteTable::add(RteEntry e, bool wc) {
     if (wc) {
         v_.push_back(std::move(held));
     } else {
-        v_.insert(v_.begin(), std::move(held));
+        v_.push_front(std::move(held));
     }
+    by_id_[raw->id] = raw;
     if (hooks_.convergence) hooks_.convergence(raw->grp_addr);
     return *raw;
 }
 
 RteEntry* MrouteTable::by_id(RteId id) {
-    for (auto& p : v_)
-        if (p->id == id) return p.get();
-    return nullptr;
+    const auto it = by_id_.find(id);
+    return it == by_id_.end() ? nullptr : it->second;
 }
 
 const RteEntry* MrouteTable::by_id(RteId id) const {
-    for (const auto& p : v_)
-        if (p->id == id) return p.get();
-    return nullptr;
+    const auto it = by_id_.find(id);
+    return it == by_id_.end() ? nullptr : it->second;
 }
 
 std::optional<std::size_t> MrouteTable::index_of(RteId id) const {
@@ -146,7 +145,9 @@ bool MrouteTable::remove_at(std::size_t index) {
     if (index >= v_.size()) return false;
     RteEntry& e = *v_[index];
     const netaddr::Ipv4Address grp = e.grp_addr;
+    const RteId id = e.id;
     release(e);
+    by_id_.erase(id);
     v_.erase(v_.begin() + static_cast<std::ptrdiff_t>(index));
     if (hooks_.convergence) hooks_.convergence(grp);
     return true;

@@ -1,5 +1,6 @@
 // The multicast route table: entry classification, the three lookups, insertion order and the
 // oif add/remove rules (spec 14.2, 14.3, 14.8, 14.9).
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -351,4 +352,44 @@ TEST_CASE("an oif refresh keeps the holdtime and the address the record was crea
     CHECK(oif_add(f.table, st, 1, a4("10.0.1.6"), kInfiniteHoldtime, false) == OifAdd::Refreshed);
     CHECK(f.scheduled.empty());
     CHECK(st.find_oif(1)->hold_time == kInfiniteHoldtime);
+}
+
+// The table of a busy RP holds thousands of (S,G) entries, and every forwarded datagram and
+// every timer callback revalidates its entry by id. With `by_id` a full scan and a non-WC entry
+// inserted by shifting the whole vector, both were quadratic: 4000 entries plus 100 lookup
+// passes took ~15 s in this build, where the budget below is 2 s and the indexed table needs
+// well under a tenth of it.
+TEST_CASE("the route table stays usable with thousands of (S,G) entries") {
+    Fixture f;
+    constexpr std::size_t kEntries = 4000;
+    constexpr std::size_t kPasses = 100;
+    std::vector<RteId> ids;
+    ids.reserve(kEntries);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::size_t i = 0; i < kEntries; ++i) {
+        RteEntry e;
+        e.src_addr = Ipv4Address{static_cast<std::uint32_t>(0x0a000000u + i)};
+        e.grp_addr = a4("225.1.1.1");
+        ids.push_back(f.table.add(std::move(e), false).id);
+    }
+    std::size_t found = 0;
+    for (std::size_t pass = 0; pass < kPasses; ++pass) {
+        for (const RteId id : ids) found += f.table.by_id(id) != nullptr ? 1u : 0u;
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+
+    CHECK(found == kEntries * kPasses);
+    CHECK(f.table.size() == kEntries);
+    INFO("elapsed " << seconds << " s");
+    CHECK(seconds < 2.0);
+
+    // The order the lookups depend on is unchanged: the newest non-WC entry is at the head.
+    CHECK(f.table.at(0).id == ids.back());
+    CHECK(f.table.at(kEntries - 1).id == ids.front());
+    // An id is forgotten exactly when its entry goes, and never confused with another.
+    const RteId gone = f.table.at(0).id;
+    CHECK(f.table.remove_at(0));
+    CHECK(f.table.by_id(gone) == nullptr);
+    CHECK(f.table.by_id(ids.front()) == &f.table.at(f.table.size() - 1));
 }

@@ -808,7 +808,7 @@ void PimSm::all_spt_entries_oif_remove(netaddr::Ipv4Address grp, std::int32_t if
         send_join_prune_msg(*e, false);  // a Prune
         // An SG-RPT entry is NEVER deleted here: it carries the (S,G)RPT prune state.
         if (e->rpt_flag) continue;
-        (void)routes_.remove_id(e->id);
+        (void)routes_.remove_at(static_cast<std::size_t>(i));  // the index is in hand
         if (routes_.size() == 0) break;
         --i;
     }
@@ -1787,7 +1787,7 @@ void PimSm::link_fail(std::int32_t iface) {
             (void)oif_remove(routes_, *e, j, false);
         }
         if (!entry_should_be_removed_due_to_failure(*e)) continue;
-        (void)routes_.remove_id(e->id);
+        (void)routes_.remove_at(static_cast<std::size_t>(i));  // the index is in hand
         --i;
     }
     (void)nbrs_.remove_on_ifaces(iface, last);

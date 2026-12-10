@@ -9,7 +9,9 @@
 // removal of other entries; timers never reference an entry by address, only by `RteId`, so no
 // pointer value can reach a result.
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -114,8 +116,11 @@ public:
     bool empty() const { return v_.empty(); }
     RteEntry& at(std::size_t i) { return *v_[i]; }
     const RteEntry& at(std::size_t i) const { return *v_[i]; }
+    // O(log n) through the id index: the forwarding path and every timer callback revalidate
+    // their entry by id, because an intervening call may have removed it.
     RteEntry* by_id(RteId id);
     const RteEntry* by_id(RteId id) const;
+    // A scan, used only by `remove_id`, where erasing the entry costs a scan anyway.
     std::optional<std::size_t> index_of(RteId id) const;
 
     // (a) exact(G, A, wc) -- "the entry with this group, this address and this WC bit", ignoring
@@ -143,7 +148,13 @@ public:
 private:
     void release(RteEntry& e);
 
-    std::vector<std::unique_ptr<RteEntry>> v_;
+    // A deque, because a non-WC entry is inserted at the HEAD (spec 14.9) and the table of a
+    // busy RP holds thousands of (S,G) entries; the order is observable, so nothing else about
+    // the container may change.
+    std::deque<std::unique_ptr<RteEntry>> v_;
+    // id -> entry, so `by_id` is a lookup instead of a scan. An entry's address is stable for as
+    // long as it is in the table (`unique_ptr`), so the pointer is safe to cache here.
+    std::map<RteId, RteEntry*> by_id_;
     MrouteHooks hooks_{};
     RteId next_id_ = 1;
 };
