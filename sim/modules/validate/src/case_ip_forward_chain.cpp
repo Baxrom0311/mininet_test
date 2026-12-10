@@ -4,7 +4,7 @@
 //
 // One constant-bit-rate flow runs h1 -> h2. Every router forwards it on a static route, decrements
 // the TTL and pays one forwarding-CPU service per datagram. The operating point is deliberately
-// well below congestion (about 20 % of a link and 0.05 % of a forwarding CPU), so every compared
+// well below congestion (21 % of a link and 0.05 % of a forwarding CPU), so every compared
 // number has a closed form and the case compares THREE things rather than two: the closed form,
 // the reference simulator and us.
 //

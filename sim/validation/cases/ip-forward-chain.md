@@ -58,6 +58,13 @@ GUI, and never inside this repository.
   different reasons: ours has no forwarding service configured on a host, theirs leaves the host
   model's own default. The evidence that they agree is the delay decomposition itself - the fixed
   part of their end-to-end delay is exactly 4 hops and **3** services, not 5.
+* **The flow's protocol number.** Our generator registers with `ip_encap` under the protocol name
+  `udp`, because our `ip_encap` maps a higher-layer protocol *name* to a fixed protocol number
+  (spec 7.1) and has no equivalent of the reference generator's auto-assigned id. The number
+  reaches the datagram header and nothing else: no compared statistic depends on it, nothing in
+  either scenario demultiplexes on it (there is exactly one flow and one higher layer), and the
+  datagram size is the same either way. It would matter in a case with two flows of different
+  protocols, or with any ACL or QoS classification on protocol.
 * **Their seed.** It changes nothing in this scenario (identical event counts and identical
   numbers over ten seeds), so the ten reference runs are a determinism proof on their side rather
   than ten samples of a distribution. A case whose reference quantity were random would need many
