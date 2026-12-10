@@ -26,10 +26,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "test_helpers.hpp"
@@ -551,6 +553,34 @@ TEST_CASE("a WirelessShared cannot be silently reused for a second run",
     CHECK(shared.transmissions() == 0);
     CHECK(shared.radio_count() == 0);
     CHECK(WirelessShared::try_install(second, shared).has_value());
+}
+
+TEST_CASE("an unvalidated antenna boresight cannot hang the gain lookup",
+          "[wireless][determinism][review][antenna]") {
+    // `AntennaOrientation` is a plain struct and nothing validates it - not `AntennaPattern`,
+    // which only checks the TABLE's angles, not `StationOptions`, not `WlanBuilder::set_antenna`.
+    // The azimuth fold used to subtract 360 in a `while` loop, so a boresight of 1e9 degrees cost
+    // 2.8 million iterations and one of 1e300 never returned at all. Every value must now give a
+    // finite gain from the table, promptly.
+    const AntennaPattern p = AntennaPattern::sector(6.0, 60.0, -20.0);
+    const Position here{0, 0, 0};
+    const Position there{100, 0, 0};
+    const double on_boresight = antenna_gain_db(p, AntennaOrientation{0.0, 0.0}, here, there);
+    CHECK(on_boresight == Catch::Approx(6.0));
+    for (const double az : {360.0, -360.0, 1e9, -1e9, 1e300,
+                            std::numeric_limits<double>::infinity(),
+                            -std::numeric_limits<double>::infinity(),
+                            std::numeric_limits<double>::quiet_NaN()}) {
+        const double g = antenna_gain_db(p, AntennaOrientation{az, 0.0}, here, there);
+        CHECK(std::isfinite(g));
+    }
+    // A full turn is the same direction, so the gain is the boresight gain again.
+    CHECK(antenna_gain_db(p, AntennaOrientation{360.0, 0.0}, here, there) == on_boresight);
+    CHECK(antenna_gain_db(p, AntennaOrientation{-720.0, 0.0}, here, there) == on_boresight);
+    // And a non-finite elevation is read as "on boresight" rather than poisoning the lookup.
+    for (const double el : {std::numeric_limits<double>::infinity(),
+                            std::numeric_limits<double>::quiet_NaN()})
+        CHECK(antenna_gain_db(p, AntennaOrientation{0.0, el}, here, there) == on_boresight);
 }
 
 // ---- the receiver-group cache, which is the one value that survives inside a run -------------

@@ -246,6 +246,16 @@ the configurations run in changes nothing, and that adding a silent station behi
 leaves the existing one's draws untouched - the per-stream isolation the house rule asks for.
 All sixteen configurations are byte-identical in both scenarios.
 
+Per-stream isolation is pinned on both sides of the module. The MAC draws its backoff from
+`op_dist_uniform`, i.e. its own process stream keyed by node and module id, so a station added
+after another cannot move it. The receiver draws its bit errors from
+`WirelessShared::rx_rng(radio)`, keyed by the receiver's registration index: a second listener at
+the same range, drawing just as often, leaves the first listener's accept/reject split exactly
+where it was (112 accepted of 450 either way). That test was verified against a deliberately
+broken build in which `rx_rng` returned one shared generator - which it catches, 132/318 against
+122/328 - because an invariance test that cannot fail proves nothing. Bit identity is claimed for
+one platform only; see open item 19 for how far it reaches and what was measured about it.
+
 What that sweep can and cannot show must be stated plainly. **Every radio node shares the
 medium's partition**, for netmodel's own reason: the medium holds the receiver groups and
 evaluates propagation delay against positions that change continuously, so splitting it would
@@ -574,7 +584,7 @@ whose results looked wrong and going back to check.
     Bianchi charges, and unverified against the reference.
 
 The following were added by the determinism/concurrency/cost review (see section 11 for the
-measurements behind 16 and 20).
+measurements behind 16, 20 and 22).
 
 14. **The receiver group is computed once per transmitter and never recomputed.** `kRxGroupRecompute`
     is defined and handled and `recompute_groups()` exists, but nothing in the module ever
@@ -627,7 +637,21 @@ measurements behind 16 and 20).
     different libm WOULD still move is the recorded value of the SNR and BER statistics
     themselves, which are doubles, so a cross-platform comparison of this module's statistics is
     not bit-for-bit. No test covers a second platform.
-20. **Nothing in this tree is ever built optimised.** `sim/CMakeLists.txt` sets no
+20. **The antenna-pattern lookup is O(table size) with a transcendental call per candidate.**
+    After the review's caching it is one `cos` and one `acos` per candidate per lookup, twice per
+    (transmitter, receiver) pair per frame, which still costs a measured 13x the simulation rate
+    when a 949-point sector pattern is mounted on every station (section 11). The patterns this
+    module can build are regular grids in azimuth and elevation, so an index would make the
+    lookup O(1); a general table needs a spatial index or a cached last answer. Nobody should
+    mount a dense pattern on a large scenario until that exists.
+21. **`AntennaOrientation` is not validated anywhere** - not by `AntennaPattern`, which checks
+    only the table's own angles, not by `StationOptions`, not by `WlanBuilder::set_antenna`. The
+    review found that the azimuth fold was a `while (deg > 180) deg -= 360` loop, so a boresight
+    of 1e9 degrees cost 2.8 million iterations and one of 1e300 never returned at all (measured:
+    the test was killed after 25 s). It now uses `std::remainder` and reads a non-finite
+    boresight as "on boresight", which is bounded and deterministic but still silent. A validating
+    setter that returns `std::expected` would be better and is not there.
+22. **Nothing in this tree is ever built optimised.** `sim/CMakeLists.txt` sets no
     `CMAKE_BUILD_TYPE` and adds no `-O` flag, so every ctest timing and every cost figure in this
     document and in the module's history is `-O0`, with ASan/UBSan on top by default. The review
     measured the cost on a separate `-DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF` build to
@@ -640,7 +664,7 @@ Every figure here is MEASURED by a standalone harness
 which no part of the module may do) linked against a
 `-DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF` build of the libraries. That configuration is
 not one the project has: `sim/CMakeLists.txt` sets no build type and adds no `-O` flag, so every
-ctest timing in this repository is `-O0` with ASan/UBSan on top (open item 20). The machine was
+ctest timing in this repository is `-O0` with ASan/UBSan on top (open item 22). The machine was
 shared with other agents at a load average above 40 throughout, so wall times are a floor, not a
 benchmark; the event, reception, sample and memory counts are exact and load-independent.
 
@@ -693,6 +717,22 @@ station per simulated second, of which 929 219 statistic samples at 16 bytes acc
 Static per-node cost is small: two `RadioRegistration`s, one `RxState` and one `rng::Rng`. There is
 no per-pair state: `RxState::active` and `RxState::inbox` hold only receptions in flight, which is
 bounded by the number of concurrent transmissions and not by the station count squared.
+
+**The antenna-pattern lookup is the module's one real hot spot, and mounting a pattern used to
+cost a factor of twenty-four.** `AntennaPattern::gain_db` is a linear scan over the whole table
+picking the nearest tabulated direction, and `AntennaPattern::sector` builds 13 elevations x 73
+azimuths = 949 points. The `tagain` and `ragain` stages run it twice per (transmitter, receiver)
+pair per frame. MEASURED, the 8-station ring for 1 s: 3.1 M events/s with no pattern mounted
+against 128 k events/s with the sector pattern on every station - **24x**; at 16 stations,
+1.6 M against 108 k. The scan recomputed the degree-to-radian conversion, `sin` and `cos` of each
+TABLE entry on every candidate of every lookup, which is five transcendental calls per candidate
+for values that are constants of the table. Caching the three of them per point when the table is
+built leaves one `cos` and one `acos`: **2.0x faster** (128 k -> 258 k events/s at 8 stations,
+108 k -> 225 k at 16), and bit-identical - the 8- and 16-station runs execute 71 910 and 178 318
+events before and after, and `gain_db` evaluates the same expression on the same doubles in the
+same order, with `acos` deliberately kept so that which point wins a near-tie is unchanged. The
+remaining 13x against isotropic is the 949 `acos` calls per lookup; removing those needs an index
+over the direction grid, which is open item 20.
 
 **One allocation removed.** `RadioMedium::start_transmission` copied the cached receiver group
 into a local vector on every transmission - one allocation of O(number of receiver channels in the
