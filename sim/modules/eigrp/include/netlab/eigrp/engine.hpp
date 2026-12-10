@@ -9,6 +9,7 @@
 // insertion-order stability for ties (spec 20.7).
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -156,13 +157,24 @@ public:
     int hold_code(std::int32_t intf_index) const {
         return static_cast<int>(ifaces_.num_interfaces()) + static_cast<int>(intf_index);
     }
-    int sia_code(DestId id) const { return kSiaCodeBase + static_cast<int>(id); }
+    // A stuck-in-active timer's self-interrupt code is `kSiaCodeBase` plus a slot number taken
+    // from the live SIA timers, NOT the destination id: ids count every destination ever created
+    // and are never reused (a flapping network consumes them continuously), so a code derived
+    // from one eventually leaves the SIA range, is dispatched as an RTP retransmission and is
+    // swallowed -- after which nothing resolves a destination stuck in active.
+    int sia_code(int slot) const { return kSiaCodeBase + slot; }
+    // The code currently armed for a destination, if it has a timer (tests assert on this).
+    std::optional<int> sia_code_of(DestId id) const;
     int rtp_code(std::int32_t intf_index, std::size_t neighbour_index) const {
         return kRtpCodeBase + static_cast<int>(intf_index) * kRtpCodeStride + static_cast<int>(neighbour_index);
     }
     static constexpr int kSiaCodeBase = 100000;
-    static constexpr int kRtpCodeBase = 200000;
+    static constexpr int kRtpCodeBase = 1'000'000'000;
     static constexpr int kRtpCodeStride = 256;
+    // The slot space is bounded by the destinations simultaneously active, so a disjointness that
+    // holds by construction only needs the ranges to be far enough apart to state it as a fact.
+    static_assert(kRtpCodeBase - kSiaCodeBase > 100'000'000,
+                  "the SIA slot space must exceed any live destination count by a wide margin");
     bool is_hello_code(int code) const {
         return code >= 0 && code < static_cast<int>(ifaces_.num_interfaces());
     }
@@ -327,6 +339,9 @@ private:
     void exclude_active_destinations(Indices& updated) const;
     void arm_sia(std::size_t di);
     void disarm_sia(std::size_t di);
+    // The slot a destination's timer occupies: the one it already holds, or the lowest free one.
+    int sia_slot_acquire(DestId id);
+    void sia_slot_release(DestId id);
     void rtp_enqueue(Neighbour& n, std::int32_t intf_index, OutMessage m);
     void rtp_send_next(Neighbour& n, std::int32_t intf_index);
     void rtp_ack_received(Neighbour& n, std::int32_t intf_index, std::uint32_t ack);
@@ -356,6 +371,9 @@ private:
     std::uint64_t replies_sent_ = 0;
     std::uint64_t hellos_sent_ = 0;
     bool unknown_neighbour_logged_ = false;
+    // Live stuck-in-active timers, slot -> destination (19.10). Ordered, so the lowest free slot
+    // is found by one walk and nothing a result depends on is ordered by a hash.
+    std::map<int, DestId> sia_slots_;
 };
 
 }  // namespace netlab::eigrp

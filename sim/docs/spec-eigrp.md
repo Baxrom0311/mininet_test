@@ -159,6 +159,14 @@ The child owns one flat integer code space, sized by the number of interfaces
 `EIGRPC_HOLD_TIMER_OFFSET` is literally `N`. **VERIFIED** `[eigrp.h]` for the two negative codes,
 `[as.c]` for `EIGRPC_HOLD_TIMER_OFFSET`, `HELLO_CODE`, `HOLD_TIMER_CODE`.
 
+The port's two optional timers need codes of their own, above anything the reference uses:
+`100000 + slot` for a stuck-in-active timer (19.10) and `1 000 000 000 + 256 x interface +
+neighbour` for an RTP retransmission (19.22). The SIA code's `slot` is the lowest free slot of the
+*live* SIA timers, not the destination's id: ids count every destination ever created and are never
+reused, so a code derived from one would eventually leave the SIA range and be dispatched as an RTP
+retransmission, which drops it and leaves the destination stuck in active for good. The slot is
+returned when the timer is disarmed, when it fires, and when its destination is deleted.
+
 Consequence an implementer must copy: **the hold timer code identifies the interface, not the
 neighbour.** When a hold-timer interrupt arrives, the child walks the whole neighbour list of that
 interface and treats as failed every neighbour whose `Evhandle` is no longer pending, plus every

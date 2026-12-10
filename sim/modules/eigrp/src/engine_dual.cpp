@@ -407,6 +407,7 @@ void AsEngine::update_process(std::vector<RouteTlv> tlvs, std::int32_t intf_inde
             if (has_external) {
                 if (tlv.cost >= kInfiniteMetric) continue;
                 fib_route_delete(d, true);
+                disarm_sia(*di);
                 topo_.erase(*di);
                 di.reset();
             }

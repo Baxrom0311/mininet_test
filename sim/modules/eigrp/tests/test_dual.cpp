@@ -230,7 +230,11 @@ TEST_CASE("21.15b the optional SIA timer completes DUAL on its own", "[eigrp][du
     REQUIRE(f.dest("172.16.5.0/24")->status == DestStatus::Active);
     // A timer was armed for this destination (the connected network behind the failed link went
     // active too and has its own). It is copied out, because receiving grows the timer vector.
-    const int want = f.eng->sia_code(f.dest("172.16.5.0/24")->id);
+    const auto code = f.eng->sia_code_of(f.dest("172.16.5.0/24")->id);
+    REQUIRE(code.has_value());
+    CHECK(AsEngine::is_sia_code(*code));
+    CHECK_FALSE(AsEngine::is_rtp_code(*code));
+    const int want = *code;
     std::optional<FakeTimer> sia;
     for (const FakeTimer& t : f.host.timers) {
         if (t.code == want && !t.cancelled) sia = t;
@@ -461,4 +465,73 @@ TEST_CASE("an infinite update withdraws the only route and deletes the destinati
     f.receive(Opcode::Reply, 2, "10.0.2.2", {unreach2});
     CHECK(f.dest("172.16.5.0/24") == nullptr);
     CHECK(f.host.table.find(prefix("172.16.5.0/24")) == f.host.table.end());
+}
+
+TEST_CASE("19.10 the SIA timer's interrupt code is a slot, not the destination id",
+          "[eigrp][dual][timers]") {
+    // Destination ids count every destination ever created and are never reused, so a code
+    // derived from one leaves the SIA range on a flapping network -- after which the interrupt is
+    // dispatched as an RTP retransmission, which drops it, and nothing resolves a destination
+    // stuck in active. The code is a slot taken from the live timers instead.
+    CHECK(AsEngine::is_sia_code(AsEngine::kSiaCodeBase));
+    CHECK(AsEngine::is_sia_code(AsEngine::kRtpCodeBase - 1));
+    CHECK_FALSE(AsEngine::is_sia_code(AsEngine::kRtpCodeBase));
+    CHECK_FALSE(AsEngine::is_rtp_code(AsEngine::kRtpCodeBase - 1));
+    CHECK(AsEngine::is_rtp_code(AsEngine::kRtpCodeBase));
+    CHECK_FALSE(AsEngine::is_sia_code(0));
+    CHECK_FALSE(AsEngine::is_rtp_code(0));
+
+    Deviations dev;
+    dev.sia_timer = true;
+    dev.active_time = 60;
+    Fixture f = three_neighbours(AsConfig{}, dev);
+
+    // Churn the table: every round learns ten destinations and the node failure deletes them, so
+    // the id counter runs well past the number of destinations that are ever live at once.
+    for (int round = 0; round < 30; ++round) {
+        std::vector<RouteTlv> tlvs;
+        for (int i = 0; i < 10; ++i) {
+            tlvs.push_back(Fixture::tlv(std::format("172.20.{}.0", i), 24, "10.0.0.2", 0, 300, 1000, 1));
+        }
+        f.receive(Opcode::Update, 0, "10.0.0.2", tlvs);
+        f.eng->down_node_process();
+        f.eng->node_recover({});
+        f.discover(0, "10.0.0.2");
+        f.discover(1, "10.0.1.2");
+        f.discover(2, "10.0.2.2");
+    }
+    f.receive(Opcode::Update, 0, "10.0.0.2", {Fixture::tlv("172.16.5.0", 24, "10.0.0.2", 0, 300, 1000, 1)});
+    const Destination* d = f.dest("172.16.5.0/24");
+    REQUIRE(d != nullptr);
+    REQUIRE(d->id > 300);  // the ids really did run away from the live count
+    f.eng->link_fail_rec(EventType::LinkFail, 0);
+    REQUIRE(f.dest("172.16.5.0/24")->status == DestStatus::Active);
+
+    const auto code = f.eng->sia_code_of(f.dest("172.16.5.0/24")->id);
+    REQUIRE(code.has_value());
+    CHECK(AsEngine::is_sia_code(*code));
+    // A slot, so it stays next to the base however many destinations have come and gone. With the
+    // code derived from the id this would be kSiaCodeBase + 300-odd and climbing.
+    CHECK(*code - AsEngine::kSiaCodeBase < 8);
+
+    SECTION("the slot goes back when DUAL completes") {
+        const int before = *code;
+        // Every awaited reply arrives, so DUAL completes and the timer is disarmed.
+        f.receive(Opcode::Reply, 1, "10.0.1.2",
+                  {Fixture::tlv("172.16.5.0", 24, "10.0.1.2", 0, 400, 1000, 1)});
+        f.receive(Opcode::Reply, 2, "10.0.2.2",
+                  {Fixture::tlv("172.16.5.0", 24, "10.0.2.2", 0, 500, 1000, 1)});
+        const Destination* done = f.dest("172.16.5.0/24");
+        REQUIRE(done != nullptr);
+        REQUIRE(done->status == DestStatus::Passive);
+        CHECK_FALSE(f.eng->sia_code_of(done->id).has_value());
+        // The next destination to go active takes the slot that was given back.
+        f.receive(Opcode::Update, 1, "10.0.1.2",
+                  {Fixture::tlv("172.17.9.0", 24, "10.0.1.2", 0, 300, 1000, 1)});
+        f.eng->link_fail_rec(EventType::LinkFail, 1);
+        const Destination* next = f.dest("172.17.9.0/24");
+        REQUIRE(next != nullptr);
+        REQUIRE(next->status == DestStatus::Active);
+        CHECK(f.eng->sia_code_of(next->id) == before);
+    }
 }

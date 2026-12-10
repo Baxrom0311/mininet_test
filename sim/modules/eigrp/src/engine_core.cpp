@@ -554,6 +554,7 @@ void AsEngine::dest_delete(Indices deleted) {
         const Destination& d = topo_.at(*i);
         const Ipv4Prefix prefix = d.prefix;
         const SummaryRole role = d.summary_status;
+        disarm_sia(*i);  // its timer and its SIA slot go with it
         topo_.erase(*i);
         // A destination that is deleted because it has no route left must also lose its place
         // in every summary's component list.
@@ -575,11 +576,41 @@ void AsEngine::exclude_active_destinations(Indices& updated) const {
     });
 }
 
+int AsEngine::sia_slot_acquire(DestId id) {
+    for (const auto& [slot, owner] : sia_slots_) {
+        if (owner == id) return slot;  // re-armed: the destination keeps its slot
+    }
+    int slot = 0;
+    for (const auto& [used, owner] : sia_slots_) {  // ordered, so the first gap is the lowest free
+        (void)owner;
+        if (used != slot) break;
+        ++slot;
+    }
+    sia_slots_[slot] = id;
+    return slot;
+}
+
+void AsEngine::sia_slot_release(DestId id) {
+    for (auto it = sia_slots_.begin(); it != sia_slots_.end(); ++it) {
+        if (it->second != id) continue;
+        sia_slots_.erase(it);
+        return;
+    }
+}
+
+std::optional<int> AsEngine::sia_code_of(DestId id) const {
+    for (const auto& [slot, owner] : sia_slots_) {
+        if (owner == id) return sia_code(slot);
+    }
+    return std::nullopt;
+}
+
 void AsEngine::arm_sia(std::size_t di) {
     if (!dev_.sia_timer) return;  // 19.10: no timer at all by default
     Destination& d = topo_.at(di);
     if (d.sia.valid()) host_->cancel(d.sia);
-    d.sia = host_->schedule(host_->now() + SimTime::from_seconds(dev_.active_time), sia_code(d.id));
+    d.sia = host_->schedule(host_->now() + SimTime::from_seconds(dev_.active_time),
+                            sia_code(sia_slot_acquire(d.id)));
 }
 
 void AsEngine::disarm_sia(std::size_t di) {
@@ -588,18 +619,24 @@ void AsEngine::disarm_sia(std::size_t di) {
         host_->cancel(d.sia);
         d.sia = Timer{};
     }
+    sia_slot_release(d.id);  // the slot goes back whether or not a timer was armed
 }
 
 void AsEngine::sia_timeout(int code) {
     // The opt-in stuck-in-active timer (19.10). The destination gives up on every neighbour it
     // is still waiting for: the awaited replies are synthesised as infinite and DUAL completes.
     if (!dev_.sia_timer) return;
-    const auto index = topo_.index_of(static_cast<DestId>(code - kSiaCodeBase));
+    // The timer has fired, so its slot is free again whatever happens next.
+    const auto slot = sia_slots_.find(code - kSiaCodeBase);
+    if (slot == sia_slots_.end()) return;
+    const DestId id = slot->second;
+    sia_slots_.erase(slot);
+    const auto index = topo_.index_of(id);
     if (!index.has_value()) return;
     const std::size_t di = *index;
     Destination& d = topo_.at(di);
-    if (!d.active()) return;
     d.sia = Timer{};
+    if (!d.active()) return;
     Indices replied, updated, deleted;
     for (int k = 0; k < d.query_count; ++k) {
         Route synth;
