@@ -210,8 +210,13 @@ private:
 // and the module. Written before the run and read-only while it runs, so nothing about it can
 // vary with the partition or thread count. `clear_atm_setups` drops every entry, which a test
 // that builds a second network in the same process calls first.
-void set_switch_setup(const process::Network& net, process::ObjId module, SwitchSetup setup);
-void set_host_setup(const process::Network& net, process::ObjId module, HostSetup setup);
+//
+// The network half of the key is an epoch stamped into the network's own simulation attributes,
+// not its address: an address can be recycled, and a network built where a destroyed one used to
+// live would otherwise find the dead one's entries and adopt a configuration that was never
+// installed for it. Writing takes a non-const `Network&` for exactly that reason.
+void set_switch_setup(process::Network& net, process::ObjId module, SwitchSetup setup);
+void set_host_setup(process::Network& net, process::ObjId module, HostSetup setup);
 const SwitchSetup* switch_setup_of(const process::Network& net, process::ObjId module);
 const HostSetup* host_setup_of(const process::Network& net, process::ObjId module);
 void clear_atm_setups();

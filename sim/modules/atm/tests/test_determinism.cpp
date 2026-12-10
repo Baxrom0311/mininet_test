@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <format>
+#include <new>
 #include <set>
 #include <string>
 #include <string_view>
@@ -341,6 +342,56 @@ sink dst
     const std::uint64_t one = with_delay(1);
     CHECK(one > 300);
     CHECK(with_delay(2) == one);
+    clear_atm_setups();
+}
+
+TEST_CASE("a network built where a destroyed one used to live does not inherit its setups") {
+    // The setup registry used to be keyed by the network's ADDRESS. A network destroyed without
+    // `clear_atm_setups_for` - which only `Scenario`'s destructor calls, not `AtmBuilder`'s -
+    // left its entries in a process-global map, and a later network at the same address found
+    // them: a module whose own setup had never been installed silently adopted a dead scenario's
+    // ports, cross-connects, policers and weights.
+    //
+    // Placement-new into one buffer makes the two networks share an address with certainty rather
+    // than hoping the allocator reuses the block, so this is a deterministic reproduction and not
+    // an allocator-dependent one.
+    clear_atm_setups();
+    alignas(process::Network) static unsigned char storage[sizeof(process::Network)];
+    void* const slot = static_cast<void*>(storage);
+
+    process::ObjId first_module = process::kInvalidObjId;
+    {
+        auto* a = new (slot) process::Network(process::NetworkConfig{});
+        AtmBuilder b(*a);
+        SwitchNode sw = b.add_switch("gone", 4, SwitchOptions{}, 0);
+        REQUIRE(sw.module != process::kInvalidObjId);
+        REQUIRE(b.add_cross_connect(sw, 0, 1, 40, 1, 2, 140, ServiceCategory::Cbr) >= 0);
+        b.commit();
+        first_module = sw.module;
+        REQUIRE(switch_setup_of(*a, first_module) != nullptr);
+        // Deliberately NOT cleared: that is the mistake being guarded against.
+        a->~Network();
+    }
+
+    auto* b2 = new (slot) process::Network(process::NetworkConfig{});
+    register_models(*b2);
+    // The same build order, so this module gets the same objid the dead switch had.
+    process::ModuleAttrs attrs;
+    attrs.process_model = std::string(model::atm_switch);
+    const auto node = b2->add_node("fresh", 0);
+    REQUIRE(node.has_value());
+    const auto mod = b2->add_module(*node, "ATM_switch", process::ModuleKind::Processor, attrs);
+    REQUIRE(mod.has_value());
+    REQUIRE(*mod == first_module);
+
+    // Nothing was ever registered for THIS network, so the lookup must miss.
+    CHECK(switch_setup_of(*b2, *mod) == nullptr);
+    (void)b2->run_until(SimTime::from_ms(1));
+    const AtmSwitchProcess* p = switch_process_of(*b2, *mod);
+    REQUIRE(p != nullptr);
+    // And the switch must have no ports and no connections, not the dead scenario's four.
+    CHECK(p->fabric().port_count() == 0);
+    b2->~Network();
     clear_atm_setups();
 }
 

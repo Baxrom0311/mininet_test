@@ -768,7 +768,14 @@ Said as plainly as what is.
     still 1.7x worse than serial: an ATM scenario of this shape is a narrow chain, about a
     hundred events per window spread over eight partitions, and there is not enough width for
     threads to pay for their barriers. Partitioning this module buys determinism coverage, not
-    speed. A wide scenario - many independent host pairs - was not measured.
+    speed. A wide scenario - many independent host pairs - was not measured. The concrete thing
+    to do about it: **this module never calls `op_sim_end`** (checked - there is no call anywhere
+    in it, where the reference's switch does call it, for an invalid buffer priority scheme), so
+    the run-ahead cap is paying for a guarantee the module does not use. A scenario builder may
+    set `end_lookahead` to its smallest cross-partition stream delay and lose nothing; the
+    determinism tests in section 13.1 do exactly that, at 1, 50 and 100 µs, and the answers do
+    not move. Whether to make that the module's default is a decision for whoever owns
+    `process::NetworkConfig`, not for this module's reviewer.
 22. **`AtmSwitchProcess::arrival_time_` grows with the cells in the switch and is keyed by packet
     id.** The entry is erased when the cell's last bit leaves, so the map is bounded by the cells
     inside the switch - but a cell still queued when the run ends leaves its entry behind, and
