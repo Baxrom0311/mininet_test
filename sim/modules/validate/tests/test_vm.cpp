@@ -288,13 +288,18 @@ TEST_CASE("the whole capture path works against a test double of the scripts", "
     const VmOptions o = fake_options(sandbox);
     const auto reference_root = sandbox / "reference";
 
-    // A real case, with the reference scenario name filled in (the shipped cases have none yet,
-    // because the scenario does not exist on the reference side).
+    // A real case, with the reference scenario name replaced by this test's own: the shipped
+    // single-server-queue case now names the scenario its real capture ran against, and a test
+    // double must not be reached under that name.
     const CaseCatalogue cat = builtin_cases();
     const ValidationCase* base = cat.find("mm1-queue");
     REQUIRE(base != nullptr);
     ValidationCase c = *base;
     c.opnet_scenario = "demo-mm1";
+    // The shipped case names a probe file, which is the other way to select statistics and the one
+    // its real capture uses; this test drives the record-every-global-statistic path instead, and
+    // the two are mutually exclusive (a SECTION below is exactly that refusal).
+    c.opnet_probe.clear();
     c.opnet_record_gstats = true;  // how the run is told to record anything at all
     // Six runs, and NOT six consecutive seeds: a case with a reference scenario and five or more
     // seeds on one arithmetic ladder is refused by ValidationCase::validate() (the lattice of
@@ -347,7 +352,8 @@ TEST_CASE("the whole capture path works against a test double of the scripts", "
     CHECK(bundle->best_for("srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean")->kind == ReferenceKind::Opnet);
 
     SECTION("a case without a reference scenario says so instead of guessing one") {
-        ValidationCase no_scenario = *base;
+        ValidationCase no_scenario = c;
+        no_scenario.opnet_scenario.clear();
         auto r = capture_reference(no_scenario, reference_root, o);
         REQUIRE_FALSE(r.has_value());
         INFO(r.error().message);

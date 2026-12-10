@@ -26,7 +26,8 @@ esac
 # measured to abort when asked for every vector; the double refuses it too.
 case "$patterns" in
   "") echo "fake fetch: a vector_data export needs -vector_patterns" >&2; exit 64 ;;
-  *"Traffic Sink"*) ;;
+  *"Traffic Sink"*) ;;      # the sink statistics of every case that uses this double
+  *"Generator."*) ;;        # and the source ones the single-server-queue case added
   *) echo "fake fetch: unexpected patterns '$patterns'" >&2; exit 64 ;;
 esac
 
@@ -35,6 +36,8 @@ off=$(( (seed % 5) - 2 ))
 delay=$(awk -v o="$off" 'BEGIN { printf "%.12g", 0.4276666666666667 * (1 + o / 1000.0) }')
 bits=$(awk -v o="$off" -v d="$duration" 'BEGIN { printf "%.12g", 7200 * (1 + o / 1000.0) * (d - 200) }')
 pkts=$(awk -v o="$off" -v d="$duration" 'BEGIN { printf "%.12g", 7.03125 * (1 + o / 1000.0) * (d - 200) }')
+iat=$(awk -v o="$off" 'BEGIN { printf "%.17g", 0.14222222222222222 * (1 - o / 1000.0) }')
+size=$(awk -v o="$off" 'BEGIN { printf "%.17g", 1024.5000813802071 * (1 + o / 1000.0) }')
 
 mkdir -p "$(dirname -- "$out_file")" || exit 1
 {
@@ -58,6 +61,14 @@ mkdir -p "$(dirname -- "$out_file")" || exit 1
     printf 'Number of values\t%s\n' "$4"
     printf 'Sim time\tValue\n'
   }
+  # The source's two per-draw statistics, which the single-server-queue case compares so that the
+  # arrival process and the size distribution are pinned on both sides and not only their effect.
+  preamble 'top.srv.gen.Generator.Packet Interarrival Time (secs)' gen \
+           'Generator.Packet Interarrival Time (secs)' 2
+  printf '300\t%s\n1900\t%s\n' "$iat" "$iat"
+  preamble 'top.srv.gen.Generator.Packet Size (bits)' gen \
+           'Generator.Packet Size (bits)' 2
+  printf '300\t%s\n1900\t%s\n' "$size" "$size"
   preamble 'top.srv.sink.Traffic Sink.End-to-End Delay (seconds)' sink \
            'Traffic Sink.End-to-End Delay (seconds)' 2
   printf '300\t%s\n1900\t%s\n' "$delay" "$delay"

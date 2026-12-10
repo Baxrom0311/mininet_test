@@ -201,7 +201,9 @@ kernel's external source, so at the end time every model event runs before endsi
 
 * **Packet streams** (`nd_packet_stream` records in `.nd.m`: `src stream [i]`, `dest stream [j]`)
   connect `src module / src index -> dest module / dest index` with a `delay` and an interrupt
-  method. `op_pk_send` schedules a stream interrupt at `now + delay`; `op_pk_send_delayed` adds an
+  method. **The `delay` is ours and not theirs** - see issue P-V1 in section 14: a stream object of
+  the reference carries no delay attribute at all, and a delay there is a property of the sending
+  call. `op_pk_send` schedules a stream interrupt at `now + delay`; `op_pk_send_delayed` adds an
   extra delay; `op_pk_send_forced` (or a stream whose method is *forced*) invokes the destination
   **immediately, nested inside the current event**, ignoring the delay; `op_pk_send_quiet` places
   the packet in the destination's input stream without an interrupt — with a zero total delay the
@@ -459,3 +461,44 @@ than the lookahead being refused deterministically while the event still fires.
   indices) are what a heap would lose.
 * Event ordering within one time is the kernel key `(time, priority, source, seq)`, i.e. FIFO per
   source rather than globally; accepted per `CONTRACT.md`.
+
+## 14. Open items from the validation captures
+
+**P-V1. A packet stream of ours has a `delay` attribute; a packet stream of the reference has
+none.** Found 2026-12-10 while building the reference scenario for the validation case `mm1-queue`
+(`sim/validation/cases/mm1-queue.md`, `sim/docs/validation.md` section 18), and it is a difference
+in the *model format*, not in a number.
+
+MEASURED, by having the reference simulator write out the code that recreates an installed node
+model and reading the stream objects in it: the complete attribute set of a packet stream there is
+
+    name, src stream, dest stream, color, intrpt method, src module, dest module, path
+
+There is no `delay`, in that generated code or anywhere in the node-domain attribute documentation
+of the installation. A delay on a transfer is a property of the **sending call**
+(`op_pk_send_delayed` takes one) and of nothing else, so no scenario can put a delay on a stream and
+no process model can read one back. Our `process::StreamAttrs::delay`, the `"delay"` attribute
+`Network::add_stream` writes onto the stream object, and the "with a `delay`" in section 4 above are
+therefore an extension of ours.
+
+Why it exists: the conservative parallel kernel needs a positive lookahead on any stream whose
+endpoints are in different partitions (`Simulation::connect` returns `ZeroLookahead` otherwise), and
+a module graph is cut along streams. So the attribute is doing a partitioning job, not a modelling
+one.
+
+Why it is not simply deleted: a cross-partition stream has to declare *some* lookahead, and the
+delay attribute is where our builders put it. What this issue records is that the quantity must
+never be used as a model parameter, because a scenario on the reference side cannot carry it - the
+`mm1-queue` case had a 1 ms stream delay that was 0.23 % of its compared sojourn time and had no
+counterpart at all on the other side, and it is now 1 ps, the smallest positive value `SimTime`
+holds, which is all the kernel needs. Two directions a fix could take, neither done here:
+
+* express the lookahead as what it is - a per-stream (or per-partition-edge) lookahead field that is
+  not an attribute of the modelled stream, and keep `op_pk_send_delayed` as the only way a model
+  delays a transfer; or
+* keep the attribute and have `Network::add_stream` refuse a cross-partition stream whose delay was
+  not declared as a lookahead, so that a model parameter can never be read as one.
+
+Until one of them lands, the rule for a case author is the one this case now follows: a stream delay
+is a partitioning device, it is set to the smallest positive value that works, and it is carried
+explicitly in the case's closed form so that it cannot hide inside a band.

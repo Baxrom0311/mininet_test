@@ -50,17 +50,32 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time"] = 1.0 / interval;
         out["s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time"] = 1.0 / interval;
     } else if (c.id == "mm1-queue") {
+        // M/G/1, not M/M/1, and the difference is the one thing this recomputation must get right.
+        // Both source models draw the packet size from an exponential distribution and round it UP
+        // to a whole number of bits, so the size on the wire is N = ceil(X): geometric on
+        // {1, 2, ...} with p = 1 - exp(-1/m). The service time is N / R, so the service
+        // distribution is a scaled geometric and the sojourn time is the Pollaczek-Khinchine mean,
+        // which is 0.159 % above the M/M/1 idealisation 1/(mu - lambda) at these parameters. The
+        // case cannot resolve 0.159 % over sixty replications; the closed form is still the one of
+        // the model the two simulators run.
         const double lambda = p.at("lambda");
-        const double size = p.at("mean_size_bits");
-        const double mu = p.at("service_rate_bps") / size;
-        out["srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = 1.0 / (mu - lambda) + p.at("stream_delay_s");
-        out["srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time"] = lambda * size;
+        const double mean_size = p.at("mean_size_bits");
+        const double rate = p.at("service_rate_bps");
+        const double q = -std::expm1(-1.0 / mean_size);  // 1 - exp(-1/m), accurately for large m
+        const double e_n = 1.0 / q;                      // E[ceil(X)]
+        const double e_n2 = (2.0 - q) / (q * q);          // E[ceil(X)^2]
+        const double e_s = e_n / rate;
+        const double e_s2 = e_n2 / (rate * rate);
+        const double rho = lambda * e_s;
+        const double w = e_s + lambda * e_s2 / (2.0 * (1.0 - rho));
+        out["src.gen|Generator.Packet Interarrival Time (secs)|mean"] = 1.0 / lambda;
+        out["src.gen|Generator.Packet Size (bits)|mean"] = e_n;
+        out["srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = w + p.at("stream_delay_s");
+        out["srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time"] = lambda * e_n;
         out["srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time"] = lambda;
         // Little's law: the mean number in the system is lambda times the mean time spent in it,
-        // and the time in the system here includes the 1 ms stream, exactly as the delay reference
-        // does. For M/M/1 that is rho/(1-rho) plus lambda * the stream delay.
-        out["mm1|Harness.Mean number in system (packets)|time-average"] =
-            lambda * (1.0 / (mu - lambda) + p.at("stream_delay_s"));
+        // and the time in the system here includes the stream, exactly as the delay reference does.
+        out["mm1|Harness.Mean number in system (packets)|time-average"] = lambda * (w + p.at("stream_delay_s"));
     } else if (c.id == "eth-coax-bus-csmacd") {
         // Every number recomputed from the case's own parameters, independently of the file.
         const double payload = p.at("payload_bits");
@@ -500,14 +515,14 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    // 128 = ptp-link-throughput-delay 7 + mm1-queue 4 + aloha-bus-collisions 12 (four numbers
+    // 130 = ptp-link-throughput-delay 7 + mm1-queue 6 + aloha-bus-collisions 12 (four numbers
     // at each of three offered loads) +
     // eth-coax-bus-csmacd 4 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6 +
     // ip-forward-chain 7 + udp-app-throughput 9 + rip-convergence 68 (67 exact numbers plus r2's
     // convergence-time mean, which 2026-12-10 showed to have a closed form after all) +
     // ospf-convergence 5 of its 8. Raising it is how a closed form that silently stopped being
     // recomputed here gets noticed.
-    CHECK(checked == 128);
+    CHECK(checked == 130);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",
@@ -1042,7 +1057,7 @@ TEST_CASE("the statistic names we compare are the attested spellings", "[validat
     // export and the first capture abort with NotFound, and it would publish one statistic of ours
     // under two names. These are the spellings read off the installed standard models (read-only,
     // ~/opnet_std/std: base/sink.pr.c registers the five sink statistics local and global,
-    // traf_gen/simple_source.pr.m the two generator ones), so a new case cannot reintroduce one.
+    // traf_gen/simple_source.pr.m the four generator ones), so a new case cannot reintroduce one.
     const std::vector<std::string> attested{
         "Traffic Sink.Traffic Received (bits)",
         "Traffic Sink.Traffic Received (bits/sec)",
@@ -1053,6 +1068,13 @@ TEST_CASE("the statistic names we compare are the attested spellings", "[validat
         "Generator.Traffic Sent (bits/sec)",
         "Generator.Traffic Sent (packets)",
         "Generator.Traffic Sent (packets/sec)",
+        // The other two the standard source registers, both OPC_STAT_LOCAL, and both compared by
+        // mm1-queue since its reference capture: they are what pins the arrival process and the
+        // size distribution on the reference side. Note the group's two spellings of the time
+        // unit - the sink says "(seconds)" and the source says "(secs)" - which is exactly the
+        // kind of near miss this list exists for.
+        "Generator.Packet Size (bits)",
+        "Generator.Packet Interarrival Time (secs)",
         // ip/ip_traf_gen.pr.m registers exactly these five, all OPC_STAT_LOCAL, and spells the
         // delay "(secs)" - the group's own spelling, and the one near miss that would make the
         // ip-forward-chain patterns match nothing in a real export.

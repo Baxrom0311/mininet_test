@@ -73,25 +73,22 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # sim/validation/reference/, or a stale NETLAB_VALIDATE_REFERENCE in the environment, turns every
 # comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
 # compared nothing at all. The number is the total of the ready cases' statistics:
-#   ptp-link-throughput-delay 7 + mm1-queue 4 + aloha-bus-collisions 12 + eth-coax-bus-csmacd 4
+#   ptp-link-throughput-delay 7 + mm1-queue 6 + aloha-bus-collisions 12 + eth-coax-bus-csmacd 4
 #   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 + udp-app-throughput 9
-#   + rip-convergence 72 + ospf-convergence 8 = 137.
+#   + rip-convergence 72 + ospf-convergence 8 = 139.
 # Every term is RECOMPUTED FROM A RUN rather than trusted: the per-case pass counts are read back
 # out of --json for exactly this command line, and no comparison may sit in any other verdict -
 # no fail, no inconclusive, no no-reference and no error. The arithmetic above and the number
 # passed to --require-pass are the same number the run produces, which is the only way this gate
 # is worth anything.
-# ptp-link-throughput-delay contributes all 7 since its reference-simulator capture of
-# 2026-12-10: it had 2 statistics compared against its own closed forms, and the capture added
-# the link's packet rate, its utilization, a second reduction of the delay series and the two
-# offered/delivered packet-rate controls.
-# aloha-bus-collisions contributes all 12 since its capture of 2026-12-10: four numbers at each
-# of three offered loads, every one of them with a closed form as well as a captured reference,
-# and all twelve PASS - the two simulators are within 0.31 % of each other on every one. That
-# case is in this gate and not in a gate of its own, which is the decision the
-# eth-coax-collisions gate below documents the other side of: a case belongs here when it
-# agrees, and there when it does not. It also does NOT reproduce E-V6 (see validation.md), which
-# is why the ethernet gate below can stay a gate on a defect confined to deference.
+# Three captures of 2026-12-10 and -11 raised their own terms and took the total from 122 to 139:
+# ptp-link-throughput-delay from 2 to 7, aloha-bus-collisions from 2 to 12, mm1-queue from 4 to 6.
+# With mm1-queue captured, EVERY case in the catalogue is now compared against real runs of the
+# reference simulator and not only against theory.
+# aloha-bus-collisions is in this gate and not in a gate of its own, which is the decision the
+# eth-coax-collisions gate below documents the other side of: a case belongs here when it agrees,
+# and there when it does not. It also does NOT reproduce E-V6, which is why the ethernet gate
+# below can stay a gate on a defect confined to deference.
 # ospf-convergence contributes all 8 since its reference simulator capture of 2026-12-10: its
 # three control-traffic numbers have no closed form (StatTarget::no_closed_form) and were
 # no-reference - 5 of 8 - until opnet.ref existed.
@@ -128,11 +125,11 @@ add_test(NAME netlab_validate_suite
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          # Of the 137, rip-convergence contributes 72 - the first case compared against the
+          # Of the 139, rip-convergence contributes 72 - the first case compared against the
           # reference simulator through two channels (probes and the OT routing-table report),
           # and 60 of its 72 are metrics in a forwarding table, read at three instants:
           # converged, mid-break with the poisoned routes still held, and final.
-          --require-pass 137)
+          --require-pass 139)
 
 # `eth-coax-collisions` has its own gate, and it is a gate on a DISAGREEMENT. The loaded coaxial
 # case compares ten numbers against twenty runs of the reference simulator: four of them pass, one

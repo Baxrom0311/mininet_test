@@ -248,10 +248,11 @@ TEST_CASE("every shipped captured reference declares the window and run length i
             CHECK(e.samples.size() >= 2);
         }
     }
-    CHECK(captured_files == 10);  // aloha-bus-collisions, eth-coax-bus-csmacd,
+    CHECK(captured_files == 11);  // aloha-bus-collisions, eth-coax-bus-csmacd,
                                   // eth-coax-collisions, eth-switched-lan, ip-forward-chain,
-                                  // ospf-convergence, ptp-link-throughput-delay,
-                                  // rip-convergence, tcp-transfer and udp-app-throughput
+                                  // mm1-queue, ospf-convergence, ptp-link-throughput-delay,
+                                  // rip-convergence, tcp-transfer and udp-app-throughput -
+                                  // every case in the catalogue now has a capture
 }
 
 TEST_CASE("every captured reference says what it was captured from", "[validate][reference]") {
@@ -301,7 +302,7 @@ TEST_CASE("every captured reference says what it was captured from", "[validate]
     // How many cases have been compared against the reference simulator. The count is here so
     // that a capture which quietly disappears from the tree is a failure and not a silent
     // downgrade to "compared against theory only".
-    CHECK(captured == 10);
+    CHECK(captured == 11);
 }
 
 // The third guard on the CAPTURED files, and the one a hand edit cannot survive: they carry the
@@ -343,7 +344,7 @@ TEST_CASE("the shipped captured reference files are canonical, and every entry b
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Opnet);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(captured_files == 10);
+    CHECK(captured_files == 11);
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {

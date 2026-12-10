@@ -331,8 +331,8 @@ ones and the parsers now check their own column labels against the declared form
 | case | what it checks | reference | verdict today |
 |---|---|---|---|
 | `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: the link's bit rate, packet rate and utilization, the mean and worst end-to-end delay, and the offered and delivered packet rates as controls. Also covers the `.nlm` path (the model is written, read back and instantiated). | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath - everything is exact (100000 bits/s, 100 packets/s, 10 % utilization; 1 ms transmission + 2 ms propagation) | **pass** - see section 18 |
-| `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
-| `aloha-bus-collisions` | 120 transmit-only stations and one receive-only monitor on a shared bus, all taps at the same position and the medium's per-metre delay zero, at THREE offered loads on three independent buses in one network: `G` = 0.25 (below the throughput peak), 0.5 (at it) and 1 (past it, where 86 % of receptions are destroyed). The stations have no receiver and no MAC, so carrier sense is not disabled but physically impossible and the medium is unslotted ALOHA - which is established from the node models' behaviour rather than from any name (`sim/validation/cases/aloha-bus-collisions.md` section 1). Four numbers per load: the offered packet count as the CONTROL, the loss ratio, and the accepted packets and bits. It is the second independent reading on collision behaviour after `eth-coax-collisions`, and the first with no deference machinery in the picture at all | **the reference simulator, 24 sampled seeds** (`opnet.ref`, scenario `NLAL-aloha3`), and analytic underneath for all twelve - the finite-`N` closed form `1 - exp(-2G(N-1)/N)` and `G exp(-2G(N-1)/N)` | **pass** - 12 of 12, the two simulators within 0.31 % on every number and both within 0.72 % of the closed form. It does NOT reproduce E-V6 (destroyed receptions per offered packet, ours/reference = 0.99986, 0.99955, 0.99936, against 0.149 and 0.155 in `eth-coax-collisions`), which confines that defect to the deference machinery; section 18 |
+| `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: the mean interarrival time and the mean packet size where they are drawn, the sojourn time, the carried bit and packet rates, and the mean number in the system. The cleanest three-way check in the catalogue - every one of the six numbers has an exact closed form - and the one case whose closed form had to be corrected to match the model: both source models round the drawn packet size UP to a whole number of bits, so the service time is a scaled geometric and the queue is M/G/1, whose Pollaczek-Khinchine mean is 0.159 % above the M/M/1 idealisation. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | **the reference simulator, 60 seeds** (`opnet.ref`, scenario `NLMM1-queue`), and the M/G/1 closed form underneath for all six | **pass** - see section 20 and `sim/validation/cases/mm1-queue.md` |
+| `aloha-bus-collisions` | 120 transmit-only stations and one receive-only monitor on a shared bus, all taps at the same position and the medium's per-metre delay zero, at THREE offered loads on three independent buses in one network: `G` = 0.25 (below the throughput peak), 0.5 (at it) and 1 (past it, where 86 % of receptions are destroyed). The stations have no receiver and no MAC, so carrier sense is not disabled but physically impossible and the medium is unslotted ALOHA - which is established from the node models' behaviour rather than from any name (`sim/validation/cases/aloha-bus-collisions.md` section 1). Four numbers per load: the offered packet count as the CONTROL, the loss ratio, and the accepted packets and bits. It is the second independent reading on collision behaviour after `eth-coax-collisions`, and the first with no deference machinery in the picture at all | **the reference simulator, 24 sampled seeds** (`opnet.ref`, scenario `NLAL-aloha3`), and analytic underneath for all twelve - the finite-`N` closed form `1 - exp(-2G(N-1)/N)` and `G exp(-2G(N-1)/N)` | **pass** - 12 of 12, the two simulators within 0.31 % on every number and both within 0.72 % of the closed form. It does NOT reproduce E-V6 (destroyed receptions per offered packet, ours/reference = 0.99986, 0.99955, 0.99936, against 0.149 and 0.155 in `eth-coax-collisions`), which confines that defect to the deference machinery; section 19 |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
 | `eth-coax-collisions` | the LOADED coaxial segment, and the first case that exercises contention: two independent 10Base2 segments in one model, six stations each, Poisson traffic at about 30 % and 69 % of the channel, so deference, collisions, the truncated binary exponential backoff, the jam and the 16-attempt retransmission limit all fire. Nothing in it is exact: the backoff draws random numbers, so only the aggregate over the seed list is comparable. Compares the collision count, the attempts per frame, the mean frame delay, the carried load and - as the control - the offered load, at both operating points | **the reference simulator, 20 seeds** (`opnet.ref`); analytic only for the two offered loads | **4 pass, 1 inconclusive, 5 fail** - the traffic agrees, the contention does not: issue E-V6. Independently audited 2026-12-10 (case notes section 10): verdict stands |
 | `eth-switched-lan` | four stations on four full-duplex 10 Mbit/s links into the four ports of one learning bridge, built through `EthBuilder` (station MAC in full duplex, point-to-point transceivers, bridge dispatch + MAC relay entity + spanning-tree entity). The stations talk in pairs, so every frame crosses the switch between two different ports; the streams are staggered and the runner refuses the case if the switch could ever be busy when a frame arrives, so all six numbers are exact. Checks the store-and-forward delay (two transmissions, two propagations, one relay service time - 244.6 us), that the delay statistic is NOT restarted at the bridge port, what `Load` counts on each side of the bridge (payload at the station, whole frame at the switch port) and that one forwarded copy per frame means nothing was flooded and nothing was lost | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
@@ -352,6 +352,14 @@ the catalogue to that list, so a new case cannot reintroduce a near miss. (There
 netmodel sink behaviour spelled the delay statistic `(sec)`, so our simulator published one
 statistic of theirs under two names and the point-to-point case's pattern would have matched
 nothing in a real export. It is now `(seconds)` everywhere.)
+
+`Generator.Packet Size (bits)` and `Generator.Packet Interarrival Time (secs)` join that list as of
+the `mm1-queue` capture (section 18), and with them the two attribute facts the case rests on, both
+read from the generated EMA code of an installed node model rather than from documentation: the
+source's `Packet Size` is declared in **bits** (default `constant (1024)`), where the bursty
+source's attribute of the same name is a size in bytes, and `Start Time` is a double while the three
+distribution attributes are strings - in a varargs attribute list that difference is not an error,
+it is a garbage value.
 
 **Which names are still guesswork.** Three of the compared names are *not* attested as composed:
 
@@ -379,16 +387,17 @@ which pattern produced it.
 **Nine of the eleven cases are now compared against the real reference simulator** (all
 2026-12-10): `eth-coax-bus-csmacd`, the first in the project, `eth-switched-lan`,
 `eth-coax-collisions`, `ip-forward-chain` (section 14), `udp-app-throughput` (section 15),
-`tcp-transfer`, `rip-convergence` (section 16), `ospf-convergence` (section 17) and
-`aloha-bus-collisions` (section 18). Each one's
+`tcp-transfer`, `rip-convergence` (section 16), `ospf-convergence` (section 17),
+`ptp-link-throughput-delay` (section 18), `aloha-bus-collisions` (section 19) and `mm1-queue`
+(section 20) - which is to say ALL ELEVEN of them. Each one's
 reference numbers come from runs of a scenario that exists on the reference side, built by an EMA
 program rather than by hand (section 13) - ten runs each, twenty for the loaded coax case,
-twenty-four for the ALOHA bus and sixty for the RIP case (section 12.2 measures why twenty was not
-enough for its five distributional comparisons). Eight of the nine agree on every compared
-statistic; the loaded coax case does not, and that disagreement (E-V6) is the most valuable thing
-these captures have produced. `aloha-bus-collisions` (section 18) is the case that bounded it: the
-same medium with the deference machinery taken out of the picture agrees on all twelve, which is
-what confines E-V6 to deference.
+twenty-four for the ALOHA bus and sixty for the RIP and M/G/1 cases (section 12.2 measures why
+twenty was not enough for its five distributional comparisons). Ten of the eleven agree on every
+compared statistic; the loaded coax case does not, and that disagreement (E-V6) is the most
+valuable thing these captures have produced. `aloha-bus-collisions` (section 19) is the case that
+bounded it: the same medium with the deference machinery taken out of the picture agrees on all
+twelve, which is what confines E-V6 to deference.
 
 `rip-convergence` is the first comparison in the project that is about a *protocol's decisions*
 rather than a link's arithmetic: 60 of its 72 compared numbers are metrics in a forwarding table,
@@ -1224,13 +1233,13 @@ list over seven requested configurations, which is why every determinism gate li
 
 ## 11. Known gaps
 
-* **One of the eleven ready cases still has no `opnet.ref`**, and it is now only `mm1-queue`.
-  The other ten - `aloha-bus-collisions`, `eth-coax-bus-csmacd`, `eth-coax-collisions`,
-  `eth-switched-lan`, `ip-forward-chain`, `ospf-convergence`, `ptp-link-throughput-delay`,
-  `rip-convergence`, `tcp-transfer` and `udp-app-throughput` - are compared against the
-  reference simulator. Nothing blocks the last one that blocked the coax case - the
-  scenario-builder route of section 13 applies - and the naming question that used to block it
-  is settled by section 18.
+* **Every one of the eleven ready cases now has an `opnet.ref`.** The last three were captured
+  on 2026-12-10 and -11: `ptp-link-throughput-delay` (section 18), `aloha-bus-collisions`
+  (section 19) and `mm1-queue` (section 20). What is left is not capture but RE-capture, and it
+  is the next bullet: two of the eleven still sit on an arithmetic seed list. The naming
+  questions that used to block these three are settled and written down - the link statistic's
+  direction suffix in section 18, and the M/G/1 case's five names by exporting the summary of one
+  run before any pattern was written, section 20.
 * **The TCP comparison covers one operating point only, and it is the lossless one.** Fast
   retransmit, fast recovery, the RTO timer, SACK and the whole duplicate-acknowledgement path are
   untouched by it: nothing is lost, so neither side writes a single `TCP.Retransmission Count`
@@ -1802,6 +1811,19 @@ in this document's section 12.2 so that the choice can be audited rather than ta
 sixteen blocks they share are right in both. Nothing was re-chosen: the corrected seeds are what
 pi's digits say, not what any result preferred - and, as section 12.2 records, the corrected list
 is the one with the *weaker* verdict of the two.
+
+**The rule has a second application, and it was applied before the capture rather than after.**
+`mm1-queue` (section 18) is a queue driven entirely by random interarrivals, so a lattice in the
+reference's first draw is exactly the wrong failure for it. Its case notes declare the same three
+candidates and the same two criteria - rescaled for sixty seeds: L2 at 0.15 instead of 0.30,
+because the expected largest gap of a sample shrinks with n - and the diagnostic (sixty 3 s runs,
+the first value of the source's packet-size series) was run before any reference number existed.
+`C1` there is the first sixty four-digit blocks of **e**, and it passed: longest run of equal
+successive differences 1, largest gap 0.1158. Two differences from this case worth copying: the
+list is **computed rather than transcribed** - which is the direct answer to the slip disclosed
+above, and it is re-verified against a from-scratch summation of 1/k! in the case notes - and the
+diagnostic reads the first draw from a SERIES export, because the summary export's first-value
+column was measured to read `Undefined` for a probe-collected vector.
 
 ### 12.2 Twenty runs a side do not decide this statistic (measured 2026-12-10)
 
@@ -3060,3 +3082,228 @@ run, one batch, one summary export per seed clipped to the window. Our side is *
 whole case, measured 2026-12-10 with a dozen other agents' builds and validation runs on the
 machine - three buses of 120 transmit-only stations each, 24 times. That is the figure the
 `netlab_validate_suite` timeout is sized against.
+
+## 20. The textbook queue, three ways: `mm1-queue` (2026-12-10)
+
+This is the only case in the catalogue where all three sides can be put beside each other on every
+compared number: an exact closed form, the reference simulator, and us. The other eight captures
+compare two measurements and have a closed form for some of their statistics; this one has a closed
+form for all six, and its reference scenario is small enough that nothing about the model is in
+doubt. It is therefore the case that says what the agreement between the two simulators is *worth*
+- because here a third party knows the answer.
+
+### The scenario, and why it had to build a node model
+
+One node, `srv`, in subnet `mm1`, holding three modules and two packet streams:
+
+    gen (simple_source) --[stream]--> queue (acb_fifo, one unlimited subqueue) --[stream]--> sink
+
+`gen` draws an interarrival time and a packet size from `exponential` distributions; `queue` serves
+the head of its subqueue for `size / service_rate` seconds; `sink` destroys the packet and records
+its end-to-end delay. The attributes are interarrival mean 0.14222222222222222 s, size mean 1024
+**bits** (the attribute of this source model is declared in bits, not bytes - the bursty source's
+identically named attribute is a size in bytes, which is the kind of thing that has to be read off
+the real install rather than assumed), `service_rate` 9600 bit/s, `Start Time` 0, `Stop Time`
+Infinity.
+
+This is the first scenario of the project that had to **create a node model** instead of
+instantiating one: no installed node model contains an autonomous-service FIFO at all. The EMA
+generator is `nlmm1.em.c` in the reference tooling tree, whose README now carries the call-level
+recipe and the three traps it paid for - a module's own attributes are unknown on a fresh
+node-domain module object until they are declared with a properties record (the records were read
+out of EMA code generated from an installed demonstration model), a queue's `subqueue` attribute is
+a compound value holding a count and a list and not a subqueue object, and the installed sink model
+is the damaged one that this project has had to repair since its first capture. The written node
+model was verified by regenerating EMA code FROM it and reading the attribute values back.
+
+### How the statistic names were confirmed, before any pattern was written
+
+One 100 s run with the probe list, one summary conversion, and read what came out. All nine probed
+statistics produce a row, and the composition is the five-part one with the module in the name:
+
+| the name the reference registers | compared |
+|---|---|
+| `mm1.srv.gen.Generator.Packet Interarrival Time (secs)` | yes |
+| `mm1.srv.gen.Generator.Packet Size (bits)` | yes |
+| `mm1.srv.gen.Generator.Traffic Sent (bits/sec)` | no (the sink side is compared instead) |
+| `mm1.srv.gen.Generator.Traffic Sent (packets/sec)` | no |
+| `mm1.srv.sink.Traffic Sink.End-to-End Delay (seconds)` | yes |
+| `mm1.srv.sink.Traffic Sink.Traffic Received (bits/sec)` | yes |
+| `mm1.srv.sink.Traffic Sink.Traffic Received (packets/sec)` | yes |
+| `mm1.srv.sink.Traffic Sink.Traffic Received (bits)` | no |
+| `mm1.srv.sink.Traffic Sink.Traffic Received (packets)` | no |
+
+The two source names are new to the attested list of section 6 and are now pinned by
+`tests/test_cases.cpp` like the rest. Note the group's two spellings of the time unit: the sink says
+`(seconds)` and the source says `(secs)`. Guessing either would have produced a pattern that matches
+nothing, which is the failure mode section 6 was written about.
+
+### The closed form had to be corrected to match the model: it is M/G/1
+
+Both source models compute the packet size as `ceil(<exponential outcome>)`, because a packet is a
+whole number of bits. So the service time is not exponential: the rounded size `N = ceil(X)` is
+**geometric** with `p = 1 - exp(-1/1024) = 0.00097608581802433774`, which makes this an M/G/1 queue
+and the sojourn time the Pollaczek-Khinchine mean:
+
+| quantity | value |
+|---|---|
+| `E[N]` = `1/p` | 1024.5000813802071 bits |
+| `E[N^2]` = `(2-p)/p^2` | 2098176.3334147218 bits^2 |
+| `E[S]` = `E[N]/R` | 0.10671875847710491 s |
+| `E[S^2]` = `E[N^2]/R^2` | 0.022770979 s^2 |
+| `rho` = `lambda E[S]` | 0.75036627054214389 |
+| `Wq` = `lambda E[S^2] / (2(1-rho))` | 0.32062604437544445 s |
+| `W` = `E[S] + Wq` | 0.42734480285254939 s |
+| the M/M/1 idealisation `1/(mu-lambda)` | 0.42666666666666669 s, **0.159 % lower** |
+
+The case cannot resolve 0.159 % at sixty replications, so the choice between the two forms decides
+no verdict. It is made anyway, because the closed form worth writing down is the one of the model
+the two simulators actually run. The mean packet size is compared as a statistic in its own right
+precisely so that the rounding is pinned on both sides rather than assumed: `E[ceil(X)]` is 0.0488 %
+above 1024, which is small but is a *shape* fact, and both sides reproduce it.
+
+### Load, run length and seeds
+
+`rho` = 0.75: high enough that the queue is what is being measured (at `rho` = 0.25 the sojourn time
+is 97 % service time and the case would be a test of division), low enough that an 1800 s window
+estimates it. The run is 2000 s with a 200 s warm-up - 34 relaxation times - and the window holds
+about 12 650 packets.
+
+Sixty replications, and the seed list is **sampled, not an arithmetic ladder**: section 12.1
+measured that a ladder makes the reference's first draw a rank-1 lattice, and for a queue driven
+entirely by random interarrivals that is exactly the wrong failure. The list is the first sixty
+four-digit blocks of e's decimal expansion, computed rather than transcribed, and the criterion for
+accepting it was declared in `sim/validation/cases/mm1-queue.md` BEFORE the capture: no run of five
+successive differences agreeing to 1e-3, and no gap larger than 0.15 in the order statistics of the
+normalised first draw. Measured over sixty 3 s runs: longest run of equal successive differences
+**1**, largest gap **0.1158**. It passed, so it is the list and the two alternates were never run.
+
+Two converter facts came out of the diagnostic. The first is the one section 12 already records
+for probe-collected local series and this capture confirms on all five: each begins with an
+`Undefined` row at t = 0 and ends with the `Vector end` terminator, neither of which is a sample.
+The second is new: the summary export's **first-value column reads `Undefined`** for a
+probe-collected vector while its last-value column is filled, so a run's first random draw cannot
+be read from a summary at all. That is why the seed diagnostic exports a series.
+
+### The three-way comparison
+
+Sixty runs a side, 2000 s each, window [200, 2000) s, the same sixty seeds on the reference side
+and ours. `+-` is the standard error of the sixty-run mean, as a per cent of it.
+
+| statistic | closed form | the reference, 60 runs | ours, 60 runs | ref vs form | ours vs form | **ours vs ref** | band | verdict |
+|---|---|---|---|---|---|---|---|---|
+| mean interarrival time, s | 0.14222222222222222 | 0.14194695106045999 +- 0.122 % | 0.14203986603054519 +- 0.117 % | -0.194 % | -0.128 % | **+0.065 %** | 1 % | pass |
+| mean packet size, bits | 1024.5000813802071 | 1023.3678149515320 +- 0.131 % | 1026.6294031597265 +- 0.100 % | -0.111 % | +0.208 % | **+0.319 %** | 1 % | pass |
+| mean sojourn time, s | 0.42734480285354937 | 0.42864283668150871 +- 0.880 % | 0.43080515048474249 +- 0.842 % | +0.304 % | +0.810 % | **+0.504 %** | 5 % | pass |
+| carried bit rate, bit/s | 7203.5161972045817 | 7209.9971296296299 +- 0.177 % | 7227.4122037037014 +- 0.158 % | +0.090 % | +0.332 % | **+0.242 %** | 1 % | pass |
+| carried packet rate, /s | 7.03125 | 7.0456296296296275 +- 0.122 % | 7.0403240740740749 +- 0.115 % | +0.205 % | +0.129 % | **-0.075 %** | 1 % | pass |
+| mean number in system | 3.0047681450640189 | derived, no counterpart | 3.0341278110917069 +- 0.904 % | - | +0.977 % | - | 4 % | pass |
+
+    summary: 6 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error
+    verdict: PASS
+
+Five of the six are against `opnet.ref`; the sixth is the derived occupancy, which no single module
+publishes, and it keeps the analytic reference. The two tests each comparison runs:
+
+| statistic | difference test, p (two-sided Welch) | equivalence test, p (TOST at the band) |
+|---|---|---|
+| mean interarrival time | 0.699 | < 1e-4 |
+| mean packet size | 0.056 | < 1e-4 |
+| mean sojourn time | 0.680 | 0.0002 |
+| carried bit rate | 0.311 | 0.0009 |
+| carried packet rate | 0.655 | < 1e-4 |
+| mean number in system (vs theory) | 0.289 | 0.0008 |
+
+Read the two columns together, because either alone misleads. No difference test rejects: the
+largest departure is the mean packet size at p = 0.056, where the two sides differ by 0.319 % with a
+standard error of 0.165 %, and six comparisons at alpha 0.05 would be expected to throw up one
+borderline value by chance. Every equivalence test *does* conclude: each difference is inside its
+band by a margin the data can resolve, which is the statement the case is actually making. A
+difference test that fails to reject is not evidence of agreement - it is usually evidence of a
+small sample - and this case was sized so that it would not have to rely on one.
+
+The band arithmetic, measured rather than chosen, with the rule (four standard errors of the
+difference, rounded up to the next whole per cent) declared before the reference numbers existed:
+
+| statistic | per-run sd, ours | per-run sd, theirs | se of the difference at n = 60 | 4 se | band |
+|---|---|---|---|---|---|
+| mean interarrival time | 0.908 % | 0.944 % | 0.169 % | 0.68 % | 1 % |
+| mean packet size | 0.773 % | 1.015 % | 0.165 % | 0.66 % | 1 % |
+| mean sojourn time | 6.518 % | 6.815 % | 1.220 % | 4.88 % | 5 % |
+| carried bit rate | 1.227 % | 1.368 % | 0.237 % | 0.95 % | 1 % |
+| carried packet rate | 0.893 % | 0.946 % | 0.168 % | 0.67 % | 1 % |
+| mean number in system | 7.002 % | - (derived) | 0.904 % (one side only) | 3.62 % | 4 % |
+
+The sojourn-time band is ten times the next widest and that is a property of the quantity, not a
+concession: at 75 % load the per-run mean sojourn time has a 6.5 % spread, 53 times the variance an
+iid sample of the same 12 650 sojourn times would have, because a busy period correlates everything
+inside it. This is also the one place where the two sides' *variances* are worth as much as their
+means: 6.518 % against 6.815 %, and within 0.15 percentage points on three of the other four. Two
+simulators can hit the same average from differently shaped processes; these two have the same
+estimator variance as well, which is what running the same stochastic process looks like.
+
+### The shape check
+
+A mean can agree for the wrong reason, so the series were checked for shape before the numbers were
+believed (the rule section 12 added after the coax case):
+
+| what | why it is checked | ours, 60 runs | the reference, 60 runs |
+|---|---|---|---|
+| packets generated / received in the window | that nothing is lost: the subqueue is unlimited, so a shortfall beyond the handful in the system at the end would be a drop | 845 000 / 844 781 (219 in the system at the end), 760 355 in the window | 845 320 / 845 132 (188 left), 760 928 in the window |
+| **fraction of arrivals served immediately**, against `1 - rho` | this is an M/G/1 *identity*, not a formula: the probability that an arrival finds the server idle is exactly `1 - rho`. It is the sharpest single check that the queue is work-conserving FCFS with service `size / rate` and nothing else | 0.24747 against `1 - rho` = 0.24714 | 0.24948 against 0.24896 |
+| coefficient of variation of the interarrival series | 1 for an exponential; a value off 1 would mean the arrival process is not the Poisson one P-K assumes | 0.99974 +- 0.00119 | 0.99954 +- 0.00122 |
+| lag-1 autocorrelation of the interarrival series | 0 for independent draws; this is where a seed lattice or a generator with structure would show | -0.00174 +- 0.00099 | +0.00158 +- 0.00102 |
+| coefficient of variation of the packet-size series | 1 for the geometric (`sqrt(1-p)/1 ~ 1` at `p = 1e-3`) | 1.00038 +- 0.00126 | 0.99768 +- 0.00117 |
+| lag-1 autocorrelation of the packet-size series | 0 for independent draws | +0.00030 +- 0.00123 | -0.00276 +- 0.00131 |
+| per-run mean sojourn time against P-K evaluated at **that run's own** realised `lambda`, `E[S]` and `E[S^2]` | removes the run-to-run variation in the realised load, which is what makes the raw per-run spread 6 %, and asks whether what is left is the queue behaving | -0.628 % +- 0.593 % | +0.079 % +- 0.573 % |
+
+The pairing that the second and seventh rows need - the k-th drawn size with the k-th measured
+delay - is legitimate exactly because the queue is FCFS and lossless, and it is confirmed by the
+smallest delay in each run being equal to the smallest service time. One detail of our side had to
+be allowed for: our kernel's clock is an integer number of picoseconds and the reference's is a
+double, so our delay is the service time rounded to the picosecond PLUS the 1 ps stream delay. The
+identity check therefore needs a 3 ps tolerance on our side and none at all on theirs. With a
+tolerance of 1 ps our fraction reads 0.134 instead of 0.247 - a measuring artefact that looked
+exactly like a broken queue for as long as it took to notice the grid.
+
+### What the case rules out, and what it does not
+
+Three things this case settled, and one it did not.
+
+**It found no disagreement between the two simulators, and that is a result with a number on it.**
+Every one of the five captured comparisons agrees, and so does the sixth against theory. What makes
+the agreement worth something here is that the third side is exact: both simulators sit within a
+fraction of a per cent of a closed form that neither of them was fitted to, on a quantity - the
+mean sojourn time of a queue at 75 % load - that is sensitive to everything in the model. A
+disagreement in the service discipline, the rounding of the packet size, the arrival process or the
+order of events at a service completion would all have shown up here, because the formula does not
+forgive any of them.
+
+**The per-run variances of the two sides match as closely as their means.** That is a stronger
+statement than the means agreeing: the sd of the per-run mean sojourn time is 6.52 % on our side and
+6.82 % on theirs, and the other four agree to within 0.15 percentage points. Two simulators can
+produce the same mean from differently shaped processes; these two produce the same mean AND the
+same estimator variance, which is what you would expect if they are running the same stochastic
+process and not merely landing on the same average.
+
+**P-V1: our packet streams carry a `delay` attribute and the reference's do not.** Written up as a
+numbered issue in sim/docs/process.md. This was found by generating the model code of an installed
+node model and reading the attribute set of its streams: there is no delay there, and a delay on
+the reference side belongs to the sending call. Our delay exists because the conservative parallel
+kernel needs a positive lookahead on a stream whose endpoints are in different partitions, which is
+a partitioning device and not a model parameter - and this case had it set to 1 ms, which was
+0.23 % of the compared sojourn time with no counterpart on the other side at all. It is now 1 ps,
+the smallest positive value the kernel's time type holds, and it is still carried explicitly in the
+closed form so that it cannot hide inside a band.
+
+**What it did not settle.** Our mean packet size is 0.208 % above the closed form, 2.1 standard
+errors at sixty runs, and the reference's is 0.111 % below it, 0.8 standard errors, so theirs is the one consistent with theory and the two differ by 0.319 % +- 0.165 %. Two things were done about that rather
+than nothing. First, it was checked directly where it could be: 80 million draws of
+`ceil(exponential(1024))` through our own generator, four streams of twenty million, give
++0.0070 %, +0.0476 %, -0.0060 % and +0.0005 % against the closed form E[ceil(X)] = 1024.5000813802071, each with a standard error of 0.0223 % - so a bias in the sampler is excluded at the 0.011 % level and the 0.208 % is the
+estimator's noise, not the generator's. Second, the shape of the drawn series was measured on both
+sides (next subsection) and the two are indistinguishable. Sixty runs of 1800 s resolve this
+statistic to 0.10 %, so settling a 0.2 % question needs either four times the replications or a
+different experiment - a direct test of the sampler, which is the one that was actually run. The
+honest statement is that the case bounds the difference between the two sources' size distributions
+at about 0.3 % and does not resolve anything finer.

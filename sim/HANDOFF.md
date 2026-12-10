@@ -87,11 +87,12 @@ Merge notes (tag `pre-wave4` is the base):
   subset, so the union needed one more regeneration.
 
 ### Validation status (2026-12-10, after the six validation cases were integrated)
-**Eleven validation cases, eight of them compared against the reference simulator.** Six case
+**Eleven validation cases, nine of them compared against the reference simulator.** Six case
 branches were integrated into `sim/foundation` in this order: `eth-coax-collisions`,
 `eth-switched-lan`, `ip-forward-chain`, `udp-app-throughput`, `rip-convergence`,
-`ospf-convergence`. With `eth-coax-bus-csmacd` and `tcp-transfer`, which were already here, the
-catalogue is:
+`ospf-convergence`; the `mm1-queue` capture is the seventh and is on branch
+`sim/case-mm1-queue`, waiting to be merged with the two other case branches in flight. With
+`eth-coax-bus-csmacd` and `tcp-transfer`, which were already here, the catalogue is:
 
 | case | reference | verdict |
 |---|---|---|
@@ -105,7 +106,7 @@ catalogue is:
 | `ospf-convergence` | reference simulator, 10 seeds | 8 pass |
 | `ptp-link-throughput-delay` | reference simulator, 10 seeds | 7 pass |
 | `aloha-bus-collisions` | reference simulator, 24 seeds, three offered loads | 12 pass |
-| `mm1-queue` | analytic only | pass; no reference scenario yet |
+| `mm1-queue` | reference simulator, 60 seeds, and the M/G/1 closed form under all six | 6 pass |
 
 Nothing is pending any more: every shipped case has a runner and an analytic reference.
 
@@ -180,18 +181,24 @@ outside the repo (GPL), only numbers come in.
    tests, and it should be judged against 802.3 rather than against the reference's numbers.
    The next thing that case wants is `Ethcoax.Deference Time (sec)`, which both sides register and
    which would measure the cause directly.
-2. **One case still has no reference scenario**: `mm1-queue`. The same program route applies: it
-   can reuse `nlptp.em.c`'s node-model shape (a constant-rate generator's attributes are set on
-   the MODULE object, which is the trap that cost a day there) with an exponential interarrival
-   and a queue module behind it. The two cases that were here are done:
-   `ptp-link-throughput-delay` (2026-12-10) settled the open naming question - a duplex
-   point-to-point link's statistic is `<subnet>.<link> [<channel>].<group>.<statistic> -->`, with
-   the arrow (one space, two hyphens, '>') appended after the statistic and the channel index on
-   the link component, and `-> ` is rejected outright - and `aloha-bus-collisions` (2026-12-11)
-   agrees on all twelve of its comparisons and is the case that BOUNDED E-V6: on transmit-only
-   stations, which never defer, our destroyed receptions per offered packet match the reference's
-   to 0.07 % at all three loads, against the 0.149/0.155 ratio the coax case reports. The defect
-   is therefore confined to the deference process, which is where the fix is being made.
+2. **Every case now has a reference scenario.** The three that were open closed on 2026-12-10
+   and -11, and each left something behind that the next scenario builder needs:
+   - `ptp-link-throughput-delay` settled the naming question for link statistics: a duplex
+     point-to-point link's statistic is `<subnet>.<link> [<channel>].<group>.<statistic> -->`,
+     with the arrow (one space, two hyphens, '>') appended after the statistic and the channel
+     index on the link component. `-> ` is rejected outright. It also found N-V1 and N-V2 in
+     netmodel.
+   - `aloha-bus-collisions` agrees on all twelve of its comparisons and is the case that
+     BOUNDED E-V6: on transmit-only stations, which never defer, our destroyed receptions per
+     offered packet match the reference's to 0.07 % at all three loads, against the 0.149/0.155
+     ratio the coax case reports. The defect is confined to the deference process, which is
+     where the fix is being made. It also completed E-V9.
+   - `mm1-queue` is the first scenario of the project to BUILD a node model rather than
+     instantiate one, because no installed node model has an autonomous-service FIFO. It also
+     corrected its own closed form: both sides round the drawn packet size up, so the queue is
+     M/G/1 and Pollaczek-Khinchine applies, 0.159 % above the M/M/1 idealisation. And it found
+     P-V1 in process.
+   What remains is not capture but re-capture: see item 3.
 3. **Two captures should be re-made over a sampled seed list**, not an arithmetic one:
    `eth-coax-collisions` and `ospf-convergence` are the two cases whose compared numbers have a
    real spread AND whose seeds sit on a ladder, which is a lattice of the reference's first draw
