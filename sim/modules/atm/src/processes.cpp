@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -28,12 +29,16 @@ using Key = std::pair<std::int64_t, process::ObjId>;
 
 constexpr std::string_view kEpochAttr = "ATM setup epoch";
 
-std::map<Key, SwitchSetup>& switch_setups() {
-    static std::map<Key, SwitchSetup> m;
+// The values are shared pointers so that a process that has picked its setup up keeps it alive.
+// `clear_atm_setups` can then be called at any moment - a test calls it before every build -
+// without the chance of leaving a running process holding a freed configuration, which it would
+// dereference on every cell.
+std::map<Key, std::shared_ptr<const SwitchSetup>>& switch_setups() {
+    static std::map<Key, std::shared_ptr<const SwitchSetup>> m;
     return m;
 }
-std::map<Key, HostSetup>& host_setups() {
-    static std::map<Key, HostSetup> m;
+std::map<Key, std::shared_ptr<const HostSetup>>& host_setups() {
+    static std::map<Key, std::shared_ptr<const HostSetup>> m;
     return m;
 }
 
@@ -63,22 +68,26 @@ std::int64_t epoch_for_read(const process::Network& net) {
 }  // namespace
 
 void set_switch_setup(process::Network& net, process::ObjId module, SwitchSetup setup) {
-    switch_setups()[Key{epoch_for_write(net), module}] = std::move(setup);
+    switch_setups()[Key{epoch_for_write(net), module}] =
+        std::make_shared<const SwitchSetup>(std::move(setup));
 }
 void set_host_setup(process::Network& net, process::ObjId module, HostSetup setup) {
-    host_setups()[Key{epoch_for_write(net), module}] = std::move(setup);
+    host_setups()[Key{epoch_for_write(net), module}] =
+        std::make_shared<const HostSetup>(std::move(setup));
 }
-const SwitchSetup* switch_setup_of(const process::Network& net, process::ObjId module) {
+std::shared_ptr<const SwitchSetup> switch_setup_of(const process::Network& net,
+                                                  process::ObjId module) {
     const std::int64_t e = epoch_for_read(net);
     if (e == 0) return nullptr;
     auto it = switch_setups().find(Key{e, module});
-    return it == switch_setups().end() ? nullptr : &it->second;
+    return it == switch_setups().end() ? nullptr : it->second;
 }
-const HostSetup* host_setup_of(const process::Network& net, process::ObjId module) {
+std::shared_ptr<const HostSetup> host_setup_of(const process::Network& net,
+                                               process::ObjId module) {
     const std::int64_t e = epoch_for_read(net);
     if (e == 0) return nullptr;
     auto it = host_setups().find(Key{e, module});
-    return it == host_setups().end() ? nullptr : &it->second;
+    return it == host_setups().end() ? nullptr : it->second;
 }
 void clear_atm_setups() {
     switch_setups().clear();

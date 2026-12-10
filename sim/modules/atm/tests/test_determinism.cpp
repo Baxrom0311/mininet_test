@@ -442,6 +442,56 @@ TEST_CASE("two different seeds give the same statistics, because the module draw
     CHECK(a.size() > 30000);
 }
 
+TEST_CASE("clearing the setup registry mid-run does not take a running network's configuration away") {
+    // Every process keeps a raw view of its setup for the whole run and dereferences it on every
+    // cell, so whatever the registry hands out has to outlive the run. It used to hand out a
+    // pointer into a map node: `clear_atm_setups()` - which every test in this module calls
+    // before it builds - destroyed the node and left any process still running dereferencing
+    // freed memory on its next cell. Nothing in the suite triggered it, because run_scenario
+    // builds and runs inside one function; a caller that keeps a network alive across a second
+    // build does. The registry now hands out a shared pointer, so the process keeps its own
+    // configuration alive. Under AddressSanitizer this test is the proof: with the old code the
+    // second run_until reads freed memory.
+    clear_atm_setups();
+    constexpr std::string_view kText = R"(
+seed 3
+duration 1.2
+
+switch sw ports=2 rate=155.52M buffer=2000
+host src rate=155.52M buffer=10000
+host dst rate=155.52M buffer=10000
+
+link src:0 sw:0 delay=100us
+link dst:0 sw:1 delay=100us
+
+vc cbr1 host=src vpi=1 vci=40 category=cbr
+xc sw in=0/1/40 out=1/2/140 category=cbr
+term dst vpi=2 vci=140 category=cbr
+
+source src vc=cbr1 interarrival=0.002 size=376 start=0 stop=1.005
+sink dst
+)";
+    auto parsed = Scenario::parse(kText);
+    REQUIRE(parsed.has_value());
+    Scenario& sc = **parsed;
+
+    // Far enough that init has run and every process has taken its setup.
+    REQUIRE(sc.net().run_until(SimTime::from_ms(20), false).has_value());
+    const AtmUniProcess* dst = sc.host_process("dst");
+    REQUIRE(dst != nullptr);
+    const std::uint64_t early = dst->cells_received();
+    REQUIRE(early > 0);
+
+    // The hazard: another build in the same process wipes the registry while this one runs.
+    clear_atm_setups();
+
+    REQUIRE(sc.net().run_until(SimTime::from_ms(400)).has_value());
+    // And the run carries on switching cells with the configuration it already holds.
+    CHECK(dst->cells_received() > early);
+    CHECK(dst->reassembly_errors() == 0);
+    clear_atm_setups();
+}
+
 // Hidden, like the cost tests: eight switches at a real run-ahead over four partition counts is
 // a minute of work and the gate already carries the shorter sweep above. Run it with
 // `netlab_atm_tests "[.wide]"`; the result is recorded in sim/docs/atm.md section 13.1.

@@ -131,7 +131,7 @@ private:
     void register_statistics();
     void write_port_statistics(PortId p);
 
-    const SwitchSetup* setup_ = nullptr;
+    std::shared_ptr<const SwitchSetup> setup_;
     AtmSwitch sw_;
     std::vector<bool> port_busy_;
     // The cell a port is clocking out right now. A port is a serialiser: the cell is handed to
@@ -190,7 +190,7 @@ private:
     void start_if_idle();
     const HostConnection* connection_for(const packet::Packet& sdu) const;
 
-    const HostSetup* setup_ = nullptr;
+    std::shared_ptr<const HostSetup> setup_;
     PortQueues q_;
     std::map<std::int32_t, Policer> policers_;
     // One reassembly context per incoming VC, keyed by (vpi, vci) so the order is deterministic.
@@ -223,8 +223,10 @@ private:
 // installed for it. Writing takes a non-const `Network&` for exactly that reason.
 void set_switch_setup(process::Network& net, process::ObjId module, SwitchSetup setup);
 void set_host_setup(process::Network& net, process::ObjId module, HostSetup setup);
-const SwitchSetup* switch_setup_of(const process::Network& net, process::ObjId module);
-const HostSetup* host_setup_of(const process::Network& net, process::ObjId module);
+std::shared_ptr<const SwitchSetup> switch_setup_of(const process::Network& net,
+                                                  process::ObjId module);
+std::shared_ptr<const HostSetup> host_setup_of(const process::Network& net,
+                                              process::ObjId module);
 void clear_atm_setups();
 // Forgets just one network's setups, which is what a network about to be destroyed owes the
 // registry: the key holds the network's address and addresses get reused.
