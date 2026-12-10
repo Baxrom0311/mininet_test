@@ -2916,7 +2916,9 @@ hop, and that label's ILM binding. Three places need it: a PathTear or ResvTear 
 and the LSP reaching its configured end time. Without the forwarding step only the first node ever
 learns of the teardown; without the release every failed or torn-down LSP permanently consumed its
 bandwidth on each hop it had reached, and the stale ILM kept label-switching packets into a dead
-LSP. Note that a transit node's state does not simply time out instead: the refresh pass resets the
+LSP. The unwind also fails the LSP's mappings (`mpls_support_lsp_mappings_reset` with
+`MPLSC_LSP_FAILURE`, section 22.4), so the head end's FTN entry stops choosing it and falls to a
+backup instead of pushing packets into an LSP that no longer exists. Note that a transit node's state does not simply time out instead: the refresh pass resets the
 lifetime of any path state carrying a label request, which a transit TE state always does, so only
 a real tear can remove it.
 
@@ -4269,12 +4271,14 @@ section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.r
 
 **Added in the review wave (41 to 50), each pinning a defect the first implementation had**
 
-41. **A torn-down LSP leaves nothing behind.** A three-node RSVP-TE chain with a 3 Mbit/s LSP and
+41. **A torn-down LSP leaves nothing behind and carries nothing.** A three-node RSVP-TE chain with a 3 Mbit/s LSP and
     7.5 Mbit/s reservable per interface, torn down at the LSP's own end time. Run eleven refresh
     intervals past the teardown and expect, on **every** node: no path state, no resv state,
     `reserved == 0` on both interfaces, the LSP not active, the transit node's ILM entry for its
     allocated label empty and that label handed out again by the next allocation. Expect exactly
-    one PathTear sent by the head end and one by the transit node. (Sections 15.8, 15.9.)
+    one PathTear sent by the head end and one by the transit node, and the head end's own FTN
+    binding for the LSP failed (weight -2, `lsp_status` false), so nothing is pushed into it.
+    (Sections 15.8, 15.9, 22.4.)
 42. **A repeated Resv changes nothing.** Establish the same LSP, then deliver the egress's Resv to
     the transit node a second time. Expect `RSVP.Number of Successful Requests` unchanged,
     `Number of Rejected Requests` 0, the interface's `reserved` unchanged, one resv state still

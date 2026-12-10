@@ -504,6 +504,11 @@ std::size_t Rsvp::resv_states_release(std::string_view lsp_name) {
 
 void Rsvp::lsp_teardown(process::ObjId lsp_objid) {
     if (nd_ == nullptr) return;
+    // The LSP's forwarding state goes down with it: every mapping of this LSP is failed, so the
+    // weighted selector stops choosing it and falls to a backup. Without this the head end's FTN
+    // entry kept pushing packets into an LSP that no longer exists.
+    const PathObject* lsp = nd_->paths != nullptr ? nd_->paths->by_objid(lsp_objid) : nullptr;
+    if (lsp != nullptr) lsp_mappings_reset(nd_->spaces, lsp->lsp_name, MPLSC_LSP_FAILURE);
     for (const PathState& ps : path_states_) {
         if (ps.lsp_objid == lsp_objid) path_tear_send(ps);
     }

@@ -453,6 +453,17 @@ TEST_CASE("a torn-down LSP leaves no state, no label binding and no reserved ban
         CHECK(c.sc.router(name).data->te.iface(1)->reserved == Approx(0.0));
         CHECK_FALSE(c.sc.router(name).data->lsp_is_active(c.lsp_objid));
     }
+    // The head end's own forwarding state is down too, so nothing is pushed into the LSP that
+    // no longer exists: every mapping of it is failed and the selector skips it.
+    const LabelSpace& head_ls = *c.sc.router("A").data->spaces.find(0);
+    REQUIRE(head_ls.ftn_size() == 1);
+    const LabelInfo& head_ftn = head_ls.ftn().begin()->second;
+    REQUIRE(head_ftn.nhlfes.size() == 1);
+    CHECK(head_ftn.nhlfes.front().weight == Failed_LSP_Weight);
+    const Nhlfe* head_nhlfe = head_ls.nhlfe(head_ftn.nhlfes.front().nhlfe_index);
+    REQUIRE(head_nhlfe != nullptr);
+    CHECK_FALSE(head_nhlfe->lsp_status);
+
     // The tear really travelled: the head end sent one and so did the transit node.
     CHECK(c.sc.rsvp_of("A")->path_tear_sent() == 1);
     CHECK(c.sc.rsvp_of("B")->path_tear_sent() == 1);
