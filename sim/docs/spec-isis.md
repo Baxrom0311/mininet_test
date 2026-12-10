@@ -386,7 +386,7 @@ exactly `00`, and dots are purely cosmetic. The area id is *everything* in front
 the model does not require the AFI/IDI structure of a real NSAP. **VERIFIED** `[sys.ex]`.
 
 There is **no parity check** on the area part: `isis_system_net_parse` copies whatever is left into
-the area-id string (`strncpy (area_id_str, temp_str, net_len)`), and `isis_id_set` — reached through
+the area-id string with a plain `strncpy` of that length, and `isis_id_set` — reached through
 `isis_id_from_str_create` — prepends a `'0'` to any odd-length id string before storing it. So
 `4.0001.0000.0000.0001.00` with `System ID Length` 6 is a NET the model accepts, with area id
 `040001` (3 bytes). A port that refuses an odd number of area hex digits loses IS-IS on that node
@@ -3533,15 +3533,14 @@ said, what the model really does, and what our port does.
    with the rest of the event and parks it too, so the very first ISH of a run — the one that
    arrives before the peer has started — is delivered, and a point-to-point adjacency comes up
    at the start time instead of one hello interval later. The difference is observable in T-2.
-8. **The modelled packet size is not settled (§9.1).** The packet format declares three fields:
-   `Type` at **0 bits** ("This field does not contribute towards the size of the PDU"), `Header`
-   at a fixed **64 bits**, and `PDU Fields` as a structure whose size is "the size of this field
-   when its value is set to a given data structure" (`isis_pdu.pk.m`). The two calls that decide
-   the size are `op_pk_nfd_set (pk, "PDU Fields", pdu, isis_pdu_copy, isis_pdu_destroy,
-   pdu_ptr->pdu_len)` (`isis_interface_support.ex.c:522`) and
-   `pk_bulk_size = (pdu_ptr->pdu_len * 8) - ISISC_PDU_HEADER_LEN` followed by
-   `op_pk_bulk_size_set` (`:532`, `:535`). OPNET's total size is the sum of the field sizes plus
-   the bulk size, so with `S` for whatever the `PDU Fields` structure contributes:
+8. **The modelled packet size is not settled (§9.1).** The packet format (`isis_pdu.pk.m`)
+   declares three fields: `Type`, whose own description says it adds nothing to the PDU size;
+   `Header`, a fixed **64 bits**; and `PDU Fields`, a structure field whose size is whatever the
+   call that sets its value declares. Two calls decide the size: `op_pk_nfd_set` on `PDU Fields`,
+   whose size argument is `pdu_len` — a byte count (`isis_interface_support.ex.c:522`) — and
+   `op_pk_bulk_size_set` with `pdu_len * 8 - ISISC_PDU_HEADER_LEN` (`:532`, `:535`). OPNET's
+   total size is the sum of the field sizes plus the bulk size, so with `S` for whatever the
+   `PDU Fields` structure contributes:
 
    ```
    total = 0 + 64 + S + (8*pdu_len - 64) = 8*pdu_len + S
