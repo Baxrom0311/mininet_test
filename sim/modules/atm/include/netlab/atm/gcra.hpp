@@ -1,0 +1,110 @@
+#pragma once
+// Usage parameter control: the generic cell rate algorithm and the UPC schemes built on it
+// (sim/docs/atm.md section 6). Pure classes, no kernel dependency.
+//
+// GCRA(I, L) is the continuous-state leaky bucket of ATM Forum TM 4.0. The reference's form of
+// the test is confirmed in atm.md fact F9 and is reproduced here exactly, including the strict
+// comparison against the limit:
+//     X_1 = X - (t - LCT)
+//     X_1 < 0   -> conforming, X  = I,        LCT = t
+//     X_1 < L   -> conforming, X  = X_1 + I,  LCT = t
+//     otherwise -> non-conforming, state unchanged
+// A strict `<` means a cell arriving exactly L late is already non-conforming; with L = 0 only
+// the first branch can conform, so a cell exactly one emission interval apart conforms and one
+// a picosecond early does not.
+#include <cstdint>
+
+#include "netlab/atm/types.hpp"
+#include "netlab/core/time.hpp"
+
+namespace netlab::atm {
+
+// One leaky bucket. Time is kept in seconds as a double because the increments are reciprocals
+// of cell rates, which are not whole picoseconds; the *inputs* are SimTime, so a given cell
+// arrival sequence always produces the same bucket state whatever the partitioning.
+class LeakyBucket {
+public:
+    LeakyBucket() = default;
+    LeakyBucket(double increment, double limit, SimTime start)
+        : inc_(increment), limit_(limit), lct_(start.seconds()) {}
+
+    bool active() const { return inc_ > 0; }
+    double increment() const { return inc_; }
+    double limit() const { return limit_; }
+    double x() const { return x_; }
+
+    // Tests `t` against the bucket. `commit` false leaves the state untouched (used to assess a
+    // cell against two buckets where the first already decided to discard it).
+    bool conforming(SimTime t, bool commit = true);
+
+private:
+    double inc_ = 0, limit_ = 0, x_ = 0, lct_ = 0;
+};
+
+// The UPC action a non-conforming cell gets, per bucket. Named after what it does, with the same
+// three outcomes the reference has.
+enum class UpcAction : std::uint8_t { None = 0, Tag = 1, Discard = 2 };
+
+// The UPC schemes of ATM Forum TM 4.0, with the reference's names and bucket assignment
+// (atm.md fact F10):
+//   Cbr / Abr / Ubr1  one bucket: the CLP=0+1 aggregate against PCR
+//   Cbr0 / Cbr0Tag    bucket 1: CLP=0 cells against SCR0; bucket 2: the aggregate against PCR
+//   Vbr1              bucket 1: the aggregate against PCR; bucket 2: the aggregate against SCR
+//   Vbr2 / Vbr3       bucket 1: the aggregate against PCR; bucket 2: CLP=0 cells against SCR0
+//   Ubr2              no policing at all
+enum class UpcScheme : std::uint8_t { Cbr, Cbr0, Cbr0Tag, Vbr1, Vbr2, Vbr3, Abr, Ubr1, Ubr2 };
+
+// When the policer runs at all. The reference's default means "on for an SVC across a UNI, and
+// always on for a PVC"; this module has no signalling, so every connection is a PVC and Default
+// behaves as AllOn.
+enum class UpcConfig : std::uint8_t { Default, AllOn, AllOff, SvcOn, SvcOff };
+
+struct UpcPolicy {
+    UpcScheme scheme = UpcScheme::Ubr2;
+    UpcConfig config = UpcConfig::Default;
+    UpcAction bucket1 = UpcAction::None;
+    UpcAction bucket2 = UpcAction::None;
+
+    // The policy the reference's shipped defaults amount to for each category: CBR and the two
+    // VBRs police, ABR and UBR do not.
+    static UpcPolicy for_category(ServiceCategory c);
+};
+
+enum class UpcStatus : std::uint8_t { Accepted, Tagged, Discarded };
+
+// The pair of buckets a connection is policed with, built from a traffic descriptor.
+//
+//   PCR bucket: I = 1/PCR, L = CDVT
+//   SCR bucket: I = 1/SCR, L = BT = (MBS - 1) * (1/SCR - 1/PCR)
+//
+// Note what the SCR limit is NOT: TM 4.0 writes the SCR bucket's limit as BT + CDVT, and the
+// reference uses BT alone (atm.md fact F9). We follow the reference, because parity is the
+// point, and `scr_limit_includes_cdvt` switches to the standard's form for anyone who wants it.
+class Policer {
+public:
+    Policer() = default;
+    Policer(const TrafficDescriptor& td, UpcPolicy policy, SimTime start,
+            bool scr_limit_includes_cdvt = false);
+
+    // Assesses one cell arriving at `t` with cell loss priority `clp`, applying the scheme's
+    // bucket assignment and actions. Tagging is reported, not applied: the caller owns the cell.
+    UpcStatus assess(SimTime t, Clp clp);
+
+    const UpcPolicy& policy() const { return policy_; }
+    bool enabled() const { return enabled_; }
+
+    // Exposed for tests and for the module document's worked numbers.
+    const LeakyBucket& pcr_bucket() const { return pcr_; }
+    const LeakyBucket& pcr0_bucket() const { return pcr0_; }
+    const LeakyBucket& scr_bucket() const { return scr_; }
+    const LeakyBucket& scr0_bucket() const { return scr0_; }
+    double burst_tolerance() const { return bt_; }
+
+private:
+    UpcPolicy policy_;
+    LeakyBucket pcr_, pcr0_, scr_, scr0_;
+    double bt_ = 0, bt0_ = 0;
+    bool enabled_ = false;
+};
+
+}  // namespace netlab::atm
