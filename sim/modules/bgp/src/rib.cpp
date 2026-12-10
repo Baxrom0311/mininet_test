@@ -37,6 +37,29 @@ void RteTable::trigger_convergence() {
     if (convergence_) convergence_();
 }
 
+std::vector<RteEntryPtr> RteTable::take_routes() {
+    std::vector<RteEntryPtr> gone = std::move(routes_);
+    routes_.clear();
+    // One event per entry, exactly as deleting them one at a time would fire; for anything but a
+    // Loc-RIB this is a no-op, so an Adj-RIB-In or Adj-RIB-Out drain counts nothing.
+    for (std::size_t i = 0; i < gone.size(); ++i) trigger_convergence();
+    return gone;
+}
+
+void RteTable::assign_sorted(std::vector<RteEntryPtr> sorted) {
+    const bool is_sorted =
+        std::is_sorted(sorted.begin(), sorted.end(), [](const RteEntryPtr& a, const RteEntryPtr& b) {
+            return a->dest_prefix < b->dest_prefix;
+        });
+    if (!routes_.empty() || !is_sorted) {
+        // Not a batch install: fall back to inserting each entry at its sorted position.
+        for (RteEntryPtr& e : sorted) (void)rte_entry_insert(std::move(e));
+        return;
+    }
+    routes_ = std::move(sorted);
+    for (std::size_t i = 0; i < routes_.size(); ++i) trigger_convergence();
+}
+
 std::size_t RteTable::rte_entry_insert(RteEntryPtr e) {
     std::size_t pos = 0;
     (void)find(e->dest_prefix, &pos);

@@ -29,7 +29,14 @@ struct SendPreprocessResult {
 };
 
 // `bgp_support_route_send_preprocess`: the entire export pipeline, steps 1..14 in order.
-SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& conn, const RteEntryPtr& rte);
+//
+// `defer_rib_out`, when given, takes step 14's Adj-RIB-Out insert: the exported entry is appended
+// to it instead, and the caller installs the batch itself. The initial table dump uses it, because
+// it walks the Loc-RIB backwards (7.4.1) and would otherwise insert every route at position 0 of
+// the Adj-RIB-Out -- the whole array moved once per route. The exported entries and their order are
+// the same either way.
+SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& conn, const RteEntryPtr& rte,
+                                           std::vector<RteEntryPtr>* defer_rib_out = nullptr);
 
 // One UPDATE as the export side builds it (9.12). The FSM turns each one into a packet.
 struct UpdateOut {
@@ -49,7 +56,8 @@ std::vector<UpdateOut> new_route_indication_handle(ConnInfo& conn);
 // that directly connected BGP networks go out before routes whose NEXT_HOP lies in them.
 std::vector<UpdateOut> local_tbl_advertise(LocalSystemInfo& local, ConnInfo& conn);
 // One route through the export pipeline, as one UPDATE (or nothing).
-std::optional<UpdateOut> rte_entry_advertise(LocalSystemInfo& local, ConnInfo& conn, const RteEntryPtr& rte);
+std::optional<UpdateOut> rte_entry_advertise(LocalSystemInfo& local, ConnInfo& conn, const RteEntryPtr& rte,
+                                            std::vector<RteEntryPtr>* defer_rib_out = nullptr);
 // 14.4: the generated default route, advertised after the table dump when
 // default-information-originate is set on this peer and family.
 std::optional<UpdateOut> default_route_advertise(LocalSystemInfo& local, ConnInfo& conn, AddrFamily family);

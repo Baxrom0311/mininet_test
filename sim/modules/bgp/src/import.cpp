@@ -171,12 +171,15 @@ void update_message_handle(LocalSystemInfo& local, ConnInfo& conn, const UpdateI
 
 std::optional<std::vector<MpPrefix>> all_exchanged_rte_withdraw(ConnInfo& conn) {
     if (conn.adj_rib_in.empty()) return std::nullopt;
+    // The reference drains the Adj-RIB-In from the head while building the result at the head, so
+    // the withdrawal list is the REVERSE of the prefix-sorted order, and that order reaches the
+    // wire. The table's contents are taken in one move and walked backwards, which is the same
+    // list without the two memmoves per route.
+    const std::vector<RteEntryPtr> gone = conn.adj_rib_in.take_routes();
     std::vector<MpPrefix> out;
-    // The Adj-RIB-In is drained from the head while the result is built at the head, so the
-    // withdrawal list is the REVERSE of the prefix-sorted order, and that order reaches the wire.
-    while (!conn.adj_rib_in.empty()) {
-        RteEntryPtr gone = conn.adj_rib_in.ith_entry_delete(0);
-        if (gone) out.insert(out.begin(), gone->dest_prefix);
+    out.reserve(gone.size());
+    for (auto it = gone.rbegin(); it != gone.rend(); ++it) {
+        if (*it) out.push_back((*it)->dest_prefix);
     }
     conn.adj_rib_in.new_routes().clear();
     conn.adj_rib_in.num_new_routes = 0;

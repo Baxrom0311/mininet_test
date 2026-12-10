@@ -1,4 +1,5 @@
 // spec-bgp.md 11.2, 9.12, 7.4.1 and acceptance tests 22, 39-50, 76, 77: the export side.
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 
 #include "bgpfix.hpp"
@@ -462,4 +463,90 @@ TEST_CASE("11.2 step 13 an unchanged route reuses the original entry") {
     const auto out2 = route_send_preprocess(f.local, ebgp, r2);
     REQUIRE(out2.route);
     CHECK(out2.route != r2);
+}
+
+TEST_CASE("7.4.1 the initial dump installs its Adj-RIB-Out in one batch, in the same order") {
+    // The dump walks the Loc-RIB backwards for wire order (test 29 above), so every exported
+    // route sorts below everything already in the Adj-RIB-Out and each insert would move the
+    // whole array: an n-prefix table costs n^2/2 element moves on every session bring-up. The
+    // batch install must produce exactly the table the per-route path produces, and the same
+    // UPDATE order. This test pins both by running the two paths side by side -- the second peer
+    // starts with one entry in its Adj-RIB-Out, which is what takes the per-route path.
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& bulk = f.add_peer({.remote_as = 65009, .address = "10.0.0.2"});
+    ConnInfo& one_by_one = f.add_peer({.remote_as = 65009, .address = "10.0.0.3"});
+    // Inserted in an order that is neither ascending nor descending, so the Loc-RIB's own sort
+    // decides the walk.
+    std::vector<std::string> prefixes;
+    for (int i = 0; i < 40; ++i) {
+        prefixes.push_back("10." + std::to_string((i * 7) % 40) + ".0.0/16");
+    }
+    prefixes.push_back("192.168.0.0/16");
+    prefixes.push_back("172.16.0.0/12");
+    for (const std::string& p : prefixes) f.local.loc_rib.rte_entry_insert(originated(p));
+    const std::size_t n = f.local.loc_rib.size();
+    REQUIRE(n == prefixes.size());
+
+    // The per-route path: one unrelated entry in the Adj-RIB-Out to start with.
+    auto seed = originated("9.9.9.0/24");
+    one_by_one.adj_rib_out.rte_entry_insert(seed);
+
+    const auto bulk_updates = local_tbl_advertise(f.local, bulk);
+    const auto slow_updates = local_tbl_advertise(f.local, one_by_one);
+
+    // Same UPDATEs, in the same order: descending by prefix, one per route.
+    REQUIRE(bulk_updates.size() == n);
+    REQUIRE(slow_updates.size() == n);
+    for (std::size_t i = 0; i < n; ++i) {
+        INFO("update " << i);
+        CHECK(bulk_updates[i].nlri.size() == 1);
+        CHECK(bulk_updates[i].nlri.front() == slow_updates[i].nlri.front());
+        if (i > 0) CHECK(bulk_updates[i].nlri.front() < bulk_updates[i - 1].nlri.front());
+    }
+    // Same Adj-RIB-Out: prefix-sorted, one entry per route, and the per-route table differs only
+    // by the entry it started with.
+    REQUIRE(bulk.adj_rib_out.size() == n);
+    REQUIRE(one_by_one.adj_rib_out.size() == n + 1);
+    std::vector<MpPrefix> from_bulk;
+    for (const RteEntryPtr& e : bulk.adj_rib_out.routes()) from_bulk.push_back(e->dest_prefix);
+    std::vector<MpPrefix> from_slow;
+    for (const RteEntryPtr& e : one_by_one.adj_rib_out.routes()) {
+        if (e == seed) continue;
+        from_slow.push_back(e->dest_prefix);
+    }
+    CHECK(from_bulk == from_slow);
+    CHECK(std::is_sorted(from_bulk.begin(), from_bulk.end()));
+    // Every route is findable by prefix, which is what the binary search needs.
+    for (const MpPrefix& p : from_bulk) CHECK(bulk.adj_rib_out.find(p) != nullptr);
+    // And the MRAI store saw every prefix once, in the same order, on both paths.
+    CHECK(bulk.af(AddrFamily::Ipv4)->mrai.size() == n);
+    CHECK(one_by_one.af(AddrFamily::Ipv4)->mrai.size() == n);
+    // An Adj-RIB-Out fires no convergence event, however its entries got there.
+    CHECK(bulk.adj_rib_out.convergence_events() == 0);
+    CHECK(one_by_one.adj_rib_out.convergence_events() == 0);
+}
+
+TEST_CASE("9.2 take_routes empties the table and returns its contents in order") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    ConnInfo& peer = f.add_peer({.remote_as = 65009, .address = "10.0.0.2"});
+    for (const char* p : {"10.0.0.0/8", "10.0.1.0/24", "192.168.0.0/16"}) {
+        peer.adj_rib_in.rte_entry_insert(originated(p));
+    }
+    const std::vector<RteEntryPtr> gone = peer.adj_rib_in.take_routes();
+    REQUIRE(gone.size() == 3);
+    CHECK(gone[0]->dest_prefix == mp("10.0.0.0/8"));
+    CHECK(gone[1]->dest_prefix == mp("10.0.1.0/24"));
+    CHECK(gone[2]->dest_prefix == mp("192.168.0.0/16"));
+    CHECK(peer.adj_rib_in.empty());
+    CHECK(peer.adj_rib_in.find(mp("10.0.0.0/8")) == nullptr);
+    CHECK(peer.adj_rib_in.convergence_events() == 0);
+    // A Loc-RIB counts one convergence event per entry taken, exactly as deleting them one at a
+    // time would.
+    for (const char* p : {"10.0.0.0/8", "10.0.1.0/24"}) f.local.loc_rib.rte_entry_insert(originated(p));
+    const std::size_t before = f.local.loc_rib.convergence_events();
+    CHECK(f.local.loc_rib.take_routes().size() == 2);
+    CHECK(f.local.loc_rib.convergence_events() == before + 2);
+    CHECK(f.local.loc_rib.empty());
 }

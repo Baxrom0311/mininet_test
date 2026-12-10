@@ -36,7 +36,8 @@ Addr next_hop_for(const LocalSystemInfo& local, const ConnInfo& conn, AddrFamily
 
 }  // namespace
 
-SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& conn, const RteEntryPtr& rte) {
+SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& conn, const RteEntryPtr& rte,
+                                           std::vector<RteEntryPtr>* defer_rib_out) {
     SendPreprocessResult out;
     if (!rte || !rte->path_attrs) {
         out.suppressed = true;
@@ -202,6 +203,13 @@ SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& con
         out.delayed_by_mrai = true;
         return out;
     }
+    if (defer_rib_out != nullptr) {
+        // The caller installs the batch. Nothing below step 14 reads the Adj-RIB-Out, and the
+        // prefixes of one batch are distinct, so deferring cannot change what is stored.
+        defer_rib_out->push_back(result);
+        out.route = result;
+        return out;
+    }
     std::size_t pos = 0;
     if (conn.adj_rib_out.find(result->dest_prefix, &pos) != nullptr) {
         conn.adj_rib_out.ith_entry_replace(pos, result);
@@ -226,10 +234,11 @@ std::vector<UpdateOut> new_route_indication_handle(ConnInfo& conn) {
     if (conn.adj_rib_out.num_new_routes > 0) {
         const std::size_t n = conn.adj_rib_out.num_new_routes;
         std::vector<RteEntryPtr>& list = conn.adj_rib_out.new_routes();
-        for (std::size_t i = 0; i < n && !list.empty(); ++i) {
-            // Removed from the HEAD, one per UPDATE.
-            RteEntryPtr rte = list.front();
-            list.erase(list.begin());
+        out.reserve(n);
+        for (std::size_t i = 0; i < n && i < list.size(); ++i) {
+            // The reference removes each entry from the HEAD as it builds its UPDATE; walking by
+            // index is the same order, and the whole list is cleared below either way.
+            const RteEntryPtr& rte = list[i];
             UpdateOut u;
             u.nlri.push_back(rte->dest_prefix);
             // Its own copy of the path attributes: a replacement route found after a withdrawal
@@ -255,8 +264,9 @@ std::vector<UpdateOut> new_route_indication_handle(ConnInfo& conn) {
     return out;
 }
 
-std::optional<UpdateOut> rte_entry_advertise(LocalSystemInfo& local, ConnInfo& conn, const RteEntryPtr& rte) {
-    const SendPreprocessResult r = route_send_preprocess(local, conn, rte);
+std::optional<UpdateOut> rte_entry_advertise(LocalSystemInfo& local, ConnInfo& conn, const RteEntryPtr& rte,
+                                            std::vector<RteEntryPtr>* defer_rib_out) {
+    const SendPreprocessResult r = route_send_preprocess(local, conn, rte, defer_rib_out);
     if (!r.route) return std::nullopt;
     UpdateOut u;
     u.nlri.push_back(r.route->dest_prefix);
@@ -271,8 +281,23 @@ std::vector<UpdateOut> local_tbl_advertise(LocalSystemInfo& local, ConnInfo& con
     // bottom of the prefix-sorted table -- are advertised before routes whose NEXT_HOP lies in
     // them. Synchronisation is always on, so the receiver would reject those otherwise (12.2).
     const std::vector<RteEntryPtr>& routes = local.loc_rib.routes();
+    // Every route of a descending walk sorts BELOW everything already in the Adj-RIB-Out, so each
+    // insert would move the whole array: the dump of an n-prefix table costs n^2/2 element moves.
+    // When the table starts empty -- a session coming up, which is when this runs -- the exported
+    // entries are collected instead and installed once, in the same order. A non-empty table
+    // (nothing in the model gets here with one) takes the per-route path.
+    std::vector<RteEntryPtr> exported;
+    const bool bulk = conn.adj_rib_out.empty();
+    if (bulk) exported.reserve(routes.size());
+    out.reserve(routes.size());
     for (std::size_t i = routes.size(); i-- > 0;) {
-        if (auto u = rte_entry_advertise(local, conn, routes[i])) out.push_back(std::move(*u));
+        if (auto u = rte_entry_advertise(local, conn, routes[i], bulk ? &exported : nullptr)) {
+            out.push_back(std::move(*u));
+        }
+    }
+    if (bulk) {
+        std::reverse(exported.begin(), exported.end());
+        conn.adj_rib_out.assign_sorted(std::move(exported));
     }
     // 14.4: default-information-originate runs after the table dump.
     for (std::size_t f = 0; f < BgpC_Addr_Family_Count; ++f) {

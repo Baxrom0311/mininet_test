@@ -162,11 +162,10 @@ std::size_t absorb_new_routes(LocalSystemInfo& local, ConnInfo& conn) {
     std::vector<RteEntryPtr>& list = conn.adj_rib_in.new_routes();
     std::size_t accepted = 0;
     // The reference's loop indexes with an increasing counter while removing, which visits every
-    // other element of a longer list; draining from the head is the same for a list whose size
-    // equals the counter and is not fragile (9.7).
-    for (std::size_t i = 0; i < n && !list.empty(); ++i) {
-        RteEntryPtr e = list.front();
-        list.erase(list.begin());
+    // other element of a longer list; walking the list by index is the same for a list whose size
+    // equals the counter, and the whole list is cleared below either way (9.7).
+    for (std::size_t i = 0; i < n && i < list.size(); ++i) {
+        const RteEntryPtr& e = list[i];
         e->admin = conn.bgp_connection_type == ConnType::Ebgp ? local.admin_distance : local.ibgp_admin_distance;
         if (reachable_rte_process(local, e)) ++accepted;
     }

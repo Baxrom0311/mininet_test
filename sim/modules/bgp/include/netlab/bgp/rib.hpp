@@ -75,6 +75,15 @@ public:
     // how many went away.
     std::size_t unreachable_routes_withdraw(std::span<const MpPrefix> withdrawn);
 
+    // 4.4: the whole table's contents in one move, leaving it empty. Equivalent to deleting every
+    // entry from position 0 upwards, convergence events included, without the per-entry memmove
+    // that makes draining a table quadratic.
+    std::vector<RteEntryPtr> take_routes();
+    // 7.4.1: install an already prefix-sorted batch as the table's contents. Equivalent to
+    // inserting the entries one by one at their sorted positions into an EMPTY table, convergence
+    // events included; the table must be empty, because a batch cannot be merged in place.
+    void assign_sorted(std::vector<RteEntryPtr> sorted);
+
     // The hand-off list to the parent (9.6, 9.7, 9.12). `num_new_routes` counts the entries at
     // the head of `new_routes` that are fresh.
     std::vector<RteEntryPtr>& new_routes() { return new_routes_; }
