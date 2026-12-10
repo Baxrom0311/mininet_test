@@ -213,7 +213,7 @@ against a hand-written table in `tests/test_case_ospf_convergence.cpp`:
 | bits sent by r1 | 23296 | 271.5 (1.17 %) | 23104 … 23872 |
 | sample writes by r1 | 115 | 1.41 | 114 … 118 |
 | bits received by r1 | 23232 | 313.5 (1.35 %) | 22848 … 23616 |
-| re-convergence at r1 and at r2 | 5.000000 | 0 | exactly 5 in all ten runs |
+| re-convergence at r1 and at r2 | 5.000000 | 0 | the same value in all ten runs: exactly 5 at r2, 5 + 1.4e-14 at r1 (one double rounding of 125.001 - 0.001 - 120) |
 | router-LSAs / routes / cost sum | 4 / 4 / 160 | 0 | exact in all ten runs |
 
 ### Theirs, and the verdict
