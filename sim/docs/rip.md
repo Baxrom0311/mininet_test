@@ -255,5 +255,74 @@ Two minimal changes, each in its own commit with its own test:
   transition conditions of spec 3.1 — in the reference either (spec 22.13). Acceptance 7 exercises
   it by setting the flag after initialisation and reloading the table through a `Clear Route Table`
   recovery.
-* **No reference capture.** No number in the acceptance tests has been compared against a run of
-  the real simulator (spec 21.1); they are all derived from the specification.
+* **No reference capture _of the acceptance tests_.** No number in the acceptance tests here has
+  been compared against a run of the real simulator (spec 21.1); they are all derived from the
+  specification. The module as a whole *has* been compared now - see "Validation against the
+  reference simulator" below - but that comparison is a validation case, not these tests.
+
+## Validation against the reference simulator (2026-12-10)
+
+Case `rip-convergence`, 20 seeds a side: five pure serial routers in a line, RIP on every
+connected interface with the reference model's own defaults, link 2 broken at 60 s. Verdict
+**52 pass, 0 fail, 0 inconclusive**. The full argument is
+`sim/validation/cases/rip-convergence.md`; what matters here is what it says about this module.
+
+**What agreed, exactly.** All 40 forwarding-table metrics - five routers x four prefixes x two
+snapshots - are identical on both sides, on every seed, including every "no route" after the
+partition. So this port agrees with the reference on: the hop count it installs for every prefix;
+that a failed interface's own connected route leaves the forwarding table; that the learned routes
+on the far side of a partition are poisoned and flushed rather than left to age out; and that the
+break is not over-propagated (the two multi-hop routes that should survive on the far side of the
+break do survive, at the metric they had).
+
+The update traffic agreed exactly too - 99.2 bit/s sent and 70.4 bit/s delivered, and message
+counts of 6, 12, 12 sent and 6, 6 received - which pins three things together: the message size
+rule (32 + 160 x entries bits), that split horizon with poison reverse puts **every** route table
+entry in the message rather than omitting the ones learned on the outgoing interface, and that a
+failed interface keeps sourcing updates onto a dead wire (spec 13.3). Any of the three being wrong
+would move the bits/s figure.
+
+### R-V1. Our convergence-time distribution is narrower than theirs (open)
+
+The one quantity of that case that is not exact is *when* each router's table reached the
+converged state (the latest install time over its RIP routes, read the same way on both sides).
+The means agree well inside the declared band - the largest difference is 0.63 s on a mean of
+about 12 s - but the **spread does not look the same**. Over the same 20 seeds:
+
+| router | reference sd | our sd | ours / theirs |
+|---|---|---|---|
+| `r0` | 2.918 s | 1.749 s | 0.60 |
+| `r1` | 2.135 s | 1.812 s | 0.85 |
+| `r2` | 1.383 s | 0.900 s | 0.65 |
+| `r3` | 2.342 s | 1.758 s | 0.75 |
+| `r4` | 2.870 s | 2.661 s | 0.93 |
+
+Ours is smaller at **all five** routers. Taken one router at a time this is weak evidence - the
+variance ratio reaches about 2.8 at `r0` and 2.4 at `r2`, which with 19 and 19 degrees of freedom
+is around the 5 % level, and `r1` and `r4` are nowhere near significant. Taken together it is
+harder to dismiss: five out of five in the same direction has probability 1/32 under the null that
+the two distributions are the same and the routers are independent (they are not fully
+independent - they share the same five start-time draws per seed - which weakens that figure
+without reversing it).
+
+**What it would mean if real.** The convergence instant is a sum of a start time drawn once per
+router and one triggered-update delay per hop the news travels. A narrower distribution on our
+side would point at a *missing* source of randomness or a narrower one: fewer triggered-update
+delays in the chain (news arriving in a scheduled update where the reference sends a triggered
+one), a triggered-update delay drawn once and reused where the reference redraws, or a different
+support for one of the two uniforms. Note that nothing about the *converged result* is affected -
+the 47 exact numbers rule out any difference in what is learned, so this is purely about when.
+
+**Why it is not resolved here.** Settling it needs more seeds, not more argument: the resolution
+of both the mean and the variance comparison falls as `1/sqrt(n)`, a reference run of this
+scenario costs about 0.02 s of VM time, and the case's seed list must not be extended after a
+result has been looked at - a fresh, larger, pre-declared list is the honest way to do it. Until
+then this is an observation with its numbers written down, not a finding.
+
+### What this case does NOT test about RIP
+
+Version 2 and its masks, authentication, the interaction with other protocols through
+administrative distance, redistribution, a topology with equal-cost alternatives (a line has one
+path per prefix, which is deliberate - it removes tie-breaking as an explanation for any
+disagreement), route aging without a link failure, and the count-to-infinity behaviour a loop
+would produce. Each needs its own case.

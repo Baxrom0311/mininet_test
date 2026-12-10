@@ -325,6 +325,7 @@ ones and the parsers now check their own column labels against the declared form
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
+| `rip-convergence` | the project's first routing-protocol comparison. Five pure serial routers in a line, RIP on every connected interface with the reference model's own defaults, link 2 broken at 60 s. Compares the converged forwarding table of every router before the break and after it (40 hop counts, each of which must agree exactly), the update traffic the network generates and the part of it that is delivered, the message counts of three senders and two receivers, and - as a distribution - when each router's table reached the converged state | **the reference simulator, 20 seeds** (`opnet.ref`, two channels: probes and the OT routing-table report), and analytic underneath | **pass**, 52 of 52 - see section 14 and `sim/validation/cases/rip-convergence.md` |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
 
@@ -362,10 +363,13 @@ puts the module in the hierarchical name. That is exactly the failure the paragr
 "a named error rather than silent data loss", and it was - the conversion came back empty and said
 which pattern produced it.
 
-**One case is now validated against the real reference simulator** (2026-12-10), and it is the
-first in the project: `eth-coax-bus-csmacd`. Its reference numbers come from ten runs of a
-scenario that exists on the reference side, built by an EMA program rather than by hand
-(section 13). The other three cases are still checked against closed-form theory only, which is a
+**Two cases are now validated against the real reference simulator** (2026-12-10). The first was
+`eth-coax-bus-csmacd`; its reference numbers come from ten runs of a scenario that exists on the
+reference side, built by an EMA program rather than by hand (section 13). The second is
+`rip-convergence`, from twenty runs of a five-router scenario built the same way, and it is the
+first comparison in the project that is about a *protocol's decisions* rather than a link's
+arithmetic: 40 of its 52 compared numbers are hop counts in a forwarding table, which have to
+agree exactly or not at all (section 14). The other three cases are still checked against closed-form theory only, which is a
 strong check of our arithmetic and of the mechanisms (transmission and propagation delay, queueing,
 collision detection, the random streams) but says nothing about *fidelity to OPNET's choices* where
 OPNET had a choice. The reports say which of the two each line rests on.
@@ -1323,3 +1327,89 @@ destroyed) and `nl_ethcoax_station` (`ethcoax_station_adv` with its sink module'
 attribute pointed at `nl_sink`). The sink only discards packets and registers nothing this case
 compares, so the repair cannot move a compared number - but it is a change to the reference side
 and it is recorded here rather than left as a footnote.
+
+---
+
+## 14. A routing table is not a statistic: the OT channel (2026-12-10)
+
+Everything in sections 12 and 13 is about *vector* statistics: a probe collects a series of
+(time, value) samples and the converter turns it into text. The first routing-protocol case,
+`rip-convergence`, needed something that route has no answer for. **A routing table is not a
+series.** No probe can collect it, nothing about it is a sample, and the strongest single piece of
+evidence a routing comparison can produce - "both simulators converged to the same table, metric
+for metric" - is therefore not reachable through the probe route at all.
+
+The reference publishes it somewhere else: every `ip` module writes its forwarding table into the
+run's **object table (OT) report file** when the simulation attribute
+`IP Routing Table Export/Import` is 1, and the installation ships a converter, `op_res_to_xml`,
+which turns that file into XML. So the harness grew a second capture channel beside the first.
+
+### How it is captured
+
+    op_runsim ... -"IP Routing Table Export/Import" 1 -"RIP Sim Efficiency" 0
+    op_res_to_xml -res <net>-DES-<n>.ot -xml <path>
+
+and the XML, behind a provenance block of ours, is a *staging file* exactly as a converted vector
+export is. Parsing is a separate offline step (`netlab-validate parse-rtables`), so a parser fix
+re-applies to an old capture without touching the VM - the same rule section 12 states for the
+vector channel.
+
+**MEASURED: a simulation attribute IS settable from a batch run.** An unknown `-name value` pair
+on the batch runner's command line becomes a model preference, which is where the kernel's
+simulation-attribute lookup reads from. That is what makes both of the preferences above possible,
+and it is why `ValidationCase::opnet_sim_attrs` exists: a case can declare the attributes its
+reference run needs, the VM driver appends them last (so nothing the harness sets can be
+overridden by accident) and the captured file records them in its header.
+
+**MEASURED: the report is written at the END of the simulation and nowhere else.** There is no
+periodic export and no way to ask for one mid-run. A case that wants the table at two instants -
+`rip-convergence` wants one before its link break and one after - must therefore run each seed
+**twice**, at the two durations, with every other preference identical. The short run is bit-for-
+bit the first part of the long one.
+
+**MEASURED: what a row carries.** `DestAddr`, `RouteMetric`, `NextHopAddr`, `NextHopNode`,
+`OutgoingIfc`, `SrcProto`, `AdminDist`, `InsertTime` - which is the whole of what a routing
+protocol's correctness is about, *including when each route was installed*. The scanner also has
+to survive a nested `NextHopNode.HOTLINK` element that is not a cell, blank filler rows, and a
+trailing "gateway of last resort" row that is not a route.
+
+### What the channel can and cannot time
+
+`InsertTime` timestamps route **installs**. Reduced per node - the latest install time over the
+rows one protocol owns - it is the instant that node's table last changed, i.e. when it reached
+the converged state the snapshot shows, and `rip-convergence` compares exactly that against our
+own FIB's insert times.
+
+It does **not** timestamp withdrawals, and after a link break re-convergence is almost entirely
+withdrawal. So the instant a *post*-break table was reached is not published by this channel at
+all: a router that lost every learned route has no install time to read, and one that kept its
+routes still shows the time it installed them before the break. Reading a missing install time as
+0 would drag a timing distribution towards zero, so `add_rtable_time_samples` refuses it instead.
+What a case can still establish about re-convergence without it is in
+`sim/validation/cases/rip-convergence.md`.
+
+### The trap: a result-set name can make the converter write nothing
+
+**MEASURED, and it cost three complete captures.** With `-net_name NLRIP5`, a result set named
+`NLRIP5-s<seed>` makes `op_cvov` export **nothing at all** - no output file, no diagnostic, exit
+status 0 - in **both** `-vector_data` and `-vector_header` mode, from a container that an
+otherwise identical run had just produced in the same directory. The same run recorded into
+`NLRIP5s<seed>` or `NLRIP5_s<seed>` exports normally, and `op_res_to_xml` writing to the same
+output directory worked throughout, which is what ruled out a permissions or path problem.
+
+This is **not** simply "a hyphen": the eth case's `NETLAB-ethcoax4-s1` works, and that is the name
+`sim/tools/opnet/fetch_reference.sh` builds (`${net_name}-s${seed}`). The trigger is not
+characterised. What is certain is the failure mode, and it is the dangerous kind - a silent empty
+export rather than an error - so:
+
+* a capture must check that every export file it expected is non-empty before assembling a staging
+  file (the RIP capture script does, and that is how this was caught);
+* when a conversion produces nothing, **suspect the result-set name before the pattern**. The
+  pattern was the first suspect here and it was innocent.
+
+### The two-channel reference file
+
+One `opnet.ref` carries both: `parse-export` writes the probe-collected statistics, then
+`parse-rtables --merge` adds the routing-table numbers to the same file. Each channel records its
+own provenance in `meta` lines, including the exact converter command line per seed and per
+snapshot, so which number came from which channel is never a guess.
