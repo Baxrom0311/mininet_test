@@ -550,7 +550,7 @@ ValidationCase rip_convergence_case() {
     // no arithmetic structure at any lag, and a range that keeps the seeds small - the one place
     // the reference's seed map was measured NOT to be affine is around the small seeds.
     c.seeds = {1415, 9265, 3589, 7932, 3846, 2643, 3832, 7950, 2884, 1971,
-               6939, 9375, 1058, 2097, 4944, 5923, 783,  1640, 6286, 2089};
+               6939, 9375, 1058, 2097, 4944, 5923, 781,  6406, 2862, 899};
     // The window is six whole update intervals and neither edge can fall on an update instant:
     // the instants are start_i + 30k with start_i drawn from a continuous uniform(5, 10), so a
     // coincidence has probability zero - and the 5 ms offset keeps both edges off the whole

@@ -11,87 +11,87 @@ meta window 150.005000..330.005000 s
 meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
 meta runs 20
 meta selection probe=NLRIP5
-meta exported 2026-12-10T10:46:24Z
-meta command one op_cvov -vector_data invocation per pattern of result set NLRIP5_s1058; see nlrip_capture.sh
+meta exported 2026-12-10T10:45:58Z
+meta command one op_cvov -vector_data invocation per pattern of result set NLRIP5_s1415; see nlrip_capture.sh
 meta case-duration 330.005000 s
-meta rtable-command poisoned seed 1058 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 1058)
+meta rtable-command pre-break seed 1415 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 1415)
 meta rtable-command poisoned seed 1415 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 1415)
-meta rtable-command poisoned seed 1640 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 1640)
-meta rtable-command poisoned seed 1971 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 1971)
-meta rtable-command poisoned seed 2089 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 2089)
-meta rtable-command poisoned seed 2097 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 2097)
-meta rtable-command poisoned seed 2643 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 2643)
-meta rtable-command poisoned seed 2884 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 2884)
-meta rtable-command poisoned seed 3589 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 3589)
-meta rtable-command poisoned seed 3832 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 3832)
-meta rtable-command poisoned seed 3846 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 3846)
-meta rtable-command poisoned seed 4944 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 4944)
-meta rtable-command poisoned seed 5923 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 5923)
-meta rtable-command poisoned seed 6286 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 6286)
-meta rtable-command poisoned seed 6939 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 6939)
-meta rtable-command poisoned seed 783 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 783)
-meta rtable-command poisoned seed 7932 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 7932)
-meta rtable-command poisoned seed 7950 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 7950)
-meta rtable-command poisoned seed 9265 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 9265)
-meta rtable-command poisoned seed 9375 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 9375)
-meta rtable-command post-break seed 1058 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 1058)
 meta rtable-command post-break seed 1415 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 1415)
-meta rtable-command post-break seed 1640 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 1640)
-meta rtable-command post-break seed 1971 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 1971)
-meta rtable-command post-break seed 2089 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 2089)
-meta rtable-command post-break seed 2097 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 2097)
-meta rtable-command post-break seed 2643 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 2643)
-meta rtable-command post-break seed 2884 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 2884)
-meta rtable-command post-break seed 3589 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 3589)
-meta rtable-command post-break seed 3832 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 3832)
-meta rtable-command post-break seed 3846 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 3846)
-meta rtable-command post-break seed 4944 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 4944)
-meta rtable-command post-break seed 5923 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 5923)
-meta rtable-command post-break seed 6286 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 6286)
-meta rtable-command post-break seed 6939 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 6939)
-meta rtable-command post-break seed 783 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 783)
-meta rtable-command post-break seed 7932 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 7932)
-meta rtable-command post-break seed 7950 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 7950)
+meta rtable-command pre-break seed 9265 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 9265)
+meta rtable-command poisoned seed 9265 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 9265)
 meta rtable-command post-break seed 9265 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 9265)
+meta rtable-command pre-break seed 3589 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 3589)
+meta rtable-command poisoned seed 3589 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 3589)
+meta rtable-command post-break seed 3589 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 3589)
+meta rtable-command pre-break seed 7932 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 7932)
+meta rtable-command poisoned seed 7932 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 7932)
+meta rtable-command post-break seed 7932 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 7932)
+meta rtable-command pre-break seed 3846 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 3846)
+meta rtable-command poisoned seed 3846 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 3846)
+meta rtable-command post-break seed 3846 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 3846)
+meta rtable-command pre-break seed 2643 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 2643)
+meta rtable-command poisoned seed 2643 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 2643)
+meta rtable-command post-break seed 2643 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 2643)
+meta rtable-command pre-break seed 3832 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 3832)
+meta rtable-command poisoned seed 3832 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 3832)
+meta rtable-command post-break seed 3832 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 3832)
+meta rtable-command pre-break seed 7950 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 7950)
+meta rtable-command poisoned seed 7950 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 7950)
+meta rtable-command post-break seed 7950 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 7950)
+meta rtable-command pre-break seed 2884 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 2884)
+meta rtable-command poisoned seed 2884 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 2884)
+meta rtable-command post-break seed 2884 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 2884)
+meta rtable-command pre-break seed 1971 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 1971)
+meta rtable-command poisoned seed 1971 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 1971)
+meta rtable-command post-break seed 1971 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 1971)
+meta rtable-command pre-break seed 6939 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 6939)
+meta rtable-command poisoned seed 6939 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 6939)
+meta rtable-command post-break seed 6939 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 6939)
+meta rtable-command pre-break seed 9375 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 9375)
+meta rtable-command poisoned seed 9375 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 9375)
 meta rtable-command post-break seed 9375 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 9375)
 meta rtable-command pre-break seed 1058 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 1058)
-meta rtable-command pre-break seed 1415 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 1415)
-meta rtable-command pre-break seed 1640 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 1640)
-meta rtable-command pre-break seed 1971 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 1971)
-meta rtable-command pre-break seed 2089 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 2089)
+meta rtable-command poisoned seed 1058 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 1058)
+meta rtable-command post-break seed 1058 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 1058)
 meta rtable-command pre-break seed 2097 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 2097)
-meta rtable-command pre-break seed 2643 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 2643)
-meta rtable-command pre-break seed 2884 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 2884)
-meta rtable-command pre-break seed 3589 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 3589)
-meta rtable-command pre-break seed 3832 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 3832)
-meta rtable-command pre-break seed 3846 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 3846)
+meta rtable-command poisoned seed 2097 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 2097)
+meta rtable-command post-break seed 2097 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 2097)
 meta rtable-command pre-break seed 4944 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 4944)
+meta rtable-command poisoned seed 4944 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 4944)
+meta rtable-command post-break seed 4944 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 4944)
 meta rtable-command pre-break seed 5923 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 5923)
-meta rtable-command pre-break seed 6286 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 6286)
-meta rtable-command pre-break seed 6939 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 6939)
-meta rtable-command pre-break seed 783 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 783)
-meta rtable-command pre-break seed 7932 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 7932)
-meta rtable-command pre-break seed 7950 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 7950)
-meta rtable-command pre-break seed 9265 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 9265)
-meta rtable-command pre-break seed 9375 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 9375)
-meta rtable-channel The routing-table numbers in this file do NOT come from a probe. Every `ip` module of the reference run exports its forwarding table into the run's OT report file when the simulation attribute "IP Routing Table Export/Import" is 1; op_res_to_xml converts that file to XML and netlab-validate parse-rtables reads the DestAddr and RouteMetric cells out of it. A prefix with no row becomes -1. The install-time numbers, where the case asks for them, are the LATEST InsertTime over that node's RIP-owned rows - the instant its table last changed. Snapshots in this file: poisoned, post-break, pre-break. Seeds: 1058 1415 1640 1971 2089 2097 2643 2884 3589 3832 3846 4944 5923 6286 6939 783 7932 7950 9265 9375 1058 1415 1640 1971 2089 2097 2643 2884 3589 3832 3846 4944 5923 6286 6939 783 7932 7950 9265 9375 1058 1415 1640 1971 2089 2097 2643 2884 3589 3832 3846 4944 5923 6286 6939 783 7932 7950 9265 9375.
+meta rtable-command poisoned seed 5923 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 5923)
+meta rtable-command post-break seed 5923 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 5923)
+meta rtable-command pre-break seed 781 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 781)
+meta rtable-command poisoned seed 781 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 781)
+meta rtable-command post-break seed 781 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 781)
+meta rtable-command pre-break seed 6406 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 6406)
+meta rtable-command poisoned seed 6406 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 6406)
+meta rtable-command post-break seed 6406 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 6406)
+meta rtable-command pre-break seed 2862 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 2862)
+meta rtable-command poisoned seed 2862 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 2862)
+meta rtable-command post-break seed 2862 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 2862)
+meta rtable-command pre-break seed 899 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 899)
+meta rtable-command poisoned seed 899 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 95 -seed 899)
+meta rtable-command post-break seed 899 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 330.005 -seed 899)
+meta rtable-channel The routing-table numbers in this file do NOT come from a probe. Every `ip` module of the reference run exports its forwarding table into the run's OT report file when the simulation attribute "IP Routing Table Export/Import" is 1; op_res_to_xml converts that file to XML and netlab-validate parse-rtables reads the DestAddr and RouteMetric cells out of it. A prefix with no row becomes -1. The install-time numbers, where the case asks for them, are the LATEST InsertTime over that node's RIP-owned rows - the instant its table last changed. Snapshots in this file: pre-break, poisoned, post-break. Seeds: 1415 1415 1415 9265 9265 9265 3589 3589 3589 7932 7932 7932 3846 3846 3846 2643 2643 2643 3832 3832 3832 7950 7950 7950 2884 2884 2884 1971 1971 1971 6939 6939 6939 9375 9375 9375 1058 1058 1058 2097 2097 2097 4944 4944 4944 5923 5923 5923 781 781 781 6406 6406 6406 2862 2862 2862 899 899 899.
 
 value "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 70.400000000000006
-sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 783 70.400000000000006
+sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 781 70.400000000000006
+sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 899 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 1058 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 1415 70.400000000000006
-sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 1640 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 1971 70.400000000000006
-sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 2089 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 2097 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 2643 70.400000000000006
+sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 2862 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 2884 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 3589 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 3832 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 3846 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 4944 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 5923 70.400000000000006
-sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 6286 70.400000000000006
+sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 6406 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 6939 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 7932 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 7950 70.400000000000006
@@ -99,294 +99,294 @@ sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 9265 70.400000000
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 9375 70.400000000000006
 
 value "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 99.200000000000003
-sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 783 99.200000000000003
+sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 781 99.200000000000003
+sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 899 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 1058 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 1415 99.200000000000003
-sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 1640 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 1971 99.200000000000003
-sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 2089 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 2097 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 2643 99.200000000000003
+sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 2862 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 2884 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 3589 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 3832 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 3846 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 4944 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 5923 99.200000000000003
-sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 6286 99.200000000000003
+sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 6406 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 6939 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 7932 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 7950 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 9265 99.200000000000003
 sample "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 9375 99.200000000000003
 
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 783 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 781 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 899 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1058 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1415 0
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1640 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1971 0
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2089 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2097 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2643 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2862 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2884 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3589 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3832 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3846 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 4944 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 5923 0
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6286 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6406 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6939 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 7932 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 7950 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 9265 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 9375 0
 
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 783 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 781 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 899 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1058 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1415 0
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1640 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1971 0
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2089 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2097 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2643 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2862 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2884 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3589 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3832 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3846 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 4944 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 5923 0
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6286 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6406 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6939 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 7932 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 7950 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9265 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9375 0
 
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 783 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 781 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 899 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1058 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1415 0
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1640 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1971 0
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2089 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2097 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2643 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2862 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2884 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3589 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3832 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3846 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 4944 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 5923 0
-sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6286 0
+sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6406 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6939 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 7932 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 7950 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 9265 0
 sample "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 9375 0
 
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 783 16
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 781 16
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 899 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1058 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1415 16
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1640 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1971 16
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2089 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2097 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2643 16
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2862 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2884 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3589 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3832 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3846 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 4944 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 5923 16
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6286 16
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6406 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6939 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 7932 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 7950 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 9265 16
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 9375 16
 
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 783 -1
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 781 -1
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 899 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1058 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1415 -1
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1640 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1971 -1
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2089 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2097 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2643 -1
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2862 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2884 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3589 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3832 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3846 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 4944 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 5923 -1
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6286 -1
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6406 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6939 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 7932 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 7950 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 9265 -1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 9375 -1
 
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 783 1
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 781 1
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 899 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1058 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1415 1
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1640 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1971 1
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2089 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2097 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2643 1
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2862 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2884 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3589 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3832 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3846 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 4944 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 5923 1
-sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6286 1
+sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6406 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6939 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 7932 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 7950 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 9265 1
 sample "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 9375 1
 
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 783 16
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 781 16
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 899 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1058 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1415 16
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1640 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1971 16
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2089 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2097 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2643 16
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2862 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2884 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3589 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3832 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3846 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 4944 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 5923 16
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6286 16
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6406 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6939 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 7932 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 7950 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 9265 16
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 9375 16
 
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 783 -1
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 781 -1
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 899 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1058 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1415 -1
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1640 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1971 -1
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2089 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2097 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2643 -1
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2862 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2884 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3589 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3832 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3846 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 4944 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 5923 -1
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6286 -1
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6406 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6939 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 7932 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 7950 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 9265 -1
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 9375 -1
 
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 783 2
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 781 2
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 899 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1058 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1415 2
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1640 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1971 2
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2089 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2097 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2643 2
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2862 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2884 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3589 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3832 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3846 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 4944 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 5923 2
-sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6286 2
+sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6406 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6939 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 7932 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 7950 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 9265 2
 sample "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 9375 2
 
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 783 16
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 781 16
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 899 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1058 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1415 16
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1640 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1971 16
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2089 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2097 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2643 16
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2862 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2884 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3589 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3832 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3846 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 4944 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 5923 16
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6286 16
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6406 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6939 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 7932 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 7950 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 9265 16
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 9375 16
 
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 783 -1
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 781 -1
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 899 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1058 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1415 -1
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1640 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1971 -1
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2089 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2097 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2643 -1
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2862 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2884 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3589 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3832 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3846 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 4944 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 5923 -1
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6286 -1
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6406 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6939 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 7932 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 7950 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 9265 -1
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 9375 -1
 
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 783 3
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 781 3
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 899 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1058 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1415 3
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1640 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1971 3
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2089 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2097 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2643 3
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2862 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2884 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3589 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3832 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3846 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 4944 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 5923 3
-sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6286 3
+sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6406 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6939 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 7932 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 7950 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 9265 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 9375 3
 
-sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 783 11.422000000000001
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 781 9.5269999999999992
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 899 14.143000000000001
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 1058 11.135
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 1415 11.372
-sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 1640 13.183
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 1971 9.016
-sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 2089 9.0670000000000002
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 2097 9.4440000000000008
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 2643 12.82
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 2862 11.599
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 2884 12.887
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 3589 15.202999999999999
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 3832 9.5549999999999997
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 3846 14.723000000000001
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 4944 18.204999999999998
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 5923 11.66
-sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 6286 14.314
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 6406 17.879000000000001
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 6939 7.9119999999999999
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 7932 17.081
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 7950 13.68
@@ -394,21 +394,21 @@ sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 9265 12.01099999999
 sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 9375 11.897
 
 value "r0.rip|RIP.Traffic Received (packets/sec)|sum" 6
-sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 783 6
+sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 781 6
+sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 899 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 1058 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 1415 6
-sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 1640 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 1971 6
-sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 2089 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 2097 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 2643 6
+sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 2862 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 2884 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 3589 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 3832 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 3846 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 4944 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 5923 6
-sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 6286 6
+sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 6406 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 6939 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 7932 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 7950 6
@@ -416,294 +416,294 @@ sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 9265 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 9375 6
 
 value "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 6
-sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 783 6
+sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 781 6
+sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 899 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 1058 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 1415 6
-sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 1640 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 1971 6
-sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 2089 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 2097 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 2643 6
+sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 2862 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 2884 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 3589 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 3832 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 3846 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 4944 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 5923 6
-sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 6286 6
+sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 6406 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 6939 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 7932 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 7950 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 9265 6
 sample "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 9375 6
 
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 783 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 781 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 899 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1058 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1415 0
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1640 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1971 0
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2089 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2097 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2643 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2862 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2884 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3589 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3832 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3846 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 4944 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 5923 0
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6286 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6406 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6939 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 7932 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 7950 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 9265 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 9375 0
 
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 783 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 781 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 899 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1058 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1415 0
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1640 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1971 0
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2089 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2097 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2643 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2862 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2884 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3589 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3832 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3846 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 4944 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 5923 0
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6286 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6406 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6939 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 7932 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 7950 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9265 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9375 0
 
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 783 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 781 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 899 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1058 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1415 0
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1640 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1971 0
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2089 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2097 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2643 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2862 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2884 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3589 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3832 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3846 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 4944 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 5923 0
-sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6286 0
+sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6406 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6939 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 7932 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 7950 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 9265 0
 sample "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 9375 0
 
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 783 -1
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 781 -1
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 899 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1058 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1415 -1
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1640 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1971 -1
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2089 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2097 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2643 -1
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2862 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2884 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3589 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3832 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3846 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 4944 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 5923 -1
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6286 -1
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6406 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6939 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 7932 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 7950 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 9265 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 9375 -1
 
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 783 -1
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 781 -1
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 899 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1058 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1415 -1
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1640 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1971 -1
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2089 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2097 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2643 -1
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2862 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2884 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3589 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3832 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3846 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 4944 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 5923 -1
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6286 -1
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6406 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6939 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 7932 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 7950 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 9265 -1
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 9375 -1
 
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 783 0
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 781 0
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 899 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1058 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1415 0
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1640 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1971 0
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2089 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2097 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2643 0
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2862 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2884 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3589 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3832 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3846 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 4944 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 5923 0
-sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6286 0
+sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6406 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6939 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 7932 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 7950 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 9265 0
 sample "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 9375 0
 
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 783 -1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 781 -1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 899 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1058 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1415 -1
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1640 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1971 -1
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2089 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2097 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2643 -1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2862 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2884 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3589 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3832 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3846 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 4944 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 5923 -1
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6286 -1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6406 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6939 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 7932 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 7950 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 9265 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 9375 -1
 
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 783 -1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 781 -1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 899 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1058 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1415 -1
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1640 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1971 -1
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2089 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2097 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2643 -1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2862 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2884 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3589 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3832 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3846 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 4944 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 5923 -1
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6286 -1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6406 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6939 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 7932 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 7950 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 9265 -1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 9375 -1
 
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 783 1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 781 1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 899 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1058 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1415 1
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1640 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1971 1
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2089 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2097 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2643 1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2862 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2884 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3589 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3832 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3846 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 4944 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 5923 1
-sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6286 1
+sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6406 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6939 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 7932 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 7950 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 9265 1
 sample "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 9375 1
 
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 783 -1
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 781 -1
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 899 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1058 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1415 -1
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1640 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1971 -1
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2089 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2097 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2643 -1
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2862 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2884 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3589 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3832 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3846 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 4944 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 5923 -1
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6286 -1
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6406 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6939 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 7932 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 7950 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 9265 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 9375 -1
 
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 783 -1
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 781 -1
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 899 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1058 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1415 -1
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1640 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1971 -1
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2089 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2097 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2643 -1
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2862 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2884 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3589 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3832 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3846 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 4944 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 5923 -1
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6286 -1
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6406 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6939 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 7932 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 7950 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 9265 -1
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 9375 -1
 
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 783 2
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 781 2
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 899 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1058 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1415 2
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1640 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1971 2
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2089 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2097 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2643 2
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2862 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2884 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3589 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3832 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3846 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 4944 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 5923 2
-sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6286 2
+sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6406 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6939 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 7932 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 7950 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 9265 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 9375 2
 
-sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 783 9.5540000000000003
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 781 8.2100000000000009
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 899 10.894
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 1058 10.019
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 1415 9.2880000000000003
-sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 1640 11.047000000000001
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 1971 7.9470000000000001
-sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 2089 7.2489999999999997
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 2097 9.1379999999999999
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 2643 9.5630000000000006
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 2862 9.2420000000000009
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 2884 9.0269999999999992
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 3589 11.539
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 3832 6.1280000000000001
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 3846 10.512
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 4944 14.52
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 5923 8.8810000000000002
-sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 6286 11.962999999999999
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 6406 13.782
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 6939 6.681
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 7932 12.311
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 7950 10.952999999999999
@@ -711,567 +711,567 @@ sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 9265 9.865000000000
 sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 9375 10.608000000000001
 
 value "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 12
-sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 783 12
+sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 781 12
+sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 899 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 1058 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 1415 12
-sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 1640 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 1971 12
-sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 2089 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 2097 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 2643 12
+sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 2862 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 2884 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 3589 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 3832 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 3846 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 4944 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 5923 12
-sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 6286 12
+sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 6406 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 6939 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 7932 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 7950 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 9265 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 9375 12
 
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 783 -1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 781 -1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 899 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1058 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1415 -1
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1640 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1971 -1
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2089 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2097 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2643 -1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2862 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2884 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3589 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3832 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3846 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 4944 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 5923 -1
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6286 -1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6406 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6939 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 7932 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 7950 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 9265 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 9375 -1
 
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 783 -1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 781 -1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 899 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1058 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1415 -1
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1640 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1971 -1
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2089 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2097 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2643 -1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2862 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2884 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3589 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3832 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3846 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 4944 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 5923 -1
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6286 -1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6406 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6939 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 7932 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 7950 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9265 -1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9375 -1
 
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 783 1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 781 1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 899 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1058 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1415 1
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1640 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1971 1
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2089 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2097 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2643 1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2862 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2884 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3589 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3832 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3846 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 4944 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 5923 1
-sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6286 1
+sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6406 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6939 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 7932 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 7950 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 9265 1
 sample "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 9375 1
 
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 783 -1
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 781 -1
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 899 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1058 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1415 -1
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1640 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1971 -1
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2089 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2097 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2643 -1
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2862 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2884 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3589 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3832 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3846 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 4944 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 5923 -1
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6286 -1
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6406 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6939 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 7932 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 7950 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 9265 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 9375 -1
 
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 783 -1
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 781 -1
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 899 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1058 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1415 -1
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1640 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1971 -1
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2089 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2097 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2643 -1
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2862 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2884 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3589 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3832 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3846 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 4944 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 5923 -1
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6286 -1
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6406 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6939 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 7932 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 7950 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 9265 -1
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 9375 -1
 
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 783 0
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 781 0
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 899 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1058 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1415 0
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1640 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1971 0
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2089 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2097 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2643 0
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2862 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2884 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3589 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3832 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3846 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 4944 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 5923 0
-sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6286 0
+sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6406 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6939 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 7932 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 7950 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 9265 0
 sample "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 9375 0
 
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 783 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 781 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 899 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1058 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1415 0
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1640 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1971 0
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2089 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2097 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2643 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2862 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2884 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3589 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3832 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3846 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 4944 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 5923 0
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6286 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6406 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6939 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 7932 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 7950 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 9265 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 9375 0
 
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 783 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 781 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 899 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1058 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1415 0
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1640 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1971 0
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2089 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2097 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2643 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2862 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2884 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3589 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3832 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3846 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 4944 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 5923 0
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6286 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6406 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6939 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 7932 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 7950 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 9265 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 9375 0
 
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 783 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 781 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 899 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1058 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1415 0
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1640 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1971 0
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2089 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2097 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2643 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2862 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2884 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3589 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3832 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3846 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 4944 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 5923 0
-sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6286 0
+sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6406 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6939 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 7932 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 7950 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 9265 0
 sample "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 9375 0
 
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 783 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 781 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 899 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1058 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1415 1
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1640 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1971 1
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2089 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2097 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2643 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2862 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2884 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3589 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3832 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3846 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 4944 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 5923 1
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6286 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6406 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6939 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 7932 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 7950 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 9265 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 9375 1
 
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 783 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 781 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 899 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1058 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1415 1
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1640 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1971 1
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2089 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2097 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2643 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2862 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2884 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3589 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3832 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3846 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 4944 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 5923 1
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6286 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6406 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6939 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 7932 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 7950 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 9265 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 9375 1
 
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 783 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 781 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 899 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1058 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1415 1
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1640 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1971 1
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2089 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2097 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2643 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2862 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2884 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3589 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3832 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3846 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 4944 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 5923 1
-sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6286 1
+sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6406 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6939 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 7932 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 7950 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 9265 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 9375 1
 
-sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 783 9.5280000000000005
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 781 9.5269999999999992
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 899 9.9600000000000009
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 1058 9.4749999999999996
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 1415 6.3220000000000001
-sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 1640 9.1489999999999991
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 1971 9.016
-sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 2089 9.0670000000000002
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 2097 7.9669999999999996
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 2643 8.9640000000000004
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 2862 7.7859999999999996
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 2884 8.5579999999999998
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 3589 8.3629999999999995
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 3832 9.5549999999999997
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 3846 9.1370000000000005
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 4944 9.9429999999999996
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 5923 7.851
-sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 6286 9.6799999999999997
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 6406 9.8879999999999999
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 6939 7.9119999999999999
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 7932 9.3510000000000009
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 7950 9.5289999999999999
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 9265 6.9630000000000001
 sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 9375 9.1829999999999998
 
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 783 16
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 781 16
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 899 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1058 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1415 16
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1640 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1971 16
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2089 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2097 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2643 16
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2862 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2884 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3589 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3832 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3846 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 4944 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 5923 16
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6286 16
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6406 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6939 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 7932 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 7950 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 9265 16
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 9375 16
 
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 783 -1
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 781 -1
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 899 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1058 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1415 -1
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1640 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1971 -1
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2089 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2097 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2643 -1
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2862 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2884 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3589 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3832 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3846 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 4944 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 5923 -1
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6286 -1
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6406 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6939 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 7932 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 7950 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9265 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9375 -1
 
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 783 2
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 781 2
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 899 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1058 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1415 2
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1640 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1971 2
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2089 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2097 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2643 2
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2862 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2884 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3589 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3832 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3846 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 4944 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 5923 2
-sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6286 2
+sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6406 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6939 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 7932 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 7950 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 9265 2
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 9375 2
 
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 783 16
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 781 16
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 899 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1058 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1415 16
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1640 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1971 16
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2089 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2097 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2643 16
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2862 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2884 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3589 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3832 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3846 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 4944 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 5923 16
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6286 16
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6406 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6939 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 7932 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 7950 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 9265 16
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 9375 16
 
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 783 -1
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 781 -1
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 899 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1058 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1415 -1
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1640 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1971 -1
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2089 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2097 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2643 -1
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2862 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2884 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3589 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3832 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3846 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 4944 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 5923 -1
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6286 -1
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6406 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6939 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 7932 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 7950 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 9265 -1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 9375 -1
 
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 783 1
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 781 1
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 899 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1058 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1415 1
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1640 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1971 1
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2089 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2097 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2643 1
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2862 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2884 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3589 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3832 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3846 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 4944 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 5923 1
-sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6286 1
+sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6406 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6939 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 7932 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 7950 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 9265 1
 sample "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 9375 1
 
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 783 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 781 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 899 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1058 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1415 0
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1640 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1971 0
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2089 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2097 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2643 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2862 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2884 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3589 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3832 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3846 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 4944 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 5923 0
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6286 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6406 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6939 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 7932 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 7950 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 9265 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 9375 0
 
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 783 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 781 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 899 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1058 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1415 0
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1640 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1971 0
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2089 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2097 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2643 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2862 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2884 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3589 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3832 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3846 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 4944 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 5923 0
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6286 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6406 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6939 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 7932 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 7950 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 9265 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 9375 0
 
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 783 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 781 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 899 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1058 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1415 0
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1640 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1971 0
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2089 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2097 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2643 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2862 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2884 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3589 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3832 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3846 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 4944 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 5923 0
-sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6286 0
+sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6406 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6939 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 7932 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 7950 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 9265 0
 sample "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 9375 0
 
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 783 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 781 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 899 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1058 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1415 0
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1640 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1971 0
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2089 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2097 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2643 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2862 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2884 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3589 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3832 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3846 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 4944 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 5923 0
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6286 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6406 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6939 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 7932 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 7950 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 9265 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 9375 0
 
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 783 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 781 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 899 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1058 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1415 0
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1640 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1971 0
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2089 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2097 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2643 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2862 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2884 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3589 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3832 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3846 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 4944 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 5923 0
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6286 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6406 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6939 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 7932 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 7950 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 9265 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 9375 0
 
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 783 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 781 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 899 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1058 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1415 0
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1640 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1971 0
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2089 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2097 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2643 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2862 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2884 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3589 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3832 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3846 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 4944 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 5923 0
-sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6286 0
+sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6406 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6939 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 7932 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 7950 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 9265 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 9375 0
 
-sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 783 9.5540000000000003
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 781 13.291
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 899 10.894
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 1058 10.019
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 1415 9.2880000000000003
-sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 1640 11.047000000000001
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 1971 13.159000000000001
-sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 2089 10.298999999999999
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 2097 7.625
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 2643 9.5630000000000006
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 2862 9.2420000000000009
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 2884 9.0269999999999992
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 3589 11.539
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 3832 11.119
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 3846 10.512
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 4944 14.52
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 5923 8.8810000000000002
-sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 6286 8.8200000000000003
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 6406 13.782
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 6939 10.006
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 7932 12.311
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 7950 10.952999999999999
@@ -1279,294 +1279,294 @@ sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 9265 9.865000000000
 sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 9375 8.7899999999999991
 
 value "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 12
-sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 783 12
+sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 781 12
+sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 899 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 1058 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 1415 12
-sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 1640 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 1971 12
-sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 2089 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 2097 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 2643 12
+sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 2862 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 2884 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 3589 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 3832 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 3846 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 4944 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 5923 12
-sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 6286 12
+sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 6406 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 6939 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 7932 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 7950 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 9265 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 9375 12
 
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 783 16
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 781 16
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 899 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1058 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1415 16
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1640 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 1971 16
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2089 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2097 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2643 16
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2862 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 2884 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3589 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3832 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 3846 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 4944 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 5923 16
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6286 16
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6406 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 6939 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 7932 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 7950 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 9265 16
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 9375 16
 
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 783 -1
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 781 -1
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 899 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1058 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1415 -1
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1640 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1971 -1
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2089 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2097 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2643 -1
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2862 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 2884 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3589 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3832 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 3846 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 4944 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 5923 -1
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6286 -1
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6406 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 6939 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 7932 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 7950 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9265 -1
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9375 -1
 
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 783 3
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 781 3
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 899 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1058 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1415 3
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1640 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1971 3
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2089 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2097 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2643 3
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2862 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2884 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3589 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3832 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3846 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 4944 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 5923 3
-sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6286 3
+sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6406 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 6939 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 7932 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 7950 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 9265 3
 sample "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 9375 3
 
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 783 16
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 781 16
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 899 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1058 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1415 16
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1640 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 1971 16
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2089 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2097 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2643 16
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2862 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 2884 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3589 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3832 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 3846 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 4944 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 5923 16
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6286 16
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6406 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 6939 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 7932 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 7950 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 9265 16
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 9375 16
 
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 783 -1
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 781 -1
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 899 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1058 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1415 -1
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1640 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 1971 -1
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2089 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2097 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2643 -1
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2862 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 2884 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3589 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3832 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 3846 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 4944 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 5923 -1
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6286 -1
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6406 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 6939 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 7932 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 7950 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 9265 -1
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" 9375 -1
 
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 783 2
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 781 2
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 899 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1058 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1415 2
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1640 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1971 2
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2089 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2097 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2643 2
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2862 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2884 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3589 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3832 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 3846 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 4944 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 5923 2
-sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6286 2
+sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6406 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 6939 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 7932 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 7950 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 9265 2
 sample "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 9375 2
 
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 783 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 781 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 899 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1058 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1415 1
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1640 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1971 1
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2089 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2097 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2643 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2862 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 2884 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3589 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3832 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 3846 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 4944 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 5923 1
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6286 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6406 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 6939 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 7932 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 7950 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 9265 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 9375 1
 
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 783 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 781 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 899 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1058 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1415 1
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1640 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1971 1
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2089 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2097 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2643 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2862 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 2884 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3589 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3832 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 3846 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 4944 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 5923 1
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6286 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6406 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 6939 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 7932 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 7950 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 9265 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 9375 1
 
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 783 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 781 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 899 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1058 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1415 1
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1640 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1971 1
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2089 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2097 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2643 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2862 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2884 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3589 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3832 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 3846 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 4944 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 5923 1
-sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6286 1
+sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6406 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 6939 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 7932 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 7950 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 9265 1
 sample "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 9375 1
 
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 783 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 781 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 899 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1058 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1415 0
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1640 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1971 0
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2089 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2097 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2643 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2862 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 2884 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3589 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3832 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 3846 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 4944 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 5923 0
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6286 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6406 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 6939 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 7932 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 7950 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 9265 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 9375 0
 
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 783 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 781 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 899 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1058 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1415 0
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1640 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1971 0
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2089 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2097 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2643 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2862 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 2884 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3589 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3832 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 3846 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 4944 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 5923 0
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6286 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6406 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 6939 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 7932 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 7950 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 9265 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 9375 0
 
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 783 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 781 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 899 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1058 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1415 0
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1640 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1971 0
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2089 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2097 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2643 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2862 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2884 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3589 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3832 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3846 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 4944 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 5923 0
-sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6286 0
+sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6406 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 6939 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 7932 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 7950 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 9265 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 9375 0
 
-sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 783 11.234999999999999
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 781 15.678000000000001
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 899 15.157
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 1058 14.984999999999999
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 1415 10.375999999999999
-sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 1640 14.861000000000001
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 1971 17.283000000000001
-sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 2089 11.984
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 2097 7.9669999999999996
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 2643 12.161
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 2862 13.398999999999999
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 2884 12.218
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 3589 15.164
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 3832 13.663
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 3846 14.161
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 4944 17.867000000000001
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 5923 12.269
-sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 6286 9.6799999999999997
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 6406 17.012
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 6939 11.242000000000001
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 7932 15.550000000000001
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 7950 14.599
@@ -1574,21 +1574,21 @@ sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 9265 12.36999999999
 sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 9375 9.1829999999999998
 
 value "r4.rip|RIP.Traffic Received (packets/sec)|sum" 6
-sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 783 6
+sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 781 6
+sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 899 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 1058 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 1415 6
-sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 1640 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 1971 6
-sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 2089 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 2097 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 2643 6
+sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 2862 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 2884 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 3589 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 3832 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 3846 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 4944 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 5923 6
-sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 6286 6
+sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 6406 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 6939 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 7932 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 7950 6

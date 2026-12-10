@@ -1218,6 +1218,65 @@ the case's twenty reference seeds:
 Everything the case reports from this point on - the reference capture, our own 20 runs, and both
 sides of the five convergence-time comparisons - is over that list.
 
+**A transcription slip in it, disclosed.** Blocks 17 to 20 of pi are 0781, 6406, 2862, 0899, and
+the list first committed above carried 783, 1640, 6286, 2089 in those four places - written out by
+hand and wrong. Both lists were captured in full (three snapshots, 60 runs each) and the case uses
+the CORRECT one, because that is what the declared rule says; the slip list's own numbers are kept
+in this document's section 12.2 so that the choice can be audited rather than taken on trust. The
+sixteen blocks they share are right in both. Nothing was re-chosen: the corrected seeds are what
+pi's digits say, not what any result preferred - and, as section 12.2 records, the corrected list
+is the one with the *weaker* verdict of the two.
+
+### 12.2 Twenty runs a side do not decide this statistic (measured 2026-12-10)
+
+The re-capture produced a result that no amount of rewording can soften: **the verdict of the five
+convergence-time comparisons depends on which twenty seeds the reference side is captured over.**
+Three captures of the same scenario, 20 runs each, read identically:
+
+| statistic | arithmetic list (a lattice) | pi list, slip in 4 of 20 | pi list, corrected | ours, 200 runs |
+|---|---|---|---|---|
+| `r0` mean | 13.088 | 12.329 | 12.587 | 12.373 (se 0.178) |
+| `r1` mean | 10.270 | 9.840 | 9.955 | 9.751 (se 0.128) |
+| `r2` mean | 8.288 | 8.776 | 8.762 | 8.211 (se 0.088) |
+| `r3` mean | 9.641 | 10.345 | 10.719 | 9.615 (se 0.147) |
+| `r4` mean | 11.955 | 12.941 | 13.615 | 12.174 (se 0.197) |
+| `r4` sd | 2.870 | 2.638 | 2.657 | 2.789 (CI 2.53-3.08) |
+| verdict of the five | 5 pass | 5 pass | **4 pass, 1 inconclusive** | - |
+
+The three reference estimates of `r4` straddle ours (11.96, 12.94, 13.62 against 12.17) and their
+spread is what 20 runs of a quantity with sd 2.7 does: the standard error of each is 0.59 s.
+Nothing is wrong with any of the captures. What is wrong is the claim that twenty runs a side
+settle this comparison, and the arithmetic that says so was always available:
+
+| router | sd (ref / ours) | standard error of the difference, n = 20 a side | the TOST decides only if the observed difference is below |
+|---|---|---|---|
+| `r0` | 2.94 / 2.52 | 0.865 | 1.04 s |
+| `r1` | 2.08 / 1.81 | 0.618 | 1.46 s |
+| `r2` | 1.02 / 1.24 | 0.359 | 1.89 s |
+| `r3` | 1.87 / 2.08 | 0.627 | 1.44 s |
+| `r4` | 2.66 / 2.79 | 0.861 | 1.05 s |
+
+(`2.5 - t(0.95, 38) * se`: a 2.5 s band cannot conclude equivalence once the point estimate eats
+more than that.) The observed difference at `r4` is 1.70 s, so it lands outside the decidable
+range and the comparison is `inconclusive` - which is the harness reporting its own resolution
+honestly, not a disagreement between the two simulators.
+
+**The fix is replications, and it is declared here before it is run.** The band stays 2.5 s. The
+case's reference sample is extended to **sixty** runs a side, by the same rule and in the same
+order: pi's first sixty four-digit blocks, of which the twenty already captured are the first
+twenty, computed this time rather than transcribed (blocks 21-60 are 8628 348 2534 2117 679 8214
+8086 5132 8230 6647 938 4460 9550 5822 3172 5359 4081 2848 1117 4502 8410 2701 9385 2110 5559
+6446 2294 8954 9303 8196 4428 8109 7566 5933 4461 2847 5648 2337 8678 3165). Sixty runs a side
+halve the standard error of the difference and move the decidable range at `r4` from 1.05 s to
+1.68 s. No seed is dropped, none is chosen, and the extension is by a published rule rather than
+by taste - which is the only form of "more seeds" that is not the same thing as capturing until
+the answer is liked. If the 60-run comparison is inconclusive or fails, that is the result and it
+stays in the report.
+
+#### The 60-run result
+
+NOT MEASURED YET at this commit. The capture runs next; its numbers go here, whatever they say.
+
 ---
 
 ## 13. Building the comparable scenario BY PROGRAM: the EMA recipe (2026-12-10)
