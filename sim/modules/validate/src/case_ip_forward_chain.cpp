@@ -442,7 +442,7 @@ Result<RunOutcome> run_ip_forward_chain(const RunRequest& rq) {
     //  * one datagram must leave a link before the next arrives (utilisation < 1), with margin;
     //  * the forwarding CPU must serve a datagram before the next one arrives.
     // The margins are deliberately coarse (half the link, half the CPU): the case's own operating
-    // point is 20.8 % and 0.05 %, three and four orders of magnitude from the limits.
+    // point is 21.1 % and 0.05 %, three and four orders of magnitude from the limits.
     if (!(cf.link_utilisation < 0.5))
         return fail(Errc::InvalidArgument,
                     "this operating point is not below congestion: (payload + header) / interval must stay under "
@@ -560,7 +560,7 @@ ValidationCase ip_forward_chain() {
         "flow from h1 to h2. Every router forwards it on a static route (no routing protocol runs "
         "on any interface, so there is no control traffic at all), decrements the TTL and pays one "
         "forwarding-CPU service per datagram. The operating point is deliberately far below "
-        "congestion - 20.8 % of a link and 0.05 % of a forwarding CPU - so the end-to-end delay is "
+        "congestion - 21.1 % of a link and 0.05 % of a forwarding CPU - so the end-to-end delay is "
         "exactly the sum of four propagation delays, four transmission times and three CPU "
         "services, the sink's packet rate is exactly the offered rate, and every compared number "
         "has a closed form. The case therefore compares three things, not two: the closed form, "
@@ -580,24 +580,30 @@ ValidationCase ip_forward_chain() {
     //                         statistics a test of forwarding rather than of originating or
     //                         delivering. It also makes the hop count 4, so an off-by-one in the
     //                         TTL decrement is visible as 3 or 5 and not as 1 or 2.
-    //  link_rate_bps 1e6    - 1 Mbit/s, so the transmission time of one datagram (4.16 ms) is four
+    //  link_rate_bps 1e6    - 1 Mbit/s, so the transmission time of one frame (4.216 ms) is four
     //                         times the propagation delay: the two terms of a hop's delay cannot
-    //                         be confused with each other, and dropping either would be a 20 % or
-    //                         an 80 % error rather than a rounding difference.
+    //                         be confused with each other, and dropping either would be a 19 % or
+    //                         an 81 % error rather than a rounding difference. Set explicitly on
+    //                         the reference link too, so the DS3 link model's own symbol cannot
+    //                         decide it.
     //  prop_delay_s 1e-3    - 1 ms per hop, non-zero on purpose so that the delay statistic shows
     //                         whether propagation is in it at all.
-    //  payload_bytes 500    - 4000 bits of payload, 4160 bits on the wire with the 160-bit IPv4
-    //                         header. Well under the 1500-byte MTU, so nothing is fragmented, and
-    //                         a whole number of bytes because the reference's generator takes its
-    //                         packet size in BYTES and truncates.
-    //  interval_s 0.02      - 50 packets/s: 208 kbit/s of 1 Mbit/s (20.8 %) and 50 of 100000
+    //  payload_bytes 500    - 4000 bits of payload, 4160 with the 160-bit IPv4 header, 4216 on the
+    //                         wire with the 56-bit PPP header a point-to-point interface adds on
+    //                         both sides. Well under the 1500-byte MTU, so nothing is fragmented,
+    //                         and a whole number of bytes because the reference's generator takes
+    //                         its packet size in BYTES and truncates.
+    //  interval_s 0.02      - 50 packets/s: 210.8 kbit/s of 1 Mbit/s (21.1 %) and 50 of 100000
     //                         forwarding operations per second (0.05 %). Both queues stay empty,
     //                         which is what makes the closed form exact.
-    //  forwarding_rate_pps  - 100000 packets/s is the INSTALLED ROUTER MODEL'S OWN DEFAULT
+    //  forwarding_rate_pps  - 100000 packets/s, SET EXPLICITLY ON BOTH SIDES
     //                         (`Datagram Forwarding Rate` of `IP Processing Information`, with
-    //                         `Forwarding Rate Units` = packets/second), so the reference side
-    //                         needs no attribute set for it and the correspondence is exact rather
-    //                         than argued. 10 us per router.
+    //                         `Forwarding Rate Units` = packets/second) - 10 us per router. It
+    //                         used to be left to the reference's default on the grounds that
+    //                         100000 is the installed model's own; MEASURED 2026-12-10, that is
+    //                         the ip_dispatch PROCESS model's default and the ROUTER NODE model
+    //                         overrides it with 50000, so a router left alone charged 20 us. A
+    //                         default nobody read is not a correspondence.
     //  start_s 1.0          - the first datagram leaves after the model has settled; the routes are
     //                         static, so there is nothing to converge and 1 s is ample.
     //  mtu_bytes 1500       - the reference host interface's own MTU default ("Ethernet").
@@ -646,12 +652,16 @@ ValidationCase ip_forward_chain() {
         //    difference of the two window means at most 2 * ulp(duration_s). For a 100.005 s run
         //    ulp is 1.42e-14 s, so the bound is 2.85e-14, rounded to 3e-14. No relative term: the
         //    noise is ulp(TIME) and has nothing to do with the size of the delay. It still refuses
-        //    everything this case exists to catch - one bit of datagram size is 1e-6 s on this
-        //    link, one missing router service 1e-5 s, one missing hop 5.16e-3 s.
+        //    everything this case exists to catch - one bit of frame size is 1e-6 s on this link,
+        //    one missing router service 1e-5 s, the PPP header 5.6e-5 s per hop, one missing hop
+        //    5.216e-3 s. MEASURED difference against the reference simulator: -1.1467e-14 s, 38 %
+        //    of the band.
         stat("h2.traf_gen", "IP Traffic Generator.Delay (secs)", Reduction::Mean, "end-to-end delay", "sec",
              EquivalenceBand{.absolute = 3e-14},
              "...h2.traf_gen.IP Traffic Generator.Delay (secs)",
-             "exact: 4 * (1 ms + 4160/1e6 s) + 3 * 1/100000 s = 20.67 ms. MEASURED on the installed "
+             "exact: 4 * (1 ms + 4216/1e6 s) + 3 * 1/100000 s = 20.894 ms - 4216 bits because a PPP "
+             "interface adds a 56-bit header to the 4160-bit datagram on both sides, which is 224 us of "
+             "this number and is MEASURED (sim/validation/cases/ip-forward-chain.md). MEASURED on the installed "
              "`ip_traf_gen`: the statistic is spelled 'Delay (secs)' - the group's own spelling, not '(sec)' - "
              "and is written as `now - op_pk_creation_time_get(packet)` when the destination's generator "
              "destroys the packet, so it spans generation to delivery and contains every per-hop term once."),
@@ -721,16 +731,25 @@ ValidationCase ip_forward_chain() {
         "~/netlab-oracles/opnet/ema/ writes NLIP-chain3.nt.m and NLIP-chain3.pb.m straight into "
         "the model directory. What it builds: a fixed subnet 'chain' holding one "
         "`ppp_ip_station_adv` host at each end and `routers` `slip2_gtwy_adv` routers between "
-        "them, joined by point-to-point links of model `ppp_adv` whose `data rate` is the case's "
-        "link_rate_bps and whose `delay` is its prop_delay_s. Those two node models are the ones "
+        "them, joined by `PPP_DS3` point-to-point duplex links whose `data rate` is OVERRIDDEN "
+        "with the case's link_rate_bps and whose `delay` is overridden with its prop_delay_s as an "
+        "explicit number of seconds, so neither the DS3 symbol nor the link model's "
+        "distance-based default can decide a compared number. Those two node models are the ones "
         "that put IP directly on a point-to-point transmitter - no Ethernet MAC, no ARP - which is "
         "the module graph our own chain node is built from (traf_gen, ip_encap, ip). Each host "
         "carries `IP Host Parameters` with one `Interface Information` row (Address, Subnet Mask) "
         "and a `Default Route`; each router carries `IP Routing Parameters` with two interface "
         "rows, `Routing Protocol(s)` = None on both, and one `Static Routing Table` row "
-        "(Destination Address = h2's subnet, Subnet Mask, Next Hop, Administrative Weight 1). The "
-        "forwarding rate is the router model's own default of 100000 packets/second, so no "
-        "`IP Processing Information` has to be set. MEASURED on the installed `ip_traf_gen`: its "
+        "(Destination Address = h2's subnet, Subnet Mask, Next Hop, Administrative Weight 1). Each "
+        "router also carries `IP Processing Information` with `Processing Scheme` = Central "
+        "Processing, `Datagram Forwarding Rate` = the case's forwarding_rate_pps and "
+        "`Forwarding Rate Units` = packets/second. That attribute is SET and not left to the "
+        "default: MEASURED 2026-12-10, 100000 packets/s is the ip_dispatch process model's "
+        "default while the router node model's is 50000, and the first capture disagreed by "
+        "exactly the resulting 10 us per router. Both node models put IP on PPP interfaces, where "
+        "their IP layer adds a 56-bit PPP header per datagram - 224 us of this case's four-hop "
+        "delay, which is why our own interfaces declare LowerLayer::Ppp. MEASURED on the "
+        "installed `ip_traf_gen`: its "
         "`Traffic Generation Parameters` rows carry `Packet Inter-Arrival Time`, `Packet Size` "
         "(in BYTES - the generator computes 8 * (int) outcome), `Destination IP Address`, "
         "`Start Time` and `Type of Service`, and it registers five local statistics under the "
