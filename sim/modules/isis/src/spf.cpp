@@ -233,7 +233,7 @@ void rte_table_calc_new(System& sys, RteCalcCode code) {
     const CalcResult r = route_table_calc(sys, level, topo);
     // `isis_system_route_table_calc` returns "the SPF ran", not "the table changed": its last
     // statement is an unconditional `return true` and it never looks at what `route_install`
-    // answered (spec 14.2, 13.7, 24.17). That one boolean is what the model hands to BOTH
+    // answered (spec 14.2, 13.7, 24.20). That one boolean is what the model hands to BOTH
     // `isis_system_old_routes_update` and the level-2 LSP regeneration, so `r.ran` -- not
     // `r.changed` -- is the gate for both. Gating the deletion walk on "the table changed"
     // would make every stale route permanent on a level-1-2 router, because `route_install`

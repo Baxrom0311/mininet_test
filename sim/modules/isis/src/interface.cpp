@@ -104,7 +104,7 @@ void interface_iih_pdu_send(System& sys, IntfFsm& fsm) {
     // a point-to-point circuit, where the send chain uses a different one (spec 9.3).
     // Clamped to the field width before the cast: the interval and the multiplier are both
     // unvalidated attributes, and a double outside the destination's range makes the conversion
-    // itself undefined (spec 24.19).
+    // itself undefined (spec 24.21).
     pdu.holding_time = static_cast<std::uint32_t>(
         std::clamp(fsm.lan_iih_send_interval * static_cast<double>(fsm.hello_multiplier), 0.0,
                    static_cast<double>(kMaxHoldingTime)));

@@ -701,7 +701,7 @@ void Isis::link_fail_recover(std::int32_t iface, bool up, Level& affected) {
         // simulation through FSM_TEST_LOGIC. Our IP event relay does produce one (a link
         // repaired while the node is failed, a recovery with no preceding failure, a link
         // recovery for a link that never failed), so the redundant event is dropped here
-        // rather than handed to a state that has no answer for it (spec 24.18). The down
+        // rather than handed to a state that has no answer for it (spec 24.19). The down
         // direction needs no guard: `Down` absorbs INTERFACE_DOWN through tr_49. The level
         // still counts as affected, because the model ORs the whole circuit type into its
         // `failed_circuit_type` once, outside the per-level invokes.

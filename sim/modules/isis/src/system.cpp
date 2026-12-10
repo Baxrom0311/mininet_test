@@ -502,7 +502,7 @@ bool sim_efficiency_check(const System& sys, double interval) {
     // The model's parameter is an `int`, so the interval is truncated towards zero. The clamp
     // before the conversion is ours: a double outside the destination type's range makes the
     // conversion undefined, and every caller's interval comes from an unvalidated attribute or
-    // from the wire (spec 24.19). Clamping at the int range cannot change the answer, because
+    // from the wire (spec 24.21). Clamping at the int range cannot change the answer, because
     // any interval that large is far beyond any run length.
     const double truncated = std::trunc(std::clamp(interval, -2147483648.0, 2147483647.0));
     return now + truncated < sys.sim.stop_time;

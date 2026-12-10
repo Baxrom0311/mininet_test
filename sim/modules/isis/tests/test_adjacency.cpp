@@ -358,7 +358,7 @@ TEST_CASE("T-43: a point-to-point MT mismatch kills the adjacency and leaves the
     // hold-timer path, which goes through `isis_interface_seek_and_destroy_neighbor`. The
     // circuit is then stuck until the interface itself goes down: the peer's ISH finds one
     // neighbour with a matching system id and has "nothing to do", and every later IIH is handed
-    // to a neighbour whose process is gone. We reproduce it, defect and all (spec 24.21); only
+    // to a neighbour whose process is gone. We reproduce it, defect and all (spec 24.22); only
     // the silent `op_pro_invoke` failure is ours, where OPNET invokes a destroyed process.
     //
     // The path is unreachable between our own routers, because `intf_info_parse` sets every

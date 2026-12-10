@@ -111,7 +111,7 @@ namespace {
 // that does must not reach the database: `AreaLspDb::find` looks entries up with the model's
 // prefix comparison, which answers `kIncomparable` for an empty id, so a database entry built
 // from one can never be found, replaced or aged out again -- and it would be re-advertised in
-// every CSNP this node sends, so each neighbour would materialise its own copy (spec 24.20).
+// every CSNP this node sends, so each neighbour would materialise its own copy (spec 24.21).
 bool lsp_id_well_formed(const System& sys, const Id& lsp_id) {
     return lsp_id.len() == sys.system_id_len + 2;
 }
@@ -209,7 +209,7 @@ void ls_snp_pdu_rcvd(System& sys, IntfFsm& fsm, const Pdu& snp) {
     // the merge: such an id cannot name any LSP, and letting it take part would both create a
     // database entry nothing can ever find again and, through the "we have it, they do not"
     // branch, set SRM on LSPs the neighbour did in fact list. The reference model never sees
-    // one, because it hands PDUs around as structures and decodes nothing (spec 24.20).
+    // one, because it hands PDUs around as structures and decodes nothing (spec 24.21).
     std::vector<LspEntry> wire;
     wire.reserve(entries->size());
     for (const LspEntry& e : *entries) {

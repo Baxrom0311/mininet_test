@@ -464,7 +464,7 @@ TEST_CASE("T-40: a Retransmit Interval beyond the tick counter's reach is clampe
     // `psnp_timer_set` counts one tick a second and compares the count against the interval, so
     // an interval the counter can never reach disables LSP retransmission for the whole run --
     // and the signed 16-bit counter the model keeps overflowed on the way there, which is
-    // undefined behaviour (spec 5.8, 24.19).
+    // undefined behaviour (spec 5.8, 24.21).
     IsisNet t;
     IfaceSpec f = p2p("10.0.0.1", "255.255.255.252", Level::L1);
     f.retransmit = 1e9;

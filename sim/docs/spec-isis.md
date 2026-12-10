@@ -3331,24 +3331,24 @@ reference sources show rather than a prediction.
 
 **T-36 A router whose only circuit fails.** One point-to-point interface, no stub. Before the
 failure it holds the peer's prefixes; after it, the SPF runs again having installed *nothing*, and
-both the IS-IS route table and the node's IS-IS FIB rows must be **empty** (§24.19).
+both the IS-IS route table and the node's IS-IS FIB rows must be **empty** (§24.20).
 
 **T-37 A level-1-2 router loses its level-2 link.** R1(L1, area 49.0001) — R2(L1-2, 49.0001)
 =L2= R3(L1-2, 49.0002) — R4(L1, 49.0002), the level-2 link failed at both ends at t = 60. At
 t = 120 R2 must hold exactly the three area-1 prefixes, and `10.3.0.0/24`, `10.4.0.0/24`,
-`10.0.34.0/30` and `10.0.23.0/30` must be gone from its table and its FIB (§24.19).
+`10.0.34.0/30` and `10.0.23.0/30` must be gone from its table and its FIB (§24.20).
 
 **T-38 A redundant INTERFACE_UP.** The cable is replaced while the node is still failed and the
 node is then recovered (T-38); a recovery with no preceding failure (T-38b); a link recovery for a
 broadcast circuit that never failed (T-38c). In every case the circuit must still be in its steady
-state, the adjacency must be up and the route must be there, with no run error (§24.18).
+state, the adjacency must be up and the route must be there, with no run error (§24.19).
 
 **T-39 An out-of-range Holding Time.** An injected two-way LAN IIH with Holding Time 65535,
 9 223 372 and 4 294 967 295 must each bring the neighbour up with a hold timer armed at
-`t + 65535`; T-39b asserts the decoder's clamp directly (§24.20).
+`t + 65535`; T-39b asserts the decoder's clamp directly (§24.21).
 
 **T-40 An out-of-range Retransmit Interval.** `Timers.Retransmit Interval` of 1e9 is clamped to
-65535 and the tick counter counts up without overflow and without wrapping (§24.20).
+65535 and the tick counter counts up without overflow and without wrapping (§24.21).
 
 **T-41 Area ids of different lengths.** Two routers in areas `49` and `49.0001` form a level-1
 adjacency, share one level-1 database (two LSPs each) and route to each other's stubs at cost 20
@@ -3357,12 +3357,12 @@ adjacency, share one level-1 database (two LSPs each) and route to each other's 
 **T-42 Malformed LSP ids off the wire.** Five CSNPs each advertising an empty LSP id leave the
 database at its two entries and produce five packet discards; a CSNP carrying one malformed and
 one well-formed entry materialises exactly one placeholder; an LSP whose own id is one byte short
-is discarded and evicts nothing (§24.20).
+is discarded and evicts nothing (§24.21).
 
 **T-43 A point-to-point MT mismatch.** An injected IPv6-only point-to-point IIH kills the
 adjacency; the neighbour entry stays in the list in `Down` with `num_up_neighbors == 0`, the
 circuit stays in `Point-to-Point`, and the peer's later hellos change nothing. This pins the
-model's own asymmetry rather than correcting it (§24.21).
+model's own asymmetry rather than correcting it (§24.22).
 
 ---
 
@@ -3490,7 +3490,7 @@ said, what the model really does, and what our port does.
    nil-LAN-id path of item 3 — that path does not exist, see item 3.) Note that 255 is a
    **sentinel for callers that test for equality**, not an ordering: `Id::operator<` and
    `operator==` have their own total (length, bytes) order, because a function that answers
-   "incomparable" cannot be the predicate of a sorted container (§24.22). Also verified there: the `ISISC_DEFAULT_ID_LEN` case uses
+   "incomparable" cannot be the predicate of a sorted container (§24.23). Also verified there: the `ISISC_DEFAULT_ID_LEN` case uses
    `isis_id_str_len`, i.e. the **hex-string** length, so the prefix comparison really is over
    `min(strlen(a), strlen(b))` characters as §3.1 says. Our `Id::compare` and
    `Id::compare_with_length` return `Id::kIncomparable` (255) for an empty id.
@@ -3501,7 +3501,9 @@ said, what the model really does, and what our port does.
      own level's table did not change — level 1 for `IsisC_Rte_L1_Internal`, level 2 for every
      other type — it is **skipped**. That is what stops a level-2 calculation from deleting the
      level-1 routes, and it is why the caller passes `(l1_changed, OPC_FALSE)` for a level-1 code
-     and `(OPC_FALSE, l2_changed)` for a level-2 one;
+     and `(OPC_FALSE, l2_changed)` for a level-2 one. Read item 20 before implementing this:
+     the boolean named `l1_changed` / `l2_changed` here is not "the table changed" at all, it is
+     `isis_system_route_table_calc`'s unconditional `return true`, i.e. "the SPF ran";
    * otherwise, if `last_update_time < now`, the route is deleted from the IS-IS table **and**
      from the IP common route table;
    * otherwise the entry was recomputed: if it had a previous-run entry it is pushed as an IP
@@ -3618,7 +3620,22 @@ said, what the model really does, and what our port does.
 18. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
    OPNET. Our port gives `Stop` a default self loop that destroys an arriving PDU, so one
    misconfigured node cannot end a whole simulation run; the node stays as dead as the model's.
-19. **`isis_system_route_table_calc` returns "the SPF ran", not "the table changed"** (§13.7,
+19. **A redundant INTERFACE_UP disables a circuit for the rest of the run** (§4.4, §5). Only
+   `Down` and `Waiting` have a default transition, so an INTERFACE_UP delivered to a circuit in
+   `Point-to-Point`, `DIS`, `DIS-Other` or `Calc DIS` is a missing-transition condition --
+   `FSM_TEST_LOGIC` in OPNET, i.e. an aborted simulation run; in our engine it sets the
+   process's failed flag, which disables it for good: no further hellos, no neighbour and no LSP
+   from that circuit. The model cannot produce the event, because its circuits are all in `Down`
+   whenever `isis_link_fail_recover` or `isis_system_status_change` invokes them with
+   `ISISC_INTERFACE_UP_CODE`. Our IP event relay can, on three ordinary sequences: a cable
+   replaced while the node is still failed and the node then recovered, a node recovery with no
+   preceding failure, and a link recovery for a link that never failed. We therefore drop an
+   INTERFACE_UP aimed at a circuit that is not in `Down`; the level still counts as affected,
+   because the model ORs the whole circuit type into `failed_circuit_type` once, outside the
+   per-level invokes. The down direction needs no guard, since `Down` absorbs INTERFACE_DOWN
+   through tr_49. T-38, T-38b and T-38c pin all three sequences. **VERIFIED** `[intf.c]`,
+   `[root.c]`.
+20. **`isis_system_route_table_calc` returns "the SPF ran", not "the table changed"** (§13.7,
    §14.2, §14.5). Its last statement is an unconditional `return OPC_TRUE` and it never looks at
    what `isis_system_route_install` answered, so the single boolean the caller keeps — and hands
    to **both** `isis_system_old_routes_update` and the level-2 LSP regeneration of §13.7 step 4 —
@@ -3628,7 +3645,7 @@ said, what the model really does, and what our port does.
    the level-2 run's "changed" flag is false on every single run and no level-2 route could ever
    be deleted. Step 3 also runs for **every** code, inside or outside a change. T-36 and T-37
    pin it. **VERIFIED** `[sys.ex]`, `[root.c]`.
-20. **Wire fields the model never decodes have to be bounded by the port** (§9.3, §5.8). OPNET
+21. **Wire fields the model never decodes have to be bounded by the port** (§9.3, §5.8). OPNET
    hands PDUs around as structures and decodes nothing, so it never validates a field; our
    serialised PDU can carry anything. Three of them reach arithmetic that is undefined for the
    full range, and all three are now clamped where they enter the model:
@@ -3639,13 +3656,18 @@ said, what the model really does, and what our port does.
      `kMaxHoldingTime` on decode and, before the double-to-integer cast, on send.
    * `isis_ls_sim_efficiency_check`'s truncation to `int` (§24.13) is undefined for an
      out-of-range double; we clamp before truncating, which cannot change the answer.
+   * `Timers.Retransmit Interval` is counted in whole seconds by a tick counter the model keeps
+     in a signed 16-bit field (§5.8), so an interval above 32767 never reaches the reset and the
+     counter overflows on the way there. Our counter is unsigned 32-bit and the attribute is
+     clamped to `kMaxRetransmitInterval`, which keeps the documented "every
+     ceil(Retransmit Interval) seconds" behaviour for every reachable configuration.
    * the **LSP id** of a received LSP, and of every SNP entry, must be `system_id_len + 2` bytes
      (§3.3). An id of any other length used to create a database entry `AreaLspDb::find` could
      never find again — the lookup is the model's prefix comparison, which answers
      `kIncomparable` for an empty id — so it could not be replaced by the real LSP nor removed,
      and `ls_lsp_entries_list_create` re-advertised it in every CSNP. Such an id now takes the
      existing packet-discard path. T-39, T-39b, T-40 and T-42 pin all of it.
-21. **The two kill-neighbour paths of the model are not symmetric** (§5.7, §7.1). The
+22. **The two kill-neighbour paths of the model are not symmetric** (§5.7, §7.1). The
    point-to-point address-family mismatch invokes the neighbour with `ISISC_KILL_NBR_CODE`
    directly (`isis_interface_fsm.pr.c`, the `IsisC_PDU_P2P_IIH` branch), and the neighbour's
    `Down` state cancels the hold timer, posts the state change and destroys **its own process**
@@ -3659,7 +3681,7 @@ said, what the model really does, and what our port does.
    unreachable between our own routers (`intf_info_parse` sets every interface to IPv4, so the
    intersection is never empty) and needs an injected peer. T-43 pins it so that it cannot be
    "tidied up" by accident. **VERIFIED** `[intf.c]`, `[nbr.c]`, `[intf.ex]`.
-22. **A comparison function that answers "incomparable" cannot order a container** (§3.1,
+23. **A comparison function that answers "incomparable" cannot order a container** (§3.1,
    item 4). `isis_id_compare` and `isis_id_and_id_length_compare` answer 255 for a nil
    identifier, and that is the right thing for the callers that test `== 0`. It is not an
    ordering: 255 is neither `< 0` nor `== 0`, so an empty id was incomparable to every other id

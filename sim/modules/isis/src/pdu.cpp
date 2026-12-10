@@ -631,7 +631,7 @@ std::optional<Pdu> decode(const std::vector<std::uint8_t>& bytes) {
     p.source_id = r.id();
     p.circuit_type = static_cast<Level>(r.u8() & 0x03);
     // Clamped to the 16-bit width of the standard's field: an unbounded value would overflow
-    // the hold timer's SimTime arithmetic (spec 24.19).
+    // the hold timer's SimTime arithmetic (spec 24.21).
     p.holding_time = std::min<std::uint32_t>(r.u32(), kMaxHoldingTime);
     p.priority = r.u32();
     p.lan_id = r.id();

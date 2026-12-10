@@ -90,7 +90,7 @@ struct IntfFsm {
     double retrans_interval = kDefaultRetransmitInterval;
     // The counter is only ever incremented, compared and zeroed, so its width is not observable
     // -- but a signed 16-bit one overflows (undefined behaviour) for a configured interval above
-    // 32767, where the reset condition is never reached (spec 5.8, 24.19). The attribute itself
+    // 32767, where the reset condition is never reached (spec 5.8, 24.21). The attribute itself
     // is clamped to `kMaxRetransmitInterval` where it is read.
     std::uint32_t retrans_count = 0;
     std::size_t num_up_neighbors = 0;

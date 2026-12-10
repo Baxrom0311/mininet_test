@@ -362,7 +362,7 @@ TEST_CASE("T-42: an SNP entry or an LSP with a malformed LSP id never enters the
     // decodes nothing off a wire; ours decodes, so a crafted id can arrive. One that does used
     // to create a database entry no lookup could ever find again -- `AreaLspDb::find` answers
     // `kIncomparable` for an empty id -- so it could not be replaced by the real LSP, could not
-    // be removed, and was re-advertised in every CSNP this node sent (spec 24.20).
+    // be removed, and was re-advertised in every CSNP this node sent (spec 24.21).
     auto pair_p2p = [](IsisNet& t) {
         t.add("A", router("1111.1111.1111",
                           {p2p("10.0.1.1", "255.255.255.252", Level::L1), bcast("10.1.0.1")}, Level::L1));

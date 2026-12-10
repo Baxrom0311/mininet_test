@@ -93,9 +93,9 @@ from the model.
     `Id::compare_with_length` keep the model's `255` answer for a nil identifier, which is what
     its `== 0` callers need; `Id::operator<` and `operator==` have their own (length, bytes)
     total order, because a sorted container cannot use a predicate that answers "incomparable"
-    (§24.22). The two agree for every pair of non-empty ids.
+    (§24.23). The two agree for every pair of non-empty ids.
 15. **Wire fields are bounded on the way in.** The Holding Time of an IIH and the LSP id of a
-    received LSP or SNP entry are validated or clamped where they enter the model (§24.20). The
+    received LSP or SNP entry are validated or clamped where they enter the model (§24.21). The
     reference never validates a field, because it decodes none; our serialised PDU can carry
     anything, and the unbounded values reached arithmetic that is undefined for their full range.
 16. **The lookups the SPF path runs are indexed, not scans.** The area graph carries an ordered
@@ -141,14 +141,14 @@ The regression cases the wave-4 review added, each named after the defect it wou
 | case | what it pins |
 |---|---|
 | T-32b | a loopback with no `Interface Information` row is still built, listed and advertised (§16.2, §24.16) |
-| T-36 | a router whose only circuit fails empties both the IS-IS table and its IS-IS FIB rows (§24.19) |
-| T-37 | a level-1-2 router withdraws its level-2 routes when its level-2 link goes at both ends (§24.19) |
-| T-38, T-38b, T-38c | the three repair sequences that deliver a redundant INTERFACE_UP, which `Point-to-Point`, `DIS`, `DIS-Other` and `Calc DIS` have no transition for |
-| T-39, T-39b | a 32-bit Holding Time is clamped to the field width and the hold timer arms at the clamped value (§24.20) |
-| T-40 | a `Timers.Retransmit Interval` beyond the tick counter's reach is clamped and counted without overflow |
+| T-36 | a router whose only circuit fails empties both the IS-IS table and its IS-IS FIB rows (§24.20) |
+| T-37 | a level-1-2 router withdraws its level-2 routes when its level-2 link goes at both ends (§24.20) |
+| T-38, T-38b, T-38c | the three repair sequences that deliver a redundant INTERFACE_UP, which `Point-to-Point`, `DIS`, `DIS-Other` and `Calc DIS` have no transition for (§24.19) |
+| T-39, T-39b | a 32-bit Holding Time is clamped to the field width and the hold timer arms at the clamped value (§24.21) |
+| T-40 | a `Timers.Retransmit Interval` beyond the tick counter's reach is clamped and counted without overflow (§24.21) |
 | T-41 | areas `49` and `49.0001` are one area: the adjacency forms and one level-1 database is shared (§3.4) |
-| T-42 | a malformed LSP id in an LSP or an SNP entry never reaches the database (§24.20) |
-| T-43 | the model's asymmetric kill-neighbour paths, reproduced defect and all (§24.21) |
+| T-42 | a malformed LSP id in an LSP or an SNP entry never reaches the database (§24.21) |
+| T-43 | the model's asymmetric kill-neighbour paths, reproduced defect and all (§24.22) |
 
 plus the unit cases for the `Id` total order with an empty id, the odd-length NET padding, the
 area-prefix matching in both directions, the graph lookups' lowest-match equivalence, and the
@@ -194,7 +194,7 @@ time), T-15 (three CSNPs, not four) and T-33 (the last PDU at 80.000 on a point-
    could deliver a link recovery to a node that is down and then an INTERFACE_UP again when the
    node recovered, which disabled the interface process for the rest of the run;
    `link_fail_recover` now drops an INTERFACE_UP aimed at a circuit that is not in `Down`
-   (§24.18, T-38).
+   (§24.19, T-38).
 8. **The level-2 external-reachability TLV's modelled length** is ours (§9.4, §23.3): OPNET
    computes it with the IP-internal setter over a structure that is not layout-compatible, so the
    number it produces is not predictable from the sources.

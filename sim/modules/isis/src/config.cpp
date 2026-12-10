@@ -285,7 +285,7 @@ IfaceInfoConfig read_iface_row(ObjId row) {
         c.password = get_str(row, std::format("Authentication.Level-{} Password", k + 1), "<Not Set>");
     }
     // Clamped to what the model's own tick counter can reach: above that the retransmission
-    // would simply never fire for the whole run (spec 5.8, 24.19).
+    // would simply never fire for the whole run (spec 5.8, 24.21).
     f.retransmit_interval = std::clamp(get_dbl(row, "Timers.Retransmit Interval", kDefaultRetransmitInterval),
                                        0.0, kMaxRetransmitInterval);
     f.lsp_interval = get_dbl(row, "Timers.LSP Interval", 33.0);
