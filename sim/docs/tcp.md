@@ -132,6 +132,52 @@ decision depends on a pointer value, on wall-clock time or on the partitioning. 
 test_determinism.cpp` runs two connections over four nodes with a deterministic loss pattern for
 1/2/4 partitions × 1/2/4/8 threads and compares every statistic sample, application event and
 segment byte-for-byte.
+15. **The client takes one more round-trip-time measurement than the reference does, on the
+   acknowledgement of its own FIN, and that measurement is zero.** Found by the `tcp-transfer`
+   case on 2026-12-10, in a statistic the case does not compare, and it is the more interesting of
+   the two differences that case found.
+
+   Measured, and seed-independent (checked on four of the ten captured seeds and on all ten of
+   ours):
+
+   | `TCP Connection.Segment Round Trip Time (sec)` | reference | ours |
+   |---|---|---|
+   | at the **server** (the bulk sender) | 16 samples, mean 0.32819923635911075 | 16 samples, mean 0.32819923635911075 |
+   | at the **client** | **1** sample, 0.4375 | **2** samples, 0.4375 then 0.3828125 |
+
+   The server's sixteen agree to all seventeen printed digits, so this is not a difference in the
+   estimator, in its sampling policy for data segments, or in the slow-timer rounding. It is
+   specific to the client, and the extra sample is written at t = 6.6807440 s - the instant the
+   server acknowledges the client's FIN, which is the only segment the client sends after its
+   512-byte request.
+
+   Its value says what it is. `rtt_update` in `src/conn.cpp` takes the elapsed time with the slow
+   timer's granularity (`Timer Granularity` 0.5 s here), so `ticks = 0` for a FIN acknowledged
+   50.752 ms after it was sent, and the sample fed into the estimator is `0 * 0.5 = 0`. Then
+   `srtt += rtt_gain * (0 - srtt)` is `0.4375 * (1 - 0.125) = 0.3828125` exactly, which is the
+   number observed. So the smoothed estimate - and the RTO derived from it - is dragged down by
+   the full estimator gain by a measurement of zero. The reference arms no measurement there.
+
+   What it can and cannot cost. In this case: nothing compared. It happens on the client, after
+   the client's last segment, on a connection that is closing; the seven compared numbers are all
+   bytes, segments, the congestion window and two times, and none of them is downstream of it.
+   In general it is a defect worth fixing: any acknowledgement that arrives inside one timer tick
+   of the segment it covers yields a zero sample, so a low-RTT connection would see its SRTT and
+   RTO pulled towards zero rather than towards the true RTT - the floor at `Minimum RTO` is what
+   stops that becoming a spurious retransmission here. Whether the reference clamps the sample to
+   one tick instead of zero, or simply does not measure a FIN, cannot be told from the client's
+   single sample, and that is the open question: it needs a scenario where a DATA segment is
+   acknowledged inside one tick. This case cannot produce one, because its round trip is 50 ms
+   against a 500 ms tick but every data segment of it is acknowledged a whole number of ticks
+   later by the time the queue has built.
+
+   Smallest reproducing scenario: the case with `file_bytes` cut to one segment. The client opens,
+   sends the request, receives one segment and the marker, and closes - and the client's
+   `Segment Round Trip Time` series has 2 samples, the second being 0.875 times the first.
+
+   Left unfixed here for the same reason as issue 14: it is a change to the `tcp` module's own
+   behaviour (not just its statistics - the RTO moves) and it belongs with its own test, in that
+   module, rather than in a validation branch.
 
 ## Validated against the reference simulator (2026-12-10)
 
@@ -150,6 +196,13 @@ differ by amounts that are accounted for:
 | `TCP Connection.Congestion Window Size (bytes)` at the server | max | 70622 | 70622 | 0.5 |
 | `TCP.Delay (sec)` (global) | max | 4.9649520000000376 s | 4.9649520000000003 s | 1e-10 s |
 | the transfer's response time | mean | 5.6807449998710746 s | 5.6807439999999998 s | 1e-5 s |
+
+And one more agreement worth naming because it is not in the table: the sender's round-trip-time
+estimator. `TCP Connection.Segment Round Trip Time (sec)` at the server is **16 samples with a
+mean of 0.32819923635911075 s on both sides**, identical to all seventeen printed digits - so the
+Jacobson estimator, its sampling policy for data segments and its slow-timer granularity
+rounding all agree exactly. It is not a compared statistic only because the harness compares one
+number per run and this is the second thing the series says; the first is issue 15 above.
 
 What that pins, beyond the numbers: the whole send path agrees segment for segment. The server
 puts out the same 405 segments with the same sequence numbers; the SYN-ACK leaves at 1.0254080 s

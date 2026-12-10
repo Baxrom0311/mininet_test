@@ -29,12 +29,22 @@ never acted on, because nothing is lost), and the graceful close.
 
 ## Why this operating point and not a lossy one
 
-The case's whole value rests on both sides being **deterministic**: constant sizes, a fixed start
-time, no random loss, no random destination. Ten seeds on each side then exist to *prove* that
-(every run must give the same number to the last bit) rather than to average anything, and the
-verdict takes the exact branch `|d| <= Δ` of `sim/docs/validation.md` section 2 - the strongest
-statement the harness can make. A disagreement at this operating point is therefore a modelling
-difference and nothing else.
+The case's whole value rests on the behaviour being **deterministic**: constant sizes, a fixed
+start time, no random loss, no random destination. Ten seeds on each side then exist to *prove*
+that rather than to average anything, and where it holds the verdict takes the exact branch
+`|d| <= Δ` of `sim/docs/validation.md` section 2 - the strongest statement the harness can make.
+A disagreement at this operating point is therefore a modelling difference and nothing else.
+
+MEASURED, 2026-12-10, and it is *almost* what that paragraph claimed: our side is bit-identical
+over its ten seeds for all seven statistics, and the reference side is bit-identical for its five
+counts and sums - 584008 bytes twice, 405 segments, 208 congestion-window samples, a peak of
+70622 - but **not** for the two times. Its response time spans 5.6807448935144187 s to
+5.6807451745022357 s over the ten, a range of 2.8e-7 s. That spread has one cause and it is named
+below: the overhead term of their generic server's service time, which is drawn from their
+generator. So five of the seven verdicts take the exact branch and two take TOST. The case is not
+weaker for it - a 2.8e-7 s spread on a 5.68 s quantity is a 5e-8 relative spread, and the band is
+1e-5 s - but "both sides deterministic" was an assumption and is now a measurement with an
+exception in it, which is worth more than the tidier sentence.
 
 A lossy point is the obvious next case and it is **not** done here. If it is added, the loss
 pattern must be deterministic - a fixed drop at a fixed segment, or a fixed-interval dropper -
@@ -196,6 +206,19 @@ from.
   with its smallest reproducing scenario, and the sample-by-sample comparison is in "The capture"
   below. That is the lesson the coax case left behind - "a statistic's *shape* has to be compared
   on the series, not on a reduction" - and it is the second time it has paid.
+* **The round-trip-time series are not compared, and one of them disagrees.** The sender's
+  agrees exactly - `TCP Connection.Segment Round Trip Time (sec)` at the server is 16 samples with
+  a mean of 0.32819923635911075 s on both sides, to all seventeen printed digits, which pins the
+  Jacobson estimator, its sampling policy for data segments and its slow-timer rounding together.
+  The client's does not: theirs has 1 sample, ours has 2, and the extra one is written when the
+  server acknowledges the client's FIN with a value of exactly `(1 - rtt_gain)` times the previous
+  estimate - what a sample of ZERO produces, because a FIN acknowledged 50.752 ms later is 0 whole
+  slow-timer ticks at a granularity of 0.5 s. It is issue **15** of `sim/docs/tcp.md`, with its
+  reproducer. It is not added to the comparison because the honest reduction of it would be a
+  `count`, and a `count` that differs by one is the disagreement itself rather than a test of
+  anything else; it belongs in the module's doc and in the lossy case, where the estimator does
+  work that matters.
+
 * **The bottleneck queue is ours, not theirs.** Their IP output interface has a real subqueue with
   its own statistics and a configurable size; our relay's wire has an unbounded FIFO. At this
   operating point the standing queue is about 57 kB and their default output queue does not
@@ -208,17 +231,18 @@ Built **by program**, never in the GUI: `nltcp.em.c` in `~/netlab-oracles/opnet/
 repository, with the reference tooling). The program reads the installation's own shipped TCP
 example scenario `slow_start_and_congestion_avoidance` - which is already exactly this topology, a
 ppp workstation and a ppp server on one serial link driven by an FTP get - locates the five objects
-it has to touch **by name**, sets this case's six parameters on them, and writes the result under a
-new base name. The installation is never written to, and the diff against the shipped scenario is
+it has to touch **by name**, sets this case's seven parameters on them, and writes the result under
+a new base name. The installation is never written to, and the diff against the shipped scenario is
 exactly the program's argument list:
 
 ```
-nltcp.em.x NLTCP-ssref NLTCP-xfer 0.025 584000 1460 65535 1.0 0.0
+nltcp.em.x NLTCP-ssref NLTCP-xfer 1e6 0.025 584000 1460 65535 1.0 0.0
 ```
 
 (`NLTCP-ssref` is a copy of the shipped scenario under this case's VM name prefix.) What it sets:
-the link's `delay`, the two hosts' `Maximum Segment Size` and `Receive Buffer`, the FTP `File
-Size`, the profile `Start Time` and the application `Start Time Offset`. Everything else is the
+the link's `data rate` and `delay`, the two hosts' `Maximum Segment Size` and `Receive Buffer`, the
+FTP `File Size`, the profile `Start Time` and the application `Start Time Offset`. Everything else
+is the
 shipped scenario's own value - including the TCP rows tabulated above, the `Command Mix` of 100 %
 (every FTP command is a get, so the bulk flow is server → client), the `Inter-Request Time` of
 `constant (3600)` (so exactly one transfer happens in a 15 s run), the `Repeatability` of "Once at
@@ -228,22 +252,40 @@ The probe list is written under the same base name, with one probe per compared 
 `capture mode "normal"` on every one of them, so a probe-collected series is the raw sample series
 and reduces with exactly our own arithmetic.
 
-### Two measured traps, both of which silently produce a wrong scenario
+### Two measured traps of the scenario builder, one of which was not one
 
-1. **`mod_dirs` and EMA.** The installation's `mod_dirs` preference names the user model directory
-   only. The simulation kernel finds the shipped node and link models anyway - a scenario that
-   names them runs - but EMA does not. `Ema_Model_Write` then reports *"There are missing model
-   files. Be advised that the current network model will be missing attribute data"* and, read back
-   through `Ema_Model_Code_Gen`, the written model has lost the **deepest leaves** of every promoted
-   compound attribute (the FTP file size, the profile start time, the subnet's grid unit and span)
-   while the shallow ones survive - so the file still loads, still runs, and means something else.
-   Whether the loss is in the write or in the read-back cannot be told from the code generation
-   alone, because that read suffers the same shortage; the decisive test is to run the scenario and
-   check the configured quantities in its own statistics, which is what the capture section does.
-   Passing `mod_dirs` to `Ema_Init` does **not** work around it: measured 2026-12-10, a
-   comma-separated list is taken as one directory name and the program aborts, and element 0 of the
-   preference array is skipped as a program name (passing `-mod_dirs` there makes the parser read
-   the value as a flag and abort with *"command line flag (...) not preceded by a '-'"*).
+1. **The `mod_dirs` report is a WARNING, and the earlier version of this paragraph was wrong.**
+   The installation's `mod_dirs` preference names the user model directory only, so `Ema_Model_Write`
+   cannot resolve the shipped node and link models and reports *"There are missing model files. Be
+   advised that the current network model will be missing attribute data"*, naming all six. Read
+   back through `Ema_Model_Code_Gen`, the written model then appears to have lost the **deepest
+   leaves** of every promoted compound attribute - the FTP file size, the profile start time, the
+   subnet's grid unit - which is what this file used to say had happened.
+
+   It had not. The decisive test is the one this file already prescribed - run the scenario and
+   check the configured quantities in its own statistics - and it says the leaves are all there:
+   the FTP `File Size` of `constant (584000)` shows up as 584008 bytes delivered end to end, and
+   the profile `Start Time` of `constant (1)` shows up as a first segment at t = 1.0253 s rather
+   than the shipped scenario's t = 100. So the loss is in the **read-back**, which suffers the same
+   model shortage as the write, and the report is to be treated exactly as `NLSWgen.em.c`'s README
+   already treated the identical report on the switched-LAN scenario. (Passing `mod_dirs` to
+   `Ema_Init` is not a workaround and is not needed: a comma-separated list is taken as one
+   directory name and the program aborts, and element 0 of the preference array is skipped as a
+   program name.) The lesson is about method rather than about this attribute: a read-back through
+   the same API that wrote the file is not an independent check, and the only independent check of
+   a scenario is to run it and read its statistics.
+
+   What this trap *did* cost, before it was understood, was two hours of not trusting a model file
+   that was correct.
+
+1b. **The link's `data rate` was not a parameter and had to be.** The builder set only `delay`, so
+   the scenario kept `PPP_DS1_int`'s own 1 544 000 bit/s while this case runs at 1 000 000. The
+   first capture therefore compared a 1.544 Mbit/s reference against a 1 Mbit/s netlab run - the
+   transfer time came back as 3.9927005705330298 s against our 5.4043840 s - and the 26 % gap was
+   entirely the data rate. It is now set numerically on the link object, like `delay`, and the test
+   that caught it is the cheapest one available: change one parameter on the reference side and
+   check that the number moves by the amount the arithmetic says (3.9927 s to 5.6807 s, and
+   4822840 bits / 1e6 = 4.82284 s of serialisation either way).
 2. **The old model names.** The shipped scenario's nodes name `ppp_wkstn`, `ppp_server`,
    `Application Config`, `Profile Config` and `Reachability_Info_Config`, and its link
    `PPP_DS1_int`. Those models exist in the installation as `.nd.d` / `.lk.d` files, not as the
@@ -269,6 +311,25 @@ and reduces with exactly our own arithmetic.
    probe-collected local statistic carry its module?" is a property of the **statistic**, not of
    the probe - the ethernet MAC's do, these do not - and it is worth one conversion to settle
    rather than an argument. `tests/test_cases.cpp` pins the rule for this case's patterns.
+
+### One clean-room judgement, recorded rather than left implicit
+
+`sim/CONTRACT.md` keeps every file of the reference simulator out of this repository, and
+`sim/docs/validation.md` section 12 goes further for the one capture it kept as an oracle: "the
+example project's object names are its model content and are not reproduced". This case's
+reference scenario is derived from a SHIPPED scenario, so three of its names are its content and
+not ours - the node names `client` and `server`, the subnet `Logical Network`, and the FTP
+application's `FTP traffic / File Transfer (custom)`. They appear in this repository in exactly
+one role: inside the `opnet_pattern` of a statistic, which is the selector that says *which
+statistic a number came from*.
+
+That is deliberate and it is the minimum. A pattern cannot be paraphrased - the converter matches
+it literally, a wrong one exports nothing, and `build_reference` refuses a mapping that matched
+nothing - so without the names the capture is neither reproducible nor auditable, which is worse
+for every purpose the contract exists for. What is NOT reproduced is anything else about that
+scenario: no model file, no project file, no probe file, no attribute dump, no EMA source, no
+documentation text. The EMA program that derives the scenario, and the generated code it was
+written from, live in `~/netlab-oracles/opnet/ema/`, outside this repository.
 
 ### The capture
 
@@ -322,16 +383,43 @@ delay, a full data segment's, and the instant the server's `TCP.Load` sample is 
 than by reading our own code. That is the argument for this whole sweep in one paragraph: our
 side had been self-consistent and wrong about all three, and no test of ours could have said so.
 
-## The numbers
+## The numbers, and the verdict
 
-| statistic | reduction | our value (all ten seeds identical) | derivation |
-|---|---|---|---|
-| `client.tcp` `TCP.Traffic Received (bytes)` | sum | 584008 | `file_bytes + close_confirm_bytes`, exact |
-| `client.tcp` `TCP.Traffic Received (bytes/sec)` | sum/time | 40276.413793103449 | 584008 / (15 - 0.5) s, exact; the throughput **of the window**, not of the connection |
-| `server.tcp` `TCP.Load (bytes)` | sum | 584008 | the same bytes counted where they enter TCP; the pair says nothing was lost, duplicated or added |
-| `client.app` `Harness.Transfer Response Time (sec)` | mean | 5.4043840 | no closed form; inside the two-sided bound [4.850384, 7.77] s that `analytic.ref` derives from the parameters |
+Ten paired seeds on each side, window [0.5, 15) s, `level` 0.95. **7 pass, 0 fail,
+0 inconclusive, 0 without reference.** Our ten runs give the same number to the last bit for
+every statistic; the reference's do too except for the two times.
+
+| statistic | reduction | reference (10 runs) | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `client.tcp` `TCP.Traffic Received (bytes)` | sum | 584008 | 584008 | 0, bit-identical | 0.5 | pass (exact branch) |
+| `client.tcp` `TCP.Traffic Received (bytes/sec)` | sum/time | 40276.413793103449 | 40276.413793103449 | 0, bit-identical | 1e-6 + 1e-9 rel | pass (exact branch) |
+| `server.tcp` `TCP.Load (bytes)` | sum | 584008 | 584008 | 0, bit-identical | 0.5 | pass (exact branch) |
+| `server.tcp` `TCP Connection.Sent Segment Sequence Number` | count | 405 | 405 | 0, bit-identical | 0.5 | pass (exact branch) |
+| `server.tcp` `TCP Connection.Congestion Window Size (bytes)` | max | 70622 | 70622 | 0, bit-identical | 0.5 | pass (exact branch) |
+| `(global)` `TCP.Delay (sec)` | max | 4.9649520000000376 s | 4.9649520000000003 s | 3.73e-14 s, -7.5e-15 rel | 1e-10 s | pass (TOST, p = 2.0e-49) |
+| `client.app` the transfer's response time | mean | 5.6807449998710746 s | 5.6807439999999998 s | 1.00e-6 s, -1.8e-7 rel | 1e-5 s | pass (TOST, p = 6.5e-21) |
+
+The derivations, and which of these are closed forms:
+
+| statistic | where our expected value comes from |
+|---|---|
+| the two byte counts | `file_bytes + close_confirm_bytes` = 584008, exact arithmetic |
+| the window throughput | 584008 / (15 - 0.5) s, exact; the throughput **of the window**, not of the connection |
+| the segment count | a closed form, 405 = 1 SYN-ACK + 1 standalone ACK of the request + 401 data segments + 1 FIN + 1 ACK of the client's FIN; the standalone ACK follows from the server's 0.584 s service time outlasting the 0.200 s delayed-ACK clock tick |
+| the window peak | no closed form; compared against the reference simulator alone |
+| the TCP-level duration | no closed form; inside the bound [4.84784, 5.097568] s that `analytic.ref` derives from the serialisation floor and the slow-start ramp |
+| the response time | no closed form; inside the bound [5.562504, 5.962232] s, which is the same bound plus the exact pre-transfer term 0.664664 s and a loose close term |
 
 `sim/modules/validate/tests/test_cases.cpp` recomputes every analytic value from the case's own
-parameters, checks that the statistics *without* an analytic value are exactly the ones the
-reference file says have no closed form, and pins the response time's bound and the case's
-divisibility invariants.
+parameters, recomputes both bounds and checks that the **captured** numbers lie inside them (so a
+capture of the wrong scenario is caught rather than believed), checks that the statistics *without*
+an analytic value are exactly the ones the reference file says have no closed form, checks the two
+bands against the quantities they are sized from, and pins the case's divisibility invariants and
+every reference-side pattern.
+
+The verdict rests on five quantities being bit-identical across two independently written
+simulators and two that differ by amounts with a named cause. It establishes the send path - the
+handshake, segmentation into 1460-byte segments, the delayed-ACK clock, slow start from 2 x MSS
+through `ssthresh` = 65535 into congestion avoidance, the receive-window limit and the graceful
+close - and it establishes nothing about loss recovery, because nothing is lost here. That is the
+next case.

@@ -626,6 +626,24 @@ is written up as issue **14** in `sim/docs/tcp.md` with its smallest reproducing
 like E-V5 on the coax case, it is a *shape* difference that only the series shows, which is now
 twice that this lesson has paid.
 
+**A second difference came out of a statistic the case does not compare at all**, and it is the
+more interesting one: issue **15** of `sim/docs/tcp.md`. The sender's round-trip-time estimator
+agrees exactly - `TCP Connection.Segment Round Trip Time (sec)` at the server is 16 samples with a
+mean of 0.32819923635911075 s on *both* sides, to all seventeen printed digits - but the client's
+series has 2 samples where theirs has 1. The extra one is written when the server acknowledges the
+client's FIN, and its value is exactly `(1 - rtt_gain)` times the previous estimate, which is what
+a sample of **zero** produces: our `rtt_update` takes the elapsed time in whole slow-timer ticks
+(granularity 0.5 s) and a FIN acknowledged 50.752 ms later is 0 ticks. So a measurement of zero
+drags the smoothed estimate and the RTO down by the full gain. Nothing this case compares is
+downstream of it, which is exactly why it is worth recording: the only reason it was seen is that
+the two series were laid side by side rather than reduced.
+
+The procedural lesson: **export every statistic the two sides both register, not only the ones the
+case compares.** This capture carried seven patterns for seven compared statistics and a
+`-vector_header` summary of every run. The summary is what found this - it costs one conversion
+per seed, it lists every statistic with its sample count, mean, variance, minimum and maximum, and
+a count that differs by one between the two sides is visible in it at a glance.
+
 ### What this case cost us: three things our side had wrong, and no test of ours could have said so
 
 This is the most useful thing in this section, so it is written down in full. Before the capture,
