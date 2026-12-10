@@ -181,7 +181,7 @@ completely silent after it. The acceptance tests disable it, as the spec's pream
 
 ## Tests
 
-`netlab_eigrp_tests`, 102 cases. The acceptance tests of §21 are named after their numbers.
+`netlab_eigrp_tests`, 125 cases. The acceptance tests of §21 are named after their numbers.
 
 | File | What it covers |
 |---|---|
@@ -196,6 +196,7 @@ completely silent after it. The acceptance tests disable it, as the spec's pream
 | `test_determinism.cpp` | 21.41 |
 | `test_modes.cpp` | the IGRP metric (§7.7), the reliable transport, stub routing, the RFC external TLV, several ASes on one node |
 | `test_deviations.cpp` | one case per switch of §19 the other files do not already exercise both ways |
+| `test_tables.cpp` | the topology table's id index against a scan through every mutation, the sort invariant and its dirty flag, the working-list type on both its membership paths, and the lookup budget a table load must stay inside |
 
 Auto summary is switched off in the convergence topologies, because 10.x LANs with 172.16.x links
 put every node on a class boundary and the summaries would replace the component advertisements;
