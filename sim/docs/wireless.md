@@ -583,7 +583,14 @@ whose results looked wrong and going back to check.
    first thing the next session should attempt.
 3. **Closure is planar range.** `earth_line_of_sight` is a flag nothing reads; there is no
    terrain, diffraction, multipath, fading or shadowing.
-4. **Antenna gain is nearest-neighbour.** No interpolation between tabulated directions.
+4. **Antenna gain is nearest-neighbour.** No interpolation between tabulated directions. Two
+   more things about the lookup, found by the fidelity review and left as they are: the query
+   direction is formed by subtracting the boresight's azimuth and elevation INDEPENDENTLY rather
+   than by rotating into the antenna's frame, which is exact for a boresight elevation of zero -
+   every scenario on this branch - and approximate otherwise; and the resulting elevation is not
+   folded back into [-90, 90], so a steeply tilted boresight picks a mirrored table row. Both
+   change measured gains, so neither was changed on a guess. The lookup is also O(n) with an
+   `acos` per table point, 949 of them for `sector()`, evaluated per transmission per receiver.
 5. **No PCF, no 802.11e, no 802.11n** (section 8). The measured constants and attribute names for
    PCF and for block ack exist and nothing reads them, which is a trap for a future reader who
    assumes a name in `attr::` means a behaviour.
