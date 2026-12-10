@@ -295,8 +295,9 @@ TEST_CASE("T-10: a level-2 LAN IIH is accepted between different areas with no a
 }
 
 TEST_CASE("T-39: a Holding Time above the field width is clamped, and the hold timer still arms") {
-    // The field is 16 bits wide in the standard and in the reference model's PDU structure, which
-    // is never serialised. Our 32-bit wire encoding used to pass the raw value into
+    // The field is 16 bits wide in the standard; the reference keeps it in an `int` it never
+    // serialises, so the wire width and the clamp are both ours. Our 32-bit wire encoding used
+    // to pass the raw value into
     // `SimTime::from_seconds`, which overflowed int64 for anything above ~9.2e6 s: the neighbour
     // came up with NO hold timer and never aged out, and the result depended on what the
     // platform's `llround` does with an out-of-range double.

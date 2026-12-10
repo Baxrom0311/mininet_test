@@ -283,9 +283,9 @@ TEST_CASE("SRM and SSN are per-interface bit arrays on the database copy (spec 1
 }
 
 TEST_CASE("T-39b: the decoder clamps a Holding Time wider than the standard's field") {
-    // 16 bits is the width of the field in ISO 10589 and of the value the reference model's PDU
-    // structure ever carries, so nothing legitimate is lost; an unbounded value would overflow
-    // the hold timer's SimTime arithmetic (spec 24.21).
+    // 16 bits is the width ISO 10589 gives the field, so no conforming IIH can carry more and
+    // nothing legitimate is lost; an unbounded value overflows the hold timer's SimTime
+    // arithmetic (spec 24.21).
     Pdu p = pdu_create(PduType::L1LanIih, kDefaultSystemIdLen, kDefaultMaxAreaAddrs);
     p.source_id = *Id::from_hex("111111111111");
     p.holding_time = 0xFFFFFFFFu;

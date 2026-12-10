@@ -3649,11 +3649,15 @@ said, what the model really does, and what our port does.
    hands PDUs around as structures and decodes nothing, so it never validates a field; our
    serialised PDU can carry anything. Three of them reach arithmetic that is undefined for the
    full range, and all three are now clamped where they enter the model:
-   * an IIH's **Holding Time** is 16 bits wide in ISO 10589 and in every value the model's PDU
-     structure carries, but 32 bits on our wire. Unclamped it overflowed int64 inside
-     `SimTime::from_seconds`, left the neighbour with no hold timer at all, and gave a
-     platform-dependent answer, because `llround` out of range is unspecified. Clamped to
-     `kMaxHoldingTime` on decode and, before the double-to-integer cast, on send.
+   * an IIH's **Holding Time** is 16 bits wide in ISO 10589. The model keeps it as an `int`
+     (`isis_pdu_support.h`, and `isis_neighbor_hold_timer_reset` takes an `int` too) in a
+     structure it never serialises, so in the reference it has no wire width at all and no
+     bound either; the 32-bit wire field and this clamp are both ours. Unclamped it overflowed
+     int64 inside `SimTime::from_seconds`, left the neighbour with no hold timer at all, and
+     gave a platform-dependent answer, because `llround` out of range is unspecified. Clamped
+     to `kMaxHoldingTime` on decode and, before the double-to-integer cast, on send -- so a
+     configuration whose `Hello Interval` x `Hello Multiplier` exceeds 65535 advertises 65535
+     where the model would advertise the product. No conforming IIH can carry more.
    * `isis_ls_sim_efficiency_check`'s truncation to `int` (§24.13) is undefined for an
      out-of-range double; we clamp before truncating, which cannot change the answer.
    * `Timers.Retransmit Interval` is counted in whole seconds by a tick counter the model keeps
