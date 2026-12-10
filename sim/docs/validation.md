@@ -1371,9 +1371,18 @@ tooling (`~/netlab-oracles/opnet/ema/src/nludp.em.c`, `nludp_capture.sh`).
 The reference's router runs a dynamic routing protocol by default. Its updates reach the hosts over
 UDP, and the host's UDP counts a received datagram *before* it checks whether anything is bound to
 the port, so each update is counted and then discarded. In the first complete ten-seed capture
-exactly one update fell inside the measurement window - at t = 38.272326959878278 s, identically in
-all ten seeds - and moved one compared statistic from 10080 to 10080.577777777778 bytes/s, i.e. by
-one 44-byte update plus its 8-byte UDP header over the 90 s window. The other eight were untouched.
+exactly one update fell inside the measurement window in every one of the ten seeds - at a
+seed-dependent instant (the first update between 5.051 s and 9.693 s depending on the seed, the
+second exactly 30 s later, so always one in the warm-up and one in the window) - and moved one
+compared statistic from 10080 to 10080.577777777778 bytes/s, i.e. by one 44-byte update plus its
+8-byte UDP header over the 90 s window. One update per seed, so the contaminated value is the same
+in all ten. The other eight statistics were untouched, and so were both delay series: the two
+captures' raw exports differ in six lines per seed, all of them inside that one statistic.
+
+Those seed-dependent instants are also the evidence that the ten seeds really do reach the
+reference's random streams. With the protocol switched off nothing in the scenario is random and
+sd = 0 is the expected answer rather than a sign that the seed was ignored; the capture that leaves
+it on shows the same seeds moving a modelled quantity by up to 4.6 s.
 
 Our scenario has no dynamic routing protocol (the router has both subnets directly connected and
 the hosts use their default route), so this was a scenario non-correspondence and not a model

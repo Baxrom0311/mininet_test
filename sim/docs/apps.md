@@ -167,3 +167,29 @@ silence-suppressed call, the server service time, the segment counts, the E-mode
 
 Green under GCC 15 + ASan/UBSan, Clang 21 + ASan/UBSan and GCC + TSAN
 (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`).
+
+## Open items measured against the reference simulator
+
+### Issue A-V1 (open, OURS): a zero frame size does not make a video application undefined
+
+MEASURED 2026-12-10 while making the `udp-app-throughput` scenarios correspond
+(`sim/validation/cases/udp-app-throughput.md`). The reference's video configuration parser decides
+whether the application is defined **at all** by testing *both* frame-size strings of a Video
+Conferencing row against the exact text of a zero constant, and treats the whole application as
+undefined if **either** of them matches - no error, no log entry, and the scenario then runs with
+no traffic. Our parser (`sim/modules/apps/src/config.cpp`, the `AppKind::Video` branch of the
+application-definition reader) reads both frame sizes and applies no such rule, so the application
+is defined and its stream sends zero-byte frames instead.
+
+Quantified: with `Incoming Stream Frame Size` = `constant (0)` and everything else as the
+validation case configures it, our scenario runs 10036 events and writes all nine of the case's
+statistics; the reference, given the same value, defines no application, registers every statistic,
+writes none of them and completes a 15 s run in 246 events. Nothing in between - it is a cliff, not
+a difference in a number.
+
+Not fixed here, because this module's behaviour is the one a validation case must not be tuned to:
+it is written up so that the next reader knows which side is wrong. When it is fixed, the rule
+belongs in the definition reader (a video row whose incoming **or** outgoing frame size is the zero
+constant defines no application), and `sim/modules/validate/src/case_udp_app_throughput.cpp` must
+keep the non-zero reverse frame size it now has - with the rule implemented, a zero there would make
+the case run empty on our side too.

@@ -71,6 +71,28 @@ std::string dist_constant(double v) {
 
 }  // namespace
 
+// ---- the one application definition --------------------------------------------------------
+//
+// One direction only, and it is switched off by an INTERARRIVAL longer than any run, never by a
+// zero frame size: MEASURED in the installed video application's own configuration parser, a frame
+// size written as the exact text of a zero constant - either direction's - makes the parser leave
+// the whole application undefined, and the reference scenario would then run with no traffic and
+// no error (sim/validation/cases/udp-app-throughput.md, "How it is switched off matters"). Both
+// frame sizes therefore carry the same frame_bytes on both sides, which is also what the reference
+// generator writes. The called party then sends exactly one reverse frame of that size when the
+// session is established, 9.5 s before the measurement window opens, and never again.
+apps::AppDefinition udp_app_video_definition(const UdpAppExpect& e) {
+    apps::AppDefinition video;
+    video.name = "nludp_video";
+    video.kind = apps::AppKind::Video;
+    video.symbolic_server = apps::default_symbolic_server(apps::AppKind::Video);
+    video.video.outgoing_interarrival = dist_constant(e.frame_interval_s);
+    video.video.outgoing_frame_size = dist_constant(e.frame_bytes);
+    video.video.incoming_interarrival = dist_constant(kUdpAppReverseInterarrivalS);
+    video.video.incoming_frame_size = dist_constant(e.frame_bytes);
+    return video;
+}
+
 // ---- the case ----------------------------------------------------------------------------------
 
 ValidationCase udp_app_throughput() {
@@ -225,6 +247,12 @@ ValidationCase udp_app_throughput() {
 
     c.opnet_scenario = "NLUDP-vconf";
     c.opnet_probe = "NLUDP-vconf";
+    // The recipe for the reference side, printed verbatim by `netlab-validate show`. It is the
+    // only in-repo description of that scenario, so it must say what the generator OUTSIDE the
+    // repo actually writes - re-read against `nludp.em.c` and the capture script on 2026-12-10
+    // after a review found four statements stale. Two of the parameters here are the ones without
+    // which the capture is respectively empty and contaminated: `Server Address` and the run-time
+    // `-"IP Dynamic Routing Protocol" None`.
     c.opnet_note =
         "Reference scenario, built by `nludp.em.c` in ~/netlab-oracles/opnet/ema/ (never in this "
         "repository; the recipe is sim/docs/validation.md section 13): a subnet `net` with an "
@@ -233,19 +261,33 @@ ValidationCase udp_app_throughput() {
         "server<->router port 1) whose `data rate` is 1e8 and whose `delay` is set to 1e-4 s instead of "
         "'Distance Based'. An `Application Config` node defines one application `nludp_video` of type "
         "Video Conferencing with Frame Interarrival Time Information {Incoming constant (1e+06), "
-        "Outgoing constant (0.1)} and Frame Size Information {Incoming constant (0), Outgoing "
-        "constant (1000)} BYTES - the reverse stream is switched off by making it longer than the run "
-        "rather than by the `No Stream` symbol, so both sides take the same code path. A `Profile Config` "
-        "node defines a profile `nludp_profile` with that one application, Operation Mode Simultaneous, "
-        "Start Time constant (0.5), application Start Time Offset constant (0), Duration End of "
-        "Simulation and Repeatability Once at Start Time. The client carries "
-        "`Application: Supported Profiles` = {nludp_profile} and `Application: Destination Preferences` "
-        "mapping the symbolic name `Video Destination` to `server`; the server carries "
-        "`Application: Supported Services` = {nludp_video}. The transport is left at its default, which "
-        "is MEASURED to be `udp` for Video Conferencing (spec-udp-apps.md 7.3), and the IP addresses are "
-        "left auto-assigned. Captured through the probe route (`-probe NLUDP-vconf`) with every probe at "
-        "`capture mode \"normal\"`; the eight local probes name the module (`application`, `udp`, "
-        "`tpal`), which is what puts the module in the hierarchical name.";
+        "Outgoing constant (0.1)} and Frame Size Information {Incoming constant (1000), Outgoing "
+        "constant (1000)} BYTES: the reverse stream is switched off by its INTERARRIVAL being longer "
+        "than any run, never by a zero frame size - a frame size of `constant (0)` in either "
+        "direction is MEASURED to leave the whole application undefined there, and the scenario then "
+        "runs with no traffic and no error. Symbolic Destination Name `Video Destination`, Type of "
+        "Service 0, Traffic Mix 0, RSVP disabled. A `Profile Config` node defines a profile "
+        "`nludp_profile` with that one application, Operation Mode 2 (Simultaneous), Start Time "
+        "constant (0.5), application Start Time Offset constant (0), BOTH Duration fields "
+        "constant (1e+06) - longer than any run, so neither side depends on how the "
+        "`End of Simulation` symbol resolves - and Repeatability {Number of Repetitions "
+        "constant (0), Repetition Pattern 0 (Serial), Inter-repetition Time constant (0)}. The client "
+        "carries `Application: Supported Profiles` = {nludp_profile, Traffic Type 100} and "
+        "`Application: Destination Preferences` mapping the symbolic name `Video Destination` for "
+        "application `nludp_video` to the Actual Name `server` with Selection Weight 1 (an INTEGER "
+        "there, a double in Supported Services); the server carries `Server Address` = `server` - "
+        "without it the client's OPEN matches no service and the whole run is silently empty - and "
+        "`Application: Supported Services` = {nludp_video, Service Status Enabled, Processing Speed "
+        "1e6, Overhead 1e-6, Selection Weight 10, Type of Service As Requested by Client}. No "
+        "transport attribute is set on that side: it takes the default, which is MEASURED to be `udp` "
+        "for Video Conferencing (spec-udp-apps.md 7.3), while our side writes `udp` explicitly. The "
+        "IP addresses are left auto-assigned. Every run of the capture passes "
+        "-\"IP Dynamic Routing Protocol\" None, because the router would otherwise run one by default "
+        "and its updates are counted by the host's UDP before being discarded (MEASURED cost: "
+        "`server.udp UDP.Traffic Received` 10080.577777777778 instead of 10080). Captured through the "
+        "probe route (`-probe NLUDP-vconf`) with every probe at `capture mode \"normal\"`; the eight "
+        "local probes name the module (`application`, `udp`, `tpal`), which is what puts the module in "
+        "the hierarchical name.";
     return c;
 }
 
@@ -391,18 +433,9 @@ Result<RunOutcome> run_udp_app_throughput(const RunRequest& rq) {
     // ---- the configuration objects ----
     const ObjId appcfg = apps::add_application_config(net);
     const ObjId profcfg = apps::add_profile_config(net);
-    apps::AppDefinition video;
-    video.name = "nludp_video";
-    video.kind = apps::AppKind::Video;
-    video.symbolic_server = apps::default_symbolic_server(apps::AppKind::Video);
-    // One direction only. The reverse stream is switched off with an interarrival longer than
-    // any run rather than with the `No Stream` symbol, so that both simulators take the ordinary
-    // "a constant distribution" path and the called party sends exactly one zero-byte frame when
-    // the session is established - 9.5 s before the measurement window opens.
-    video.video.outgoing_interarrival = dist_constant(e.frame_interval_s);
-    video.video.outgoing_frame_size = dist_constant(e.frame_bytes);
-    video.video.incoming_interarrival = dist_constant(1e6);
-    video.video.incoming_frame_size = dist_constant(0);
+    // One direction only; the four distribution strings and the reason the reverse frame size is
+    // NOT zero are in udp_app_video_definition() above.
+    const apps::AppDefinition video = udp_app_video_definition(e);
     apps::write_application_definitions(net, appcfg, {video});
     apps::write_voice_tables(net, appcfg, apps::all_encoder_schemes(), apps::all_conversation_environments(),
                              apps::default_advantage_factors());
@@ -411,9 +444,15 @@ Result<RunOutcome> run_udp_app_throughput(const RunRequest& rq) {
     profile.mode = apps::OperationMode::Simultaneous;
     profile.start_time = dist_constant(start_s);
     profile.repetitions = "constant (0)";  // Once at Start Time
+    // Both `Duration` fields are set to a number longer than any run instead of being left at
+    // their "End of Simulation" / "End of Profile" defaults, which is what the reference
+    // generator writes too: neither side then depends on how that symbol resolves, and on our
+    // side it also takes the profile's death event off the window's own upper edge.
+    profile.duration = dist_constant(kUdpAppLongerThanAnyRunS);
     apps::ProfileAppRow row;
     row.name = video.name;
     row.start_offset = "constant (0)";
+    row.duration = dist_constant(kUdpAppLongerThanAnyRunS);
     row.repetitions = "constant (0)";
     profile.apps.push_back(row);
     apps::write_profiles(net, profcfg, {profile});

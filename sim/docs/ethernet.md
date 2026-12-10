@@ -198,8 +198,10 @@ total. That split was taken from the standard and not from a measurement. The
   and 36 * 8 + 208 = **496 bits** unpadded - under the minimum;
 * its measured TPAL-to-TPAL delay over two 100 Mbit/s hops with 100 us of link delay each and one
   20 us router service time is **0.00023151999999993 s**, and
-  `2 * (576/1e8 + 1e-4) + 1/50000 = 0.00023152`. 496 bits would have given 0.00021552 and 512 bits
-  (a minimum frame that swallowed the preamble) 0.00023024 - both far outside any noise.
+  `2 * (576/1e8 + 1e-4) + 1/50000 = 0.00023152`. An unpadded 496-bit frame would have given
+  `2 * (496/1e8 + 1e-4) + 1/50000 = 0.00022992` and 512 bits (a minimum frame that swallowed the
+  preamble) 0.00023024 - the first 1.6 us and the second 1.28 us away from the measurement, both
+  ten orders of magnitude outside its own last digit.
 
 So the reference also pads to 512 bits of frame and then prepends 64 bits of preamble, exactly as
 this module does. It is a confirmation, not a disagreement, and it is recorded because the

@@ -41,8 +41,12 @@ could be exact.
 
 It is also one of only two standard applications whose transport is **UDP by default**
 (`Video Conferencing Transport` and `Voice Transport` = UDP, every other type TCP;
-`sim/docs/spec-udp-apps.md` 7.3). Both sides still set the transport explicitly rather than relying
-on that default.
+`sim/docs/spec-udp-apps.md` 7.3). The two sides reach that transport differently and it is worth
+being exact about which: **our** side writes it explicitly
+(`apps::write_transport_protocol(..., AppKind::Video, "udp")`), the **reference** side sets no
+transport attribute at all and takes the default - which the same measurement says is `udp` for
+this application type. So the transport corresponds in effect, and on the reference side the case
+also depends on that default being what it was measured to be.
 
 What it costs: the application carries a SETUP/CONNECT handshake before the first frame
 (64 bits out, 512 bits back, `sim/docs/spec-udp-apps.md` 10.2), so the first frame leaves about
@@ -75,6 +79,19 @@ have run with no traffic and no error. The reverse stream is therefore switched 
 1000 bytes as the forward stream. The called party then sends exactly one frame when the session is
 established, 9.5 s before the window opens, and never again. Both sides are configured the same way,
 so both take the ordinary "a constant distribution" code path rather than a symbol's special case.
+
+Our side used to write `constant (0)` there while the reference generator wrote
+`constant (1000)` - a real non-correspondence, found by this case's review and fixed on 2026-12-10
+in `udp_app_video_definition()`, which now builds both frame sizes from the same `frame_bytes`.
+It cost no compared number (measured: every one of the nine, and every reduction `run-stats` prints
+for all 83 statistics of the run, is bit-identical before and after, and the run executes the same
+10036 events), for two reasons worth stating because they are what makes the reverse frame
+harmless in the first place: the reverse frame arrives 9.5 s before the window opens, and our hops
+are constant delays, so its size does not even move its own arrival instant - on the reference side
+it serialises on the MAC and does. The latent part mattered more than the number: our own parser
+has no zero-frame-size rule (issue **A-V1** in `sim/docs/apps.md`), so the scenario ran happily
+with a zero where the reference would have defined no application at all. `tests/test_udp_app_case.cpp`
+now pins both frame-size strings and the rule.
 
 ## Every parameter, and why it has that value
 
@@ -330,7 +347,11 @@ MEASURED, in the first complete ten-seed capture: the reference's router runs it
 routing protocol, and the protocol's updates travel to the hosts over UDP. The host's UDP module
 counts a received datagram **before** it checks whether anything is bound to the port, so each
 update is counted and then discarded with a log entry. Over the window exactly one such update
-landed, in all ten seeds alike at t = 38.272326959878278 s, and it moved one compared statistic:
+landed in every one of the ten seeds - and the instant is **seed-dependent**, which is worth
+knowing because it is the only thing in this scenario that is: the first update is at 5.051 s
+(seed 73001) to 9.693 s (seed 33001) and the second exactly 30 s later, so the second is inside
+`[10.005, 100.005)` in all ten and the first is inside the warm-up in all ten. One in-window
+update per seed, so the contaminated number is the *same* in all ten:
 
 ```
 server.udp UDP.Traffic Received (Bytes/Sec)   10080.577777777778   instead of   10080
@@ -347,17 +368,36 @@ correspond on this parameter, and the 0.5778 bytes/s was a scenario difference p
 model difference. The capture therefore passes `-"IP Dynamic Routing Protocol" None` to every run,
 which is recorded in the `meta command` line of `opnet.ref`. Measured: both `None` and `BGP` leave
 the statistic carrying nothing but the application's own 1008-byte datagrams (`BGP` because an
-unconfigured BGP has no neighbour to talk to); `None` is the one used. The run also loses a second
-artefact with it - with the routing protocol on, the FIRST frame of the stream (at t = 0.50063 s,
-inside the warm-up) was delayed 10.4 us more than every other frame, and without it every frame in
-the whole 100 s run has the same delay.
+unconfigured BGP has no neighbour to talk to); `None` is the one used.
 
-Both numbers are kept: `~/netlab-oracles/opnet/ema/refroot/udp-app-throughput/staging-ripdefault/`
-is the ten-seed capture WITH the default routing protocol, so the 0.5778 bytes/s can be reproduced
-without a VM, and the decision can be re-examined without taking anyone's word for it. Parsing the
-two captures and diffing the result is the check that the override changed nothing else: the two
-reference files differ in **exactly one line**, the `server.udp` value, and agree on the other
-eight statistics and on both delays to the last bit.
+**The override changes nothing but that one statistic, and that was measured rather than assumed.**
+Both ten-seed captures are kept - `~/netlab-oracles/opnet/ema/refroot/udp-app-throughput/staging/`
+is the `None` one the reference file comes from and `.../staging-ripdefault/` the one with the
+default - so the 0.5778 bytes/s is reproducible from staged text without a VM and the decision can
+be re-examined without taking anyone's word for it. Two checks, both repeatable on Linux:
+
+* the raw exports, with the provenance comment lines stripped, differ in **six lines per seed and
+  nowhere else**: `Number of values` for `net.server.udp.UDP.Traffic Received (Bytes/Sec)`
+  (1996 against 2000) and the two extra update samples, each written as a value-then-zero pair
+  (`52` and `0` at the same instant). Every other statistic's series, including both delay series,
+  is byte-identical in the two captures;
+* re-deriving both reference files with `netlab-validate parse-export --case udp-app-throughput`
+  and diffing them (ignoring the `meta` provenance lines) changes **exactly one statistic**,
+  `server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time`: its `value` line and all ten of its
+  per-seed `sample` lines, 11 lines in total. The other eight statistics and both delays agree to
+  the last bit.
+
+So the routing protocol never touched the delay. In particular the first sample of the global
+end-to-end delay series - 0.00039904000000013 s at t = 0.50063056 s, so a packet that left at
+0.50023152 s, which is exactly the instant the SETUP reached the called party (0.5 s + the measured
+0.00023152 s): the called party's single reverse frame, 10.4 us above the steady-state 388.64 us
+for a reason this case has not isolated and does not claim to know - is **present and identical
+in both captures**, protocol or no protocol, and so are the seven distinct delay values the whole
+100 s run takes (361 + 320 + 240 + 40 + 20 + 10 + 5 samples; inside the window only the first three
+of them occur, 361 + 320 + 219 = 900). It sits in the warm-up and moves no compared number either
+way. An earlier version of these notes claimed the 10.4 us excess came from the routing protocol
+and that the `None` run has one single delay value; both halves are contradicted by the captures
+this branch ships, and the statement above is what they actually say.
 
 ### What the capture confirmed about the layers underneath, independently
 

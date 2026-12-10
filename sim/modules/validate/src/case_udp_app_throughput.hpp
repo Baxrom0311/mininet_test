@@ -3,6 +3,7 @@
 // a router. Kept in its own translation unit - `cases.cpp` and `runner.cpp` gain one line each -
 // because the scenario is the largest of the catalogue (five module layers on each host) and
 // several agents edit those two files at once.
+#include "netlab/apps/config.hpp"
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/runner.hpp"
 
@@ -32,5 +33,20 @@ struct UdpAppExpect {
 
 // `params` are the case's `model.params`; a missing key takes the shipped default.
 UdpAppExpect udp_app_expectations(const Params& params);
+
+// Longer than any run, in seconds. The reverse stream's interarrival (so the called party sends
+// one frame at session establishment and never again) and both `Duration` fields of the profile
+// take this value, which is what the reference generator writes for all three.
+constexpr double kUdpAppLongerThanAnyRunS = 1e6;
+constexpr double kUdpAppReverseInterarrivalS = kUdpAppLongerThanAnyRunS;
+
+// ---- the one application definition the scenario configures ------------------------------------
+//
+// Factored out of the runner so that the tests can assert on the four distribution strings that
+// have to correspond to the reference scenario's own, and on the one rule the reference's
+// configuration parser applies to them (MEASURED: a frame size written as the exact text of a
+// zero constant makes the whole application undefined on that side - see the case notes).
+// `e` is `udp_app_expectations(case.model.params)`.
+apps::AppDefinition udp_app_video_definition(const UdpAppExpect& e);
 
 }  // namespace netlab::validate
