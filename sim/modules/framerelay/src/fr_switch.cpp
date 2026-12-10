@@ -282,7 +282,11 @@ void FrSwitch::congestion_param_update(std::int32_t port) {
         discard_all_[k] = false;
         return;
     }
-    // Still congested: the hysteresis ladder only lowers the discard states.
+    // Still congested. The three falling thresholds clear the flags one rung at a time, which is
+    // the only place hysteresis exists in this model - and the flags are never read by the
+    // discard decision, which compares occupancy against the rising thresholds directly. The
+    // flags are kept because the reference keeps them, so a future mechanism that does read them
+    // has them in the right state.
     write_congestion(true);
     if (used < cfg_.thresholds.stop_discarding_de * cap) {
         discard_de_[k] = false;
