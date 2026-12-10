@@ -520,9 +520,12 @@ gives us for the first time - shows that the reference writes the falling edge o
 while we write both at the same instant. Their `Load` is a held level, ours an impulse. `sum`,
 `count`, `mean` and `sum-per-time` are all identical either way, which is why the case passes and
 why its pass is not hiding anything; a `time-average` of the same statistic is 12.08 bits/s on
-their side and 0 on ours. It is quantified, left unfixed and written up as issue **E-V5** in
+their side and 0 on ours. It is quantified and written up as issue **E-V5** in
 `sim/docs/ethernet.md` - with the note that a statistic's *shape* has to be compared on the series,
-not on a reduction, which is a lesson for every case after this one.
+not on a reduction, which is a lesson for every case after this one. **Fixed 2026-12-10**, in the
+coax MAC only and on six statistics rather than two: no reduction any case uses moved, because they
+are all `sum` or `sum-per-time` and both are invariant under where in the frame the falling edge is
+written.
 
 ### Simulator-vs-simulator, 2: the loaded coax, and the first real disagreement
 
@@ -935,7 +938,10 @@ that no reduction of this case looks at**: the station MAC's `Ethernet.Traffic R
 carries **three** rows per received frame on the reference side (the value and two zeros, all at
 the same instant) and two on ours. `sum` and `sum-per-time` are identical, `count` differs by 1.5x
 and `mean` by 50 %. It is written up as issue **E-V7** in `sim/docs/ethernet.md`, and it is a
-defect of ours against our own spec, which already asks for the extra zero. That is the second
+defect of ours against our own spec, which already asks for the extra zero. **Fixed 2026-12-10**,
+with one condition the spec row did not carry: the installed model writes the extra pair inside its
+decapsulation branch, so a switch port relaying a data frame keeps two rows and only a station - or
+a port handing a BPDU up - gets three. That is the second
 time the *shape* of a statistic disagreed while every reduction the case compares agreed, which is
 the lesson of E-V5 repeating itself: a capture should always be read as a series before it is
 reduced.
@@ -946,6 +952,11 @@ outside the half-open window and inert for every reduction here; one extra VM ba
 runs showed that it is an end-of-run flush of those statistics and not an artefact of the 100 s
 run geometry, and that the bridge's own rate statistics do not do it. With E-V7's extra row it
 accounts for every row of difference between the two sides' series, with nothing left over.
+**Fixed 2026-12-10.** Reading the installed model showed the flush is one more call of its shared
+rate-statistics helper with an empty packet, so it writes two zeros to the four bit-counting
+variants - the measured part - and a phantom 1.0 to the four packet-counting ones, which were never
+probed. We reproduce both; the half-open window keeps either out of every compared number, and that
+is now an assertion in `sim/modules/ethernet/tests/test_stat_shape.cpp` rather than an argument.
 
 **What this case does NOT compare, measured rather than assumed.**
 `Bridge.Traffic Filtered (packets)` is registered by both sides (identically named, local, on the
