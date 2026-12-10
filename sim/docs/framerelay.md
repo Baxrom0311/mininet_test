@@ -598,12 +598,38 @@ and error lists, keyed by module name. That program was built four ways and run 
 * (partitions, threads) of (1,1), (2,2), (4,4), (8,8), (4,1) and (1,8), at unbounded run-ahead,
   plus (8,8) and (2,4) at each of `max_run_ahead` 0, 1 ms and unbounded.
 
-**All 36 digests are byte-identical**, MD5 `ec170fcbc0ec0a12234ec8e0893074b2`. The digest contains
-non-integer values (queueing delays, utilisations) printed to full precision, so the floating-point
-path is genuinely exercised; that it survives `-funsafe-math-optimizations`, which licenses
-reassociation, is the strongest statement available here that no result depends on
-floating-point evaluation order. Partition count, thread count, run-ahead policy and compiler
-optimisation all move the execution and none of them moves a number.
+**All 36 digests are byte-identical**, MD5 `ec170fcbc0ec0a12234ec8e0893074b2` — re-taken on the
+final sources after the last policer change, since a change to what an interval reports could have
+moved it and a published hash is worth nothing if it is not the one the code produces. The digest
+contains non-integer values (queueing delays, utilisations) printed to full precision, so the
+floating-point path is genuinely exercised. Partition count, thread count, run-ahead policy and
+compiler optimisation level all move the execution, and none of them moves a number.
+
+**One correction to the above, found by checking it properly.** In those 36 runs the floating-point
+flags reached only the harness: the libraries came from an ordinary `-O2` Release build, so
+`policer.cpp` and the statistic accumulators were *not* compiled with relaxed arithmetic, and
+"it survives `-funsafe-math-optimizations`" — which an earlier draft of this section claimed — was
+not a statement the experiment supported. Rebuilding the whole dependency chain with
+`-ffp-contract=fast -funsafe-math-optimizations -fexcess-precision=fast` (verified present on
+`policer.cpp`'s own command line) and re-running all nine configurations gives:
+
+* the nine fast-math runs are **byte-identical to each other** (MD5
+  `0690526e26c876d8f69a981df742c95d`), so partition- and thread-invariance holds just as completely
+  in that build — which is what `sim/CONTRACT.md` actually requires ("no floating-point-order
+  dependence across threads");
+* they differ from the ordinary build in **18 of 12 324 digest lines, all of them in one
+  statistic**: `Frame Relay PVC.Outbound Utilization`, by one or two units in the last place
+  (`0.99375000000000013` against `0.99375000000000002`).
+
+The cause is the one place the module divides by a product:
+`load_bits / (drate_for_util * window)` in `fr_access::handle_higher_layer`, which relaxed
+arithmetic is free to reassociate. **Not a defect** — no compiler is required to preserve bit
+patterns under flags whose documented purpose is to change them — but it is the honest boundary of
+the reproducibility claim, and it is worth knowing that it is *only* that boundary: not one counter,
+policer verdict, discard, congestion sample, delay or throughput value moved, so no discrete
+decision the model makes is sensitive to floating-point evaluation order at all. If bit-identical
+results across compilers and platforms ever become a requirement, that single expression is the
+one thing to pin down.
 
 That the window policy genuinely differed is itself measured, because otherwise the claim would be
 empty: at 4 partitions this scenario runs in **1040 windows with `max_run_ahead` at 0 and 418 with
