@@ -614,9 +614,13 @@ wall-clock limit was raised from ctest's default 1500 s to 4000 s for those two 
 the machine was carrying a load average near 50 from other work; that limit is a stopwatch, not
 an assertion, and nothing a test checks was changed.
 
-The module has **not** been run under ThreadSanitizer. The four-thread path is exercised by the
-determinism tests under ASan and UBSan, which is not the same thing as a race check; see open
-item 18.
+**ThreadSanitizer: clean.** `netlab_atm_tests` was built in a separate tree with
+`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON` (ASan and TSAN cannot share a binary) and run whole:
+`All tests passed (3628 assertions in 88 test cases)`, exit 0, and **zero** `WARNING:
+ThreadSanitizer` lines in the output. That build was itself warning-free. The determinism tests
+in the suite run the four-thread, four-partition path, so the race check has real threads to look
+at and not only single-threaded code. This closes open item 18, which the first version of this
+document left open.
 
 ## 15. Confirmed against the real install
 
@@ -716,9 +720,10 @@ Said as plainly as what is.
     all nine, including which bucket is bucket 1, whether the CLP=0 bucket or the aggregate is
     consulted, and the order, and found the pairing as implemented - but running a scheme through
     a switch is still a different check from reading its table.
-18. **ThreadSanitizer: see section 14.** The module's own mutable state is per-module and the
-    setup registries are written before the run and read-only during it, which is the house
-    pattern; section 14 records what a TSAN run of `netlab_atm_tests` actually reported.
+18. ~~**No ThreadSanitizer run.**~~ **Closed.** The whole suite has now been built and run under
+    ThreadSanitizer with no warnings; section 14 has the numbers. The argument that was offered
+    in place of a measurement - that the module's mutable state is per module and the setup
+    registries are read-only during a run - held.
 
 The items below were added by the reference-fidelity review of this branch. Each one is a place
 where the reference's behaviour is now known and the module does not reproduce it.
