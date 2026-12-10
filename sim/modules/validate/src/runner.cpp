@@ -26,55 +26,23 @@
 #include "netlab/results/reader.hpp"
 #include "netlab/results/writer.hpp"
 #include "netlab/rng/distributions.hpp"
+#include "case_tcp_transfer.hpp"
+#include "run_support.hpp"
 
 namespace netlab::validate {
 namespace {
 
 namespace fs = std::filesystem;
 
-// How many partitions a placement really occupies. The requested count is an upper bound only:
-// the netmodel partitioner returns k <= partitions groups, and a model whose objects must share a
-// partition occupies exactly one. RunOutcome::partitions carries this so a determinism gate
-// cannot report coverage it did not run.
-std::uint32_t distinct_partitions(std::span<const kernel::PartitionId> assignment) {
-    std::set<kernel::PartitionId> ids(assignment.begin(), assignment.end());
-    return ids.empty() ? 1u : static_cast<std::uint32_t>(ids.size());
-}
-
-// Stable 64-bit digest of the run configuration (FNV-1a over a canonical string). std::hash is
-// deliberately not used: its value is implementation defined and would land in meta.bin.
-std::uint64_t config_hash(const ValidationCase& c, const RunRequest& rq) {
-    std::string s = c.id + "|" + std::to_string(c.duration_s) + "|" + std::to_string(c.warmup_s) + "|" +
-                    std::to_string(rq.seed) + "|" + std::to_string(rq.partitions) + "|" + std::to_string(rq.threads);
-    for (const auto& [k, v] : c.model.params) {
-        char buf[48];
-        std::snprintf(buf, sizeof buf, "%.17g", v);
-        s += "|" + k + "=" + buf;
-    }
-    std::uint64_t h = 1469598103934665603ull;
-    for (char ch : s) {
-        h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(ch));
-        h *= 1099511628211ull;
-    }
-    return h;
-}
+// `distinct_partitions`, `config_hash` and `make_writer` are shared with the runners that live in
+// their own translation unit (src/run_support.hpp), because every runner needs exactly the same
+// run directory and the same honest partition count.
 
 Result<void> ensure_dir(const fs::path& p) {
     std::error_code ec;
     fs::create_directories(p, ec);
     if (ec) return fail(Errc::Io, "cannot create " + p.string() + ": " + ec.message());
     return {};
-}
-
-Result<results::RunWriter> make_writer(const RunRequest& rq) {
-    if (auto r = ensure_dir(rq.out_dir); !r) return std::unexpected(r.error());
-    results::RunMeta meta;
-    meta.run_id = rq.seed;
-    meta.seed = rq.seed;
-    meta.config_hash = config_hash(*rq.kase, rq);
-    auto w = results::RunWriter::create(rq.out_dir, meta);
-    if (!w) return fail(Errc::Io, "cannot create run directory " + rq.out_dir.string() + ": " + w.error().message);
-    return std::move(*w);
 }
 
 // ---- a Poisson traffic source for the harness ------------------------------------------------
@@ -565,6 +533,7 @@ RunnerRegistry builtin_runners() {
     r.add("mm1-queue", run_mm1);
     r.add("aloha-bus", run_aloha_bus);
     r.add("eth-coax-bus", run_eth_coax_bus);
+    register_tcp_transfer_runner(r);  // sim/modules/validate/src/case_tcp_transfer.{hpp,cpp}
     r.add("nlm", run_nlm_file);
     return r;
 }

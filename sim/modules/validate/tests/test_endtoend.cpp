@@ -404,7 +404,7 @@ TEST_CASE("one unmeasurable statistic costs its own comparison, not the report",
 
 TEST_CASE("a pending case is reported but not run", "[validate][e2e]") {
     const CaseCatalogue cat = builtin_cases();
-    for (const char* id : {"ip-forward-chain", "tcp-transfer"}) {
+    for (const char* id : {"ip-forward-chain"}) {
         const ValidationCase& c = shipped(cat, id);
         // Its runner does not exist, so reaching the run would fail; it must not be reached.
         auto r = run_case(c, builtin_runners(), options("e2e-pending", shipped_reference_root()));
@@ -528,7 +528,7 @@ TEST_CASE("the numbers are identical for 1/2/4 partitions and 1/2/4/8 threads", 
         auto r = check_determinism(c, builtin_runners(), options("det-one", shipped_reference_root()), {{1, 1}});
         REQUIRE_FALSE(r.has_value());
         CHECK(r.error().message.find("at least two configurations") != std::string::npos);
-        auto p = check_determinism(shipped(cat, "tcp-transfer"), builtin_runners(),
+        auto p = check_determinism(shipped(cat, "ip-forward-chain"), builtin_runners(),
                                    options("det-pending", shipped_reference_root()), configs);
         REQUIRE_FALSE(p.has_value());
         CHECK(p.error().message.find("pending") != std::string::npos);

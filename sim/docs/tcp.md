@@ -83,6 +83,41 @@ statistic of §10.1/§10.2.
    arcs that leave LISTEN for SYN_SENT only the `SEND` one is reachable. Both are nevertheless
    correct: the SYN is built from the configured ISS, and a missing remote address or port turns
    the event into ABORT_NO_RST before anything is sent.
+14. **`TCP Connection.Congestion Window Size (bytes)` is written one extra time, at connection
+   establishment.** Found by the `tcp-transfer` validation case on 2026-12-10, and it is the ONLY
+   difference that case found in the whole TCP send path. Our model writes the statistic when the
+   connection reaches ESTABLISHED, with the initial window (`2 * MSS` = 2920 bytes in that case);
+   the reference writes it only when the window CHANGES, so its series starts at the first
+   acknowledgement, with 4380. Over that case's run the series are otherwise identical - 208
+   samples on their side, the same 208 values on ours preceded by one more - so:
+
+   | reduction of the cwnd series | reference | ours | compared? |
+   |---|---|---|---|
+   | `max` | 70622 | 70622 | yes, passes exactly |
+   | `count` | 208 | 209 | **no** - this difference, and nothing else |
+   | `mean` | 60702.242857142854 (over 210 rows incl. 2 non-samples) | shifted by the extra sample | no |
+
+   Quantified: a `count` of the series is high by exactly 1 and a `mean` is pulled towards the
+   initial window by `(cwnd_0 - mean) / n`, which is -275 bytes on 60702 (-0.45 %) here. `max`,
+   `min` and `last` are unaffected, which is why the case compares `max` and says so. It is left
+   unfixed on purpose: writing a statistic at a state transition is a defensible reading of the
+   same model and the fix is one line, but it is a change to the `tcp` module's observable output
+   and belongs with its own test rather than in a validation branch. The smallest reproducing
+   scenario is the case itself with `file_bytes` cut to one segment: open a connection, send
+   1460 bytes, and count the samples of that statistic on the sender - 2 here, 1 there.
+
+   **The same class of difference appears in `TCP Connection.Flight Size (bytes)`**, and it is
+   recorded here rather than as an issue of its own because it rests on ONE seed. Spot-checked on
+   seed 1: the reference writes that statistic 871 times over the run and we write it 609 times,
+   while its **maximum is 64240 bytes on both sides, exactly**. So the peak amount of
+   unacknowledged data - which is the quantity that says whether the send window behaves the same -
+   agrees, and only the write frequency differs, exactly as for the congestion window above. It is
+   not in the comparison because it was captured for one seed only and a captured reference entry
+   needs at least two; capturing it over the ten is one more conversion per seed and is the obvious
+   cheap addition to the next capture of this case.
+
+   The lesson the coax case left behind applies again and is why all of this was found at all: a
+   statistic's *shape* has to be compared on the series, not on a reduction.
 
 ## Determinism
 
@@ -107,6 +142,98 @@ decision depends on a pointer value, on wall-clock time or on the partitioning. 
 test_determinism.cpp` runs two connections over four nodes with a deterministic loss pattern for
 1/2/4 partitions × 1/2/4/8 threads and compares every statistic sample, application event and
 segment byte-for-byte.
+15. **The client takes one more round-trip-time measurement than the reference does, on the
+   acknowledgement of its own FIN, and that measurement is zero.** Found by the `tcp-transfer`
+   case on 2026-12-10, in a statistic the case does not compare, and it is the more interesting of
+   the two differences that case found.
+
+   Measured, and seed-independent on **all ten seeds of both sides** (theirs from the per-seed
+   `-vector_header` summaries, ours from the ten run directories, where every one of the ten gives
+   exactly `0.4375, 0.3828125`):
+
+   | `TCP Connection.Segment Round Trip Time (sec)` | reference | ours |
+   |---|---|---|
+   | at the **server** (the bulk sender) | 16 samples, mean 0.32819923635911075 | 16 samples, mean 0.32819923635911075 |
+   | at the **client** | **1** sample, 0.4375 | **2** samples, 0.4375 then 0.3828125 |
+
+   The server's sixteen agree to all seventeen printed digits, so this is not a difference in the
+   estimator, in its sampling policy for data segments, or in the slow-timer rounding. It is
+   specific to the client, and the extra sample is written at t = 6.6807440 s - the instant the
+   server acknowledges the client's FIN, which is the only segment the client sends after its
+   512-byte request.
+
+   Its value says what it is. `rtt_update` in `src/conn.cpp` takes the elapsed time with the slow
+   timer's granularity (`Timer Granularity` 0.5 s here), so `ticks = 0` for a FIN acknowledged
+   50.752 ms after it was sent, and the sample fed into the estimator is `0 * 0.5 = 0`. Then
+   `srtt += rtt_gain * (0 - srtt)` is `0.4375 * (1 - 0.125) = 0.3828125` exactly, which is the
+   number observed. So the smoothed estimate - and the RTO derived from it - is dragged down by
+   the full estimator gain by a measurement of zero. The reference arms no measurement there.
+
+   What it can and cannot cost. In this case: nothing compared. It happens on the client, after
+   the client's last segment, on a connection that is closing; the seven compared numbers are all
+   bytes, segments, the congestion window and two times, and none of them is downstream of it.
+   In general it is a defect worth fixing: any acknowledgement that arrives inside one timer tick
+   of the segment it covers yields a zero sample, so a low-RTT connection would see its SRTT and
+   RTO pulled towards zero rather than towards the true RTT - the floor at `Minimum RTO` is what
+   stops that becoming a spurious retransmission here. Whether the reference clamps the sample to
+   one tick instead of zero, or simply does not measure a FIN, cannot be told from the client's
+   single sample, and that is the open question: it needs a scenario where a DATA segment is
+   acknowledged inside one tick. This case cannot produce one, because its round trip is 50 ms
+   against a 500 ms tick but every data segment of it is acknowledged a whole number of ticks
+   later by the time the queue has built.
+
+   Smallest reproducing scenario: the case with `file_bytes` cut to one segment. The client opens,
+   sends the request, receives one segment and the marker, and closes - and the client's
+   `Segment Round Trip Time` series has 2 samples, the second being 0.875 times the first.
+
+   Left unfixed here for the same reason as issue 14: it is a change to the `tcp` module's own
+   behaviour (not just its statistics - the RTO moves) and it belongs with its own test, in that
+   module, rather than in a validation branch.
+
+## Validated against the reference simulator (2026-12-10)
+
+`tcp-transfer` (`sim/validation/cases/tcp-transfer.md`) is the first comparison of this module
+against real OPNET Modeler 14.5: one bulk transfer of 584008 bytes over a 1 Mbit/s serial link
+with a 25 ms one-way propagation delay, lossless, ten paired seeds on each side. Seven statistics
+are compared and all seven pass; five of them are **bit-identical**, and the two that are not
+differ by amounts that are accounted for:
+
+| statistic | reduction | reference | ours | band |
+|---|---|---|---|---|
+| `TCP.Traffic Received (bytes)` at the client | sum | 584008 | 584008 | 0.5 |
+| `TCP.Traffic Received (bytes/sec)` at the client | sum/time | 40276.413793103449 | the same | 1e-6 |
+| `TCP.Load (bytes)` at the server | sum | 584008 | 584008 | 0.5 |
+| `TCP Connection.Sent Segment Sequence Number` at the server | count | 405 | 405 | 0.5 |
+| `TCP Connection.Congestion Window Size (bytes)` at the server | max | 70622 | 70622 | 0.5 |
+| `TCP.Delay (sec)` (global) | max | 4.9649520000000376 s | 4.9649520000000003 s | 1e-10 s |
+| the transfer's response time | mean | 5.6807449998710746 s | 5.6807439999999998 s | 1e-5 s |
+
+And one more agreement worth naming because it is not in the table: the sender's round-trip-time
+estimator. `TCP Connection.Segment Round Trip Time (sec)` at the server is **16 samples with a
+mean of 0.32819923635911075 s on both sides**, identical to all seventeen printed digits - so the
+Jacobson estimator, its sampling policy for data segments and its slow-timer granularity
+rounding all agree exactly. It is not a compared statistic only because the harness compares one
+number per run and this is the second thing the series says; the first is issue 15 above.
+
+What that pins, beyond the numbers: the whole send path agrees segment for segment. The server
+puts out the same 405 segments with the same sequence numbers; the SYN-ACK leaves at 1.0254080 s
+on both sides; the standalone acknowledgement of the request leaves at 1.2 s exactly on both
+sides, on the absolute 200 ms delayed-ACK clock grid; the congestion window runs
+2920/4380/5840/... in 1460-byte steps 24.112 ms apart through slow start, crosses
+`ssthresh` = 65535 and ends at 70622 on both sides; and the TCP-level duration of the transfer
+agrees to 3.7e-14 s, which is the floating-point noise of their double clock.
+
+The residual 1.09e-6 s in the response time is **not** ours: their generic server spends
+`1e-6 s per byte of the file` plus an overhead of 1.0887e-6 s drawn from their generator before
+it hands the data to TCP, and our harness reproduces the 0.584 s but deliberately not the draw.
+The TCP-level duration is free of it because that offset sits in both ends of its subtraction.
+
+What it does NOT exercise: anything a loss triggers. Fast retransmit, fast recovery, the RTO
+timer, SACK and the whole duplicate-acknowledgement path are untouched at this operating point -
+nothing is lost, so no duplicate acknowledgement is ever generated and neither side writes a
+single `TCP.Retransmission Count` sample. A deterministic-loss case (their
+`tcp_traffic_analyzer`, which drops by arrival sequence number, against our own drop hook) is the
+obvious next one and needs no new tooling.
 
 ## Tests
 

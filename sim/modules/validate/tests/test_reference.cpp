@@ -2,6 +2,10 @@
 #include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cstdio>
+#include <catch2/catch_approx.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <filesystem>
 #include <fstream>
@@ -151,20 +155,76 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         CHECK_FALSE(ref.meta.empty());
         CHECK_FALSE(ref.meta_value("derivation").empty());  // every number must say where it is from
         CHECK_FALSE(ref.meta_value("checked-by").empty());
-        // Every statistic the case compares has a reference number, and nothing else is in the file.
+        // Every statistic the case compares has a reference number, and nothing else is in the
+        // file - EXCEPT the statistics the file itself declares to have no closed form, in a
+        // `meta no-closed-form` line listing their keys. A quantity a closed form cannot produce
+        // (the time a TCP transfer takes) must not acquire an invented reference number just to
+        // keep this check simple, and it must not be omitted silently either: the file has to say
+        // which statistics it leaves out, and this is where that is enforced.
+        const std::string unprovable = ref.meta_value("no-closed-form");
+        std::size_t declared_unprovable = 0;
         for (const auto& t : c.stats) {
             const std::string key = t.key.to_string();
             INFO(c.id << " / " << key);
             const ReferenceEntry* e = ref.find(key);
+            const bool listed = unprovable.find('"' + key + '"') != std::string::npos;
+            if (listed) {
+                ++declared_unprovable;
+                CHECK(e == nullptr);
+                continue;
+            }
             REQUIRE(e != nullptr);
             CHECK(e->value.has_value());
         }
-        CHECK(ref.entries.size() == c.stats.size());
+        CHECK(ref.entries.size() + declared_unprovable == c.stats.size());
+        // Nothing may be listed that is not a statistic of the case: a stale key in that line
+        // would weaken the check above without anyone noticing.
+        CHECK(std::count(unprovable.begin(), unprovable.end(), '"') == 2 * static_cast<long>(declared_unprovable));
         // The file is exactly what the writer would produce, so a regenerated file diffs to nothing.
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Analytic);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(analytic_files == 4);
+    CHECK(analytic_files == 5);
+}
+
+// A captured reference is only comparable against the window and the run length it was reduced
+// over, and `run_case` says so: it refuses a file whose `meta window` or `meta case-duration`
+// disagrees with the case, and WARNS when the file carries neither, because then it cannot tell.
+// Both lines are therefore part of a captured file, not optional provenance - and a file derived
+// offline from staging text (`parse-export --case`) has to carry them exactly like one written by
+// `capture-reference`, which until 2026-12-10 it did not.
+TEST_CASE("every shipped captured reference declares the window and run length it was reduced over",
+          "[validate][reference]") {
+    const CaseCatalogue cat = builtin_cases();
+    std::size_t captured_files = 0;
+    for (const auto& c : cat.all()) {
+        auto bundle = load_reference_bundle(reference_root(), c.id);
+        REQUIRE(bundle.has_value());
+        if (!bundle->opnet) continue;
+        ++captured_files;
+        const auto& ref = *bundle->opnet;
+        INFO(c.id);
+        CHECK(ref.kind == ReferenceKind::Opnet);
+        // The run length, which is what the captured numbers were produced by.
+        const std::string dur = ref.meta_value("case-duration");
+        REQUIRE_FALSE(dur.empty());
+        CHECK(std::stod(dur) == Catch::Approx(c.duration_s).epsilon(0).margin(1e-6));
+        // The measurement window the series were reduced over.
+        const std::string win = ref.meta_value("window");
+        REQUIRE_FALSE(win.empty());
+        double a = 0, b = 0;
+        REQUIRE(std::sscanf(win.c_str(), "%lf..%lf", &a, &b) == 2);
+        CHECK(a == Catch::Approx(c.warmup_s).epsilon(0).margin(1e-6));
+        CHECK(b == Catch::Approx(c.duration_s).epsilon(0).margin(1e-6));
+        // Every captured entry carries one sample per run of a replication, never a single one:
+        // a one-sample captured entry is what the loader refuses, and a shipped file must not be
+        // sitting on the edge of that rule.
+        for (const auto& [key, e] : ref.entries) {
+            INFO(c.id << " / " << key);
+            CHECK(e.samples.size() >= 2);
+        }
+    }
+    CHECK(captured_files == 2);  // eth-coax-bus-csmacd and tcp-transfer
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {

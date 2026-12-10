@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "netlab/validate/case.hpp"
+#include "case_tcp_transfer.hpp"
 
 namespace netlab::validate {
 namespace {
@@ -391,38 +392,6 @@ ValidationCase ip_forward_chain() {
              "equals the offered rate: an uncongested chain loses nothing"),
     };
     c.opnet_note = "Reference scenario to build: four ppp links, three routers with static routes, one CBR flow.";
-    return c;
-}
-
-// ---- 6. pending: TCP transfer ------------------------------------------------------------------
-ValidationCase tcp_transfer() {
-    ValidationCase c;
-    c.id = "tcp-transfer";
-    c.title = "TCP bulk transfer over a bottleneck (pending)";
-    c.description =
-        "One TCP connection transfers a fixed amount of data over a 1 Mbit/s bottleneck with a 50 ms "
-        "round-trip time and a small loss probability. Compared quantities are the achieved throughput "
-        "and the transfer delay. There is no exact closed form for TCP, so this case is only meaningful "
-        "against the reference simulator; the analytic branch can at best bound the throughput by the "
-        "bottleneck rate and by the square-root-p formula, which the report must state as a bound and "
-        "not as a reference. Enable by registering a 'tcp-transfer' runner on the tcp module's process "
-        "models and by confirming the statistic owners and names below.";
-    c.state = CaseState::Pending;
-    c.blocked_by = "the tcp module (TCP process model and its statistics) is not available yet";
-    c.model.kind = ModelKind::Builtin;
-    c.model.builder = "tcp-transfer";
-    c.model.params = {{"bottleneck_bps", 1e6}, {"rtt_s", 0.05}, {"loss_probability", 1e-4}, {"transfer_bytes", 1e6}};
-    c.seeds = seed_range(4001, 20);
-    c.duration_s = 200.0;
-    c.warmup_s = 20.0;
-    c.stats = {
-        stat("h2.tcp", "TCP.Traffic Received (bytes/sec)", Reduction::Mean, "throughput", "bytes/sec",
-             EquivalenceBand{.relative = 0.10}, "...h2.tcp.TCP.Traffic Received (bytes/sec)",
-             "no closed form; bounded above by the bottleneck rate"),
-        stat("h1.tcp", "tcp.Delay (sec)", Reduction::Mean, "segment delay", "sec", EquivalenceBand{.relative = 0.15},
-             "...h1.tcp.tcp.Delay (sec)", "no closed form"),
-    };
-    c.opnet_note = "Reference scenario to build: two workstations, one ppp bottleneck, one FTP/custom TCP application.";
     return c;
 }
 

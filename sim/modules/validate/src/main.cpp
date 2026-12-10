@@ -531,6 +531,13 @@ int cmd_parse_export(const std::vector<std::string>& args) {
     }
     auto ref = build_reference(out_case, docs, mappings, window);
     if (!ref) return die(ref.error());
+    // `run_case` refuses to compare against a captured reference whose run length is not the
+    // case's, and warns when the file does not say what that length was. `capture-reference`
+    // writes the line because it knows the case; so does this command whenever `--case` names
+    // one, and until 2026-12-10 it did not - a reference re-derived from staging text was
+    // therefore permanently less checkable than the same numbers captured directly, which is
+    // backwards, because re-deriving offline after a parser fix is the cheap path.
+    if (c != nullptr) ref->meta.emplace_back("case-duration", std::to_string(c->duration_s) + " s");
     if (out.empty()) out = reference_file(default_reference_root(), case_id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, out); !r) return die(r.error());
     std::printf("wrote %s (%zu statistics, %zu runs)\n", out.string().c_str(), ref->entries.size(), docs.size());
