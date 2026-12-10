@@ -94,9 +94,22 @@ producers, the traffic trunks, the EXP/PHB maps, the path objects, CSPF and the 
   initialisation order.
 * CSPF relaxes an ordered adjacency map, so the path chosen among equal-cost ones is a pure
   function of the graph's contents.
+* No value that encodes the partitioning reaches a packet field, a statistic or a comparison. The
+  LDP `Message Id` is the case to remember: the reference fills it from the packet id, whose high
+  bits are the partition number, so this port uses the LDP manager's own per-node counter.
+* The shared path list is **configuration and read-only during a run**. What each node learns
+  about an LSP — active, failure time, setup stamp, the retry walk, its own recorded label — lives
+  in that node's `NodeData::lsp_runtime`, keyed by the path object's id. The failure and recovery
+  notifications are network-wide, so without this every node of the scenario writes the same
+  words at the same instant on every partition thread.
+* Simulated time that drives a timer is `SimTime`, not double seconds: the RSVP path, resv and
+  blockade expiry times and the per-LSP stamps. A time carried in a packet ("MPLS Info") is an
+  integer picosecond count, so the egress's delay sample does not depend on the absolute
+  simulation time. Doubles that cross a TLV are written in the shortest round-tripping form.
 * `test_determinism.cpp` runs a five-node chain with discovery, keepalives and one signalled LSP
-  and asserts a byte-identical digest of every label space, adjacency table, message count and
-  RSVP state list for 1/2/4 partitions × 1/2/4/8 threads, under CR-LDP and under RSVP-TE.
+  and asserts a byte-identical digest of every label space, adjacency table, message count, RSVP
+  state list and per-node LSP runtime record for 1/2/4 partitions × 1/2/4/8 threads, under CR-LDP
+  and under RSVP-TE, and once more with a node failure at 80 s and its recovery at 100 s.
 
 ## Deliberate divergences from the reference model
 
@@ -105,11 +118,11 @@ original behaviour in the section named.
 
 | Spec | What the reference model does | What we do |
 |---|---|---|
-| 4.2 | `mpls_label_free` releases the ILM entry's NHLFE-binding list and the reuse branch never recreates it, so the next bind operates on a null list | the binding list is recreated when a label is reused, and acceptance test 3 asserts it |
+| 4.2 | *(not a divergence — corrected)* `mpls_label_free` releases the ILM entry's NHLFE-binding list and the reuse branch does not recreate it, but `mpls_nhlfe_bind` recreates it lazily on the next bind | the same: a reused label comes back with a usable binding list, and acceptance test 3 pins the parity |
 | 3.3, 23.39 | writes the label operation into the shared NHLFE record | the operation is per-packet forwarding state; observably identical because the invocation is synchronous |
 | 3.4 rule 6 | frees the label-stack entry on a TTL drop and then re-reads the freed memory in the common post-switch test | the drop decision is reached by construction |
 | 15.6 | the `Maximum Reservable BW` warning compares the absolute bit rate against the bare number 75, so it fires on essentially every RSVP-enabled gateway interface | the intended comparison, on the percentage |
-| 11.7 | overwrites the next hop's interface index with the LDP-bind marker and loses it, making the mark irreversible | `NextHop::ldp_bound_iface` keeps it, so `Fib::ldp_bind_clear` can undo the mark |
+| 11.7 | overwrites the next hop's interface index with the LDP-bind marker and loses it, making the mark irreversible | `NextHop::ldp_bound_iface` keeps it, so `Fib::ldp_bind_clear` can undo the mark, and the marker is excluded from the hop's equality so an IGP refresh cannot append a duplicate hop |
 | 12.1 | carries the TLV payloads as a pointer in a structure field | the payloads are an encoded key/value string, because a pointer value may never influence a result and a packet may cross a partition. The field's declared **size** still comes from the constant table, so every size assertion is unaffected |
 | 6.2 | ends the simulation when a node in an LSP's hop list cannot find itself | a recoverable configuration error |
 | 9.5 | the session child reads its parent's state variable by name | the handle travels in the parent-to-child memory block |
@@ -129,22 +142,50 @@ the LDP transport and the TE bandwidth counter's home.
   entry's undecremented TTL into the new top and decrements that once, and never touches the
   entries below it. The specification now says so.
 
+* **Section 5.3 described the wrong function.** It quoted `mpls_support_new_ftn_add` (the
+  IGP-shortcut path) and concluded that a global label space builds exactly one FTN mapping for
+  the whole node. `mpls_support_ftn_build` builds one per **bound interface** in both modes and
+  rebinds the FEC name to carry that interface, which is the name the forwarding path computes
+  for an arriving packet. The specification and acceptance test 45 now say so.
+* **Section 8.2's state kinds were inferred, and one was wrong.** The forced/unforced flag is
+  written literally in the generated process code; `mpls_discovery_mgr` has no forced state, so
+  its UDP session opens at the discovery start time rather than at process creation. Section 26
+  item 23 is resolved.
+* **Section 4.3 called the configured weights a probability split.** They are a ratio: the model
+  renormalises them on every bind, on every release and on every failure or recovery. Acceptance
+  test 13 now expects 60000/40000/0 after a failure, not 30000/20000/50000.
+* **Section 14.4's size is header-inclusive.** `rsvp_msg_size_get` already counts the eight header
+  bytes, so adding them again made every RSVP message 8 bytes too large with a `message_length`
+  8 too high. A Path is 112 bytes on the wire.
+* **Sections 3.5 and 11.7's sentinels.** `IPC_INTF_TBL_INDEX_NULL0` is -10 and `_LDP_BIND` is -30.
+  This module had invented -2 and -3, so the Null0 discard could never fire; both now come from
+  the ip module, which is what writes them.
+* **Sections 16.2, 21.2, 22.3 and 3.4** each pinned one value the implementation had guessed: the
+  conformance predicate takes three masks and no `include_all`; a configured EXP/PHB map answers 0
+  for a row it does not hold, and any EXP above 7 is AF11; the PLR's label rewrite is
+  unconditional with the null label as its default; and `bottom_label` starts at the null label.
+* **Two prose fragments of reference documentation** had survived in section 20's log-message
+  table and are reworded; the code never contained any.
+
 ## Tests
 
-`netlab_mpls_tests`, 112 cases. The acceptance tests of spec 25 are named after their numbers:
+`netlab_mpls_tests`, 122 cases. The acceptance tests of spec 25 are named after their numbers:
 
 | Tests | File |
 |---|---|
-| 1, 2, 3, 13, 14, 34 | `test_lib.cpp` |
+| 1, 2, 3, 13, 14, 34, 45, 46 | `test_lib.cpp` |
 | 4, 5 | `test_fec.cpp` |
 | 6, 7, 8, 9, 10, 11, 12 | `test_forward.cpp` |
 | 15, 16, 17, 18, 20, 21 | `test_ldp.cpp` |
 | 19, 22, 23, 24, 25 | `test_processes.cpp` |
-| 26, 27, 29, 30, 31, 36 | `test_rsvp_proc.cpp` |
+| 26, 27, 29, 30, 31, 36, 41, 42, 43, 44 | `test_rsvp_proc.cpp` |
 | 28 | `test_rsvp_msg.cpp` |
 | 32, 33 | `test_protection.cpp` |
 | 35, 37 | `test_attributes.cpp` |
-| — | `test_determinism.cpp`, `test_invoke.cpp` |
+| 48 | `test_determinism.cpp` |
+| 49 | `test_ldp.cpp` |
+| 47 | `../ip/tests/test_mpls_hooks.cpp` |
+| — | `test_invoke.cpp` |
 
 Tests 38 to 40 are reference comparisons against a captured `opnet.ref`, which does not exist
 yet (see `sim/HANDOFF.md`); they are listed as open items below.
@@ -188,6 +229,26 @@ yet (see `sim/HANDOFF.md`); they are listed as open items below.
   but never sampled, because spec 26.14 could not establish their sampling rules.
 * **Acceptance tests 38 to 40 need a reference capture.** They compare aggregates against a
   captured `opnet.ref`, and the validate module has none yet.
+* **Only RSVP-TE sessions are handled.** A Path whose session carries no LSP identifier — a plain
+  RSVP reservation — is counted (`Rsvp::non_te_sessions_ignored()`) and dropped at the entry
+  point, because the application interface of spec 13.4 that would create one is not modelled and
+  every state here is keyed by the session and its LSP name. The two Resv *refresh* sends of spec
+  15.7 part C exist only for such sessions and are not implemented either. When the application
+  interface arrives, both come with it, together with a state table keyed on the session alone.
+* **A merge node's expected label is configuration.** Because the shared path list is read-only
+  during a run, a label a transit node allocates while signalling goes into that node's own
+  runtime record, so the point of local repair sees only the label the scenario configured for the
+  merge node (spec 22.3). That is the same limit as the item above it — no record-route object is
+  signalled — but it is worth naming separately: a bypass over a *dynamically* signalled hop will
+  push the null label until `rsvp_handle_local_protection_request` and the record-route object
+  exist, and the label the merge node expects then travels in the signalling message.
+* **IP must compute the FEC name with the arrival interface.** The FTN is keyed by a name whose
+  seventh field is the interface the packet arrived on (spec 5.1, 5.3). Nothing in the ip module
+  fills `mpls_fec_name` yet; when it does, it has to use the arrival interface or no FTN entry
+  will match.
+* **The configuration log of `mpls_ldp_mgr`'s one-shot fast-reroute warning is still a stack-local
+  log.** Every other writer owns its log handle (so the configured message limit is reached), but
+  that one message is written at most once per run from an init path, so it was left alone.
 * **Label withdrawal, loop detection and the Address messages are absent by design**, as spec 23
   items 12, 13 and 21 record: the reference model does not implement them either, and the
   consequence — the model's LDP converges faster than real LDP — is reproduced rather than fixed.
