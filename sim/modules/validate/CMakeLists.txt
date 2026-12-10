@@ -71,12 +71,12 @@ add_test(NAME netlab_validate_suite
 #
 #   this test alone, nothing else running                469 s
 #   of which `netlab-validate run eth-switched-lan`      185 s  (10 seeds x 100 s, the dearest case)
-#   inside a full `ctest -j4`, GCC 15,   two runs    590 s, 536 s
-#   inside a full `ctest -j4`, Clang 21, two runs    475 s, 347 s
+#   inside a full `ctest -j4`, GCC 15,   three runs  590 s, 536 s, 452 s
+#   inside a full `ctest -j4`, Clang 21, three runs  475 s, 347 s, 320 s
 #
-# Two runs each because this machine is shared with other agents and the figure moves with their
-# load by about a third - so the number to plan against is the largest, 590 s. The whole 2400 s
-# budget is then about 4x it, and a second case of the switched LAN's size would still fit. The
-# comment this replaced said "about 90 s", which was already ~5x wrong before eth-switched-lan was
-# added to the suite.
+# Three runs each because this machine is shared with other agents and the figure moves with their
+# load by a factor of about 1.5 - so the number to plan against is the largest seen, 590 s. The
+# whole 2400 s budget is then about 4x it, and a second case of the switched LAN's size would still
+# fit. The comment this replaced said "about 90 s", which was already ~5x wrong before
+# eth-switched-lan was added to the suite.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)

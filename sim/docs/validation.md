@@ -853,11 +853,12 @@ The suite's cost is dominated by three cases: M/M/1 (20 seeds x 2000 simulated s
 Ethernet cases that are paired with ten captured reference runs each, `eth-coax-bus-csmacd` and
 `eth-switched-lan` (10 seeds x 100 s apiece; the switched one is the more expensive of the two,
 about 950 000 events per seed). MEASURED 2026-12-10 on clean builds of this branch: the suite is
-**469 s** with nothing else running; inside a full `ctest -j4` it is 590 s and 536 s on two GCC 15
-+ ASan/UBSan runs and 475 s and 347 s on two Clang 21 + ASan/UBSan runs, of which
+**469 s** with nothing else running; inside a full `ctest -j4` it is 590, 536 and 452 s over three
+GCC 15 + ASan/UBSan runs and 475, 347 and 320 s over three Clang 21 + ASan/UBSan runs, of which
 `netlab-validate run eth-switched-lan` alone is **185 s**. The whole 27-suite `ctest -j4` is 703 s
-on GCC and 547 s on Clang. Two runs each because the machine is shared and the figure moves with
-other agents' load by about a third, so the number to plan against is the largest. The ctest TIMEOUT is 2400 s, so about 4x the loaded figure is
+on GCC and 547 s on Clang. Three runs each because the machine is shared with other agents and the
+figure moves with their load by a factor of about 1.5, so the number to plan against, against the
+2400 s TIMEOUT is the largest seen (590 s, about 4x of headroom). The ctest TIMEOUT is 2400 s, so about 4x the loaded figure is
 still free; the comment in `sim/modules/validate/CMakeLists.txt` that used to say "about 90 s" was
 ~5x wrong even before the switched case was added, and it now carries these numbers. The ten seeds
 are not there to average anything - at these two operating points the seed is inert on both sides
