@@ -281,12 +281,13 @@ So the reference also pads to 512 bits of frame and then prepends 64 bits of pre
 this module does. It is a confirmation, not a disagreement, and it is recorded because the
 alternative reading (preamble inside the minimum) is the common one and is wrong here.
 
-### Issue E-V5 (open, OURS): `Ethcoax.Load` is an impulse here and a held level there
+### Issue E-V5 (FIXED 2026-12-10): `Ethcoax.Load` was an impulse here and is a held level there
 
-This is the one real modelling difference the first comparison found. It does not make the case
-fail - it is invisible to every reduction the case uses - and it is written up rather than fixed,
-because fixing a model to make a comparison look better is the one thing this harness exists to
-prevent. It is a defect of ours all the same.
+This was the one real modelling difference the first comparison found. It never made the case fail
+- it is invisible to every reduction the case uses - and it was written up rather than fixed at the
+time, because fixing a model to make a comparison look better is the one thing this harness exists
+to prevent. It was a defect of ours all the same, and it is now fixed; what follows is the original
+write-up, with the fix and its scope at the end.
 
 **What the reference does.** Measured in the raw sample series of
 `seg.s0.mac.Ethcoax.Load (bits/sec)` (capture mode `"normal"`, so these are the writes themselves,
@@ -304,16 +305,16 @@ is written **120.8 us later**, which is `(1000 + 208)/1e7` - exactly the frame's
 and is the same instant at which that frame's `Ethcoax.Transmission Attempts` is written. So on the
 reference side `Ethcoax.Load` is a *level*, held for as long as the frame occupies the medium.
 
-**What we do.** `EthernetMac::write_load_stats` (`sim/modules/ethernet/src/mac.cpp`) writes the
+**What we did.** `EthernetMac::write_load_stats` (`sim/modules/ethernet/src/mac.cpp`) wrote the
 value and the 0 back to back at the accept instant, for all four `Load` statistics:
 
     op_stat_write (load_bitsec_, bits);
     op_stat_write (load_bitsec_, 0.0);
 
-so our `Ethcoax.Load` is an *impulse* of zero width. `sim/docs/spec-ethernet-arp.md` section 5.3
-specifies it that way ("write 1.0 then 0.0", "size-of-payload then 0.0"), so the spec is what is
-wrong, not just the code - and the spec row says in its own header that the write sequence "matters
-for OPNET's bucket/sum-time capture modes", which is exactly the sensitivity it then gets wrong.
+so our `Ethcoax.Load` was an *impulse* of zero width. `sim/docs/spec-ethernet-arp.md` section 5.3
+specified it that way ("write 1.0 then 0.0", "size-of-payload then 0.0"), so the spec was wrong too,
+not just the code - and the spec row says in its own header that the write sequence "matters
+for OPNET's bucket/sum-time capture modes", which is exactly the sensitivity it then got wrong.
 
 **Which reductions it changes, with the numbers at this operating point** (4 stations, 1000-bit
 payloads every 10 ms, 10 Mbit/s, window [10, 100) s, so 9000 frames and 120.8 us of transmission
@@ -339,10 +340,16 @@ at 10 Mbit/s produces, on the reference side, two rows 120.8 us apart, and on ou
 same instant. No bus, no second station and no traffic pattern are needed; `test_bus.cpp` could
 assert the 120.8 us gap directly from a one-frame scenario.
 
-**What is not measured.** Only `Load (bits/sec)` was probed. Whether `Load (bits)`,
-`(packets)` and `(packets/sec)` have the same shape on the reference side is untested - the
-scenario's probe list does not carry probes for them - so the fix should not be applied to those
-three on the assumption that they behave like the measured one.
+**What the capture did not measure, and what the installed model settles.** Only
+`Load (bits/sec)` was probed, so the other three variants' shapes could not be read off the
+capture. They are not a guess either: the installed coax MAC writes its `Load` rising edge (1.0,
+1.0, size, size) at the instant the payload is accepted and its falling edge (0.0) in state
+`FRM_END`, to the two **per-second** variants only. So `(packets/sec)` is a level exactly like
+`(bits/sec)`, and `(packets)` and `(bits)` carry **one row per frame** with no terminating zero at
+all - which is a second, smaller shape difference against what we used to write, and it is fixed
+with the first. (The same reading settles the coax `Traffic Received`: the value on all four
+variants and a 0.0 on the two per-second ones, so its cumulative pair is one row per frame too.
+That is why the fix below touches six statistics and not two.)
 
 **The non-coax MAC is now measured, and it is NOT affected** (`eth-switched-lan`, 2026-12-10).
 `Ethernet.Load (bits/sec)` of the installed `ethernet_mac_v2` is an **impulse** on the reference
@@ -362,6 +369,35 @@ the falling edge at the end of the transmission in bus mode and at the accept in
 point-to-point mode). That halves the issue's scope and is the reason a second case was worth
 building before fixing the first one.
 
+#### The fix
+
+`write_load_stats` is now mode-dependent, `write_load_falling_edge` writes the falling edge from
+`frm_end_enter`, and `write_received_stats` follows the same split:
+
+| statistic | rows per frame, coax | rows per frame, point-to-point / hub |
+|---|---|---|
+| `Load (bits/sec)`, `(packets/sec)` | 2: the value when the payload is accepted, 0 one frame transmission time later | 2, both at the accept instant |
+| `Load (bits)`, `(packets)` | **1**: the value when the payload is accepted | 2, both at the accept instant |
+| `Traffic Received (bits/sec)`, `(packets/sec)` | 2, both at the reception instant | 3 on a decapsulating reception, 2 on a relayed one (E-V7) |
+| `Traffic Received (bits)`, `(packets)` | **1**, at the reception instant | 2, both at the reception instant |
+
+`FRM_END` is reached once per frame - after a successful transmission and after a frame the
+16-attempt limit or a late collision discarded - so there is exactly one falling edge per rising
+edge. The two paths in `accept_from_llc` that drop a frame *after* the rising edge has been written
+(an oversized payload, a failed queue insertion) close the level explicitly, because a level that
+only ever rises would make every later time average meaningless.
+
+**What the fix changes in a reduction, measured** (`test_stat_shape.cpp`, one station, one
+1000-bit payload, 2 s run): the `sum` is 1000 either way, the `sum-per-time` the case compares is
+unchanged to the last bit, and the `time-average` goes from 0 to `1000 x 120.8e-6 / 2` = 0.0604 -
+the whole quantity, as the table above says. Nothing in `sim/validation` or `sim/modules/results`
+reduces any of these six statistics with anything but `sum` or `sum-per-time`, both of which are
+invariant: the three Ethernet cases compare `Load (bits/sec)` and `Traffic Received (bits/sec)`
+with `sum` (`eth-coax-collisions`, `eth-coax-bus-csmacd`, `eth-switched-lan`), and the only other
+reader in the tree is the isolation harness of `test_case_eth_coax_collisions.cpp`, which sums
+`Ethcoax.Load (packets)` to count frames - a sum over one row per frame instead of two, with the
+same answer. **No case's reduction had to change.**
+
 **Also measured, and NOT a difference:** `Ethcoax.Traffic Received (bits/sec)` is an impulse on
 both sides (the reference writes its 1000 and its 0 at the same timestamp, `0.10012105` twice), and
 `Ethcoax.Transmission Attempts` is written at the end of transmission on both sides. So this is
@@ -369,7 +405,7 @@ specific to `Load`, not a general disagreement about how statistics are written.
 MAC's `Ethernet.Traffic Received (bits/sec)` is an impulse on both sides too, but it does not carry
 the same number of rows: issue **E-V7** below, found by `eth-switched-lan`.)
 
-### Issue E-V7 (open, OURS): the station MAC's per-second `Traffic Received` is one zero short
+### Issue E-V7 (FIXED 2026-12-10): the station MAC's per-second `Traffic Received` was one zero short
 
 Found by `eth-switched-lan`, in the same place E-V5 was found - the raw series rather than a
 reduction - and it is a defect of ours against **our own spec**, not only against the reference.
@@ -396,13 +432,13 @@ per-second ones only - its own comment says this is to make a sum-over-time redu
 right. The cumulative `(bits)` and `(packets)` therefore keep two rows per frame; the `(bits/sec)`
 and `(packets/sec)` twins get three.
 
-**What we do.** `EthernetMac` writes the value and one zero to each of the four
+**What we did.** `EthernetMac` wrote the value and one zero to each of the four
 (`sim/modules/ethernet/src/mac.cpp`, the reception path): two rows per frame, for all four.
 
-`sim/docs/spec-ethernet-arp.md` section 5.3's statistic table already carries the rule - its
+`sim/docs/spec-ethernet-arp.md` section 5.3's statistic table already carried the rule - its
 `Traffic Received` row ends with "Extra 0.0 written again to `(bits/sec)` and `(packets/sec)`" - so
-unlike E-V5 the spec is right here and the implementation is what drifted from it. That is why this
-is an implementation defect and not a specification defect.
+unlike E-V5 the spec was right here and the implementation was what had drifted from it. That is
+why this was an implementation defect and not a specification defect.
 
 **Which reductions it changes** (`s1.mac`, window [10.0005, 100.0005) s, 9000 received frames,
 seed 1; both sides' numbers measured, ours with `netlab-validate run-stats eth-switched-lan`):
@@ -438,12 +474,25 @@ left over.
 **Smallest reproduction.** One station receiving one frame: the reference writes three rows and we
 write two. No switch, no second pair and no traffic pattern are needed.
 
-It is quantified and left **unfixed**, for the same reason as E-V5: the ethernet module's code is
-not this case's to change, and a model edited to make a comparison look better is what this harness
-exists to prevent. The fix is one `op_stat_write` of 0.0 to each of the two per-second
-`Traffic Received` statistics on the reception path, which is what the spec row already says.
+#### The fix, and the one thing the spec row did not say
 
-### Issue E-V8 (open, OURS): their MAC rate vectors end with a pair of zeros at `t = duration`
+`write_received_stats` now takes the decapsulation flag the reception path already computes and
+writes the third row only when the frame was decapsulated. That condition is **not** in the spec
+row, and it is where the fix could have gone wrong: in the installed station MAC the extra pair of
+zeros sits inside the decapsulation branch, beside the end-to-end delay write, and not in the
+shared update helper - so a switch port that relays a data frame without decapsulating writes
+**two** rows and a station (or a port handing a BPDU or an LACPDU up) writes **three**. The spec
+row's unconditional wording would have given a switch port three as well, which is a shape
+difference we would have introduced while fixing another one. Section 5.3 of the spec now carries
+the condition, and `test_stat_shape.cpp` has a case for each side of it.
+
+Three rows per frame on `(bits/sec)` and `(packets/sec)`, two on `(bits)` and `(packets)`, all at
+the same instant - the statistic is an impulse on both sides, and only its row count differed. The
+`sum` and `sum-per-time` the cases use are unchanged to the last bit (the extra row is a zero);
+`count` goes from 18000 to 27000 and `mean` from 500 to 333.33 on the measurement in the table
+above, which is where the reference already was.
+
+### Issue E-V8 (FIXED 2026-12-10): their MAC rate vectors end with a pair of zeros at `t = duration`
 
 Found by re-reading the `eth-switched-lan` capture as a series, which is the third time that
 reading has produced an issue (E-V5, E-V7, this one). It is the smallest of the three and it is
@@ -523,11 +572,39 @@ scenario, export `...s0.mac.Ethernet.Load (bits/sec)`, and the series ends `9.99
 equivalent write. No 100 s run, no second pair of stations and no measurement window are needed;
 one station transmitting would do, which is a node model this capture did not build.
 
-Left **unfixed**, for the same reason as E-V5 and E-V7: the ethernet module's code is not this
-case's to change, and a model edited to make a comparison look better is what this harness exists
-to prevent. The fix, now that the cause is known, is one write of 0 to each per-second `Ethernet.*`
-statistic of `EthernetMac` when the simulation ends - and it must NOT be given to the bridge's
-dispatch or to the coax MAC, which measurably do not do it.
+#### The fix, and the 1.0 nobody had measured
+
+`ethernet_mac_v2` now takes the endsim interrupt and `EthernetMac::flush_endsim_stats` closes both
+rate groups at `t = duration`, once per run, for a connected non-coax MAC and for nothing else -
+not the bridge's dispatch and not the coax MAC, which measurably do not do it.
+
+What the flush writes is **not** two zeros per statistic, and this is the part the capture could not
+see. Reading the installed model shows the flush is one more call of the same shared update helper
+per group, with an empty packet and a size of 0 - so it writes the *ordinary* pattern:
+
+| statistic | flushed at `t = duration` |
+|---|---|
+| `Load (bits)`, `(bits/sec)`, `Traffic Received (bits)`, `(bits/sec)` | **0.0 then 0.0** |
+| `Load (packets)`, `(packets/sec)`, `Traffic Received (packets)`, `(packets/sec)` | **1.0 then 0.0** |
+
+The four bit-counting variants are exactly the "two rows of value 0" the `eth-switched-lan` capture
+measured, so the measurement and the mechanism agree where they overlap. The four packet-counting
+variants were never probed, and on them the flush carries a phantom **packet count of one** per MAC
+per group. That is a wart of the reference's, not of ours, and we reproduce it because this is a
+1:1 rebuild; it is called out here because a reader who sums a packet count over a window that
+*includes* `duration` would otherwise be one packet out and blame the generator.
+
+**It cannot reach a compared number, and that is now a test rather than an argument.** Every
+measurement window in `sim/validation` is half-open at the top (`sim/docs/validation.md` section 1),
+so a row at exactly `duration` is excluded;
+`test_stat_shape.cpp` asserts both halves of that - the flush rows are at `duration`, and the sum
+over `[0, duration)` of `Load (packets)` is the one packet the station really offered. Two of the
+module's own tests did sum over the whole run and moved by exactly this 1.0, and both now sum over
+the half-open window instead, which is the same physical claim.
+
+Where the flush IS visible, and that is the point of it: `last` and `time-average` over a window
+ending at the run length now read the level the signal really has there, zero, instead of the value
+of the last real write.
 
 ### A capture-boundary artifact, measured so it is not mistaken for a model difference
 
