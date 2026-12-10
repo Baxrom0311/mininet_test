@@ -2469,12 +2469,20 @@ The hash function itself, as written, is:
 h(G, M, R) = ((1103515245 * ((1103515245 * (G & M) + 12345) XOR R) + 12345)) mod 2^31
 ```
 
-computed in double precision with `x - floor(x / 2^31) * 2^31`. [V the two expressions in
-`ip_pim_sm_two_bootstrap_compare`] This is the RFC 2362 / draft-ietf-pim-sm-v2-new hash with the
-value reduced mod 2^31 rather than 2^31 taken as the modulus of the inner products, which means
-the intermediate products are computed exactly in `double` and only the final value is reduced.
-With 64-bit integers the intermediate products overflow, so an implementation that wants
-bit-identical results must compute in `double` or in 128-bit integers.
+The result is stored in a `double` and reduced with `x - floor(x / 2^31) * 2^31`, but the
+expression itself is evaluated in **`unsigned int`**: the group address, the hash mask and the RP
+address are all `IpT_Address`, which is `unsigned int`, and `^` forces integral operands, so every
+product and every addition wraps mod 2^32 and only the final value is reduced mod 2^31. [V the two
+expressions in `ip_pim_sm_two_bootstrap_compare`, `double best_hash_value, current_hash_value` in
+the same function, and `typedef unsigned int IpT_Address` in `ip_addr_v4.h`] This is the
+RFC 2362 / draft-ietf-pim-sm-v2-new hash; 64-bit integers reproduce it exactly, because the widest
+product is below 2^62.
+
+The modulus applied to the **inner** product is immaterial, which is worth stating because it
+looks as though it cannot be: the inner value reaches the result only through
+`A * mixed + C (mod 2^31)`, and reducing the inner by any multiple of 2^31 moves `mixed` by a
+multiple of 2^31, which `A *` turns into a multiple of 2^31 that the final reduction removes.
+Reducing the inner product mod 2^31, mod 2^32 or not at all therefore gives the same hash.
 
 Our implementation should implement the *intended* rules (longest prefix, then priority, then
 hash, then highest address) and must document the deviation; see 26.5.
@@ -4804,12 +4812,18 @@ Section 20.3's facility is the OMS convergence service, which `sim/modules/resul
 
 ### 29.9 The group-to-RP hash
 
-Section 17.4 reproduces OPNET's expression, which evaluates the RFC 2362 formula in `double` and
-reduces only the final value, where the intermediate products exceed a double's 53-bit mantissa.
-We compute the same formula exactly in 64-bit arithmetic with each product reduced mod 2^31. The
-difference is unobservable in OPNET-compatible mode, because OPNET's own hash tie-break can never
-fire (defect 26.3b computes both hash values from the same RP address), and under the
-`rfc_bsr_priority` switch the exact computation is the one that is wanted.
+The first reading of this section said the reference evaluates the RFC 2362 formula in `double`,
+with the intermediate products exact, and that a faithful implementation therefore needs `double`
+or 128-bit arithmetic. That is wrong: the destination is a `double`, the expression is
+`unsigned int` throughout, and only the final value is reduced. Section 17.4 now states that, and
+our 64-bit computation reproduces it exactly.
+
+It is also wrong -- as two independent reviewers of this module read it -- that the order of the
+reductions is observable. The inner product's own modulus cannot change the result, for the reason
+17.4 gives, and `tests/test_rp.cpp` checks it over 20,000 sampled inputs, half of them with bit 31
+of the unreduced inner product set, which is the only place the readings could differ. The hash is
+in any case reached only under the `rfc_bsr_priority` switch, because the reference's own
+tie-break computes both hash values from the same RP address (defect 26.3b).
 
 ### 29.10 Two acceptance tests need the join away from a query
 

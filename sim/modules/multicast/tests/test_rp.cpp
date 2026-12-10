@@ -1,6 +1,9 @@
 // The group-to-RP mapping: the configuration readers, the selection rules, the PIM hash and the
 // memo cache (spec 17.2-17.6, 22.3-22.5).
+#include <cstdint>
+#include <iterator>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -245,6 +248,74 @@ TEST_CASE("the PIM hash is the RFC 2362 formula and depends on the mask length")
     CHECK(pim_hash(g, 32, rp) != pim_hash(a4("226.9.9.9"), 32, rp));
     CHECK(pim_hash(g, 16, rp) == expect(g.value() & 0xFFFF0000u, rp.value()));
     CHECK(pim_hash(g, 4, rp) == expect(g.value() & 0xF0000000u, rp.value()));
+}
+
+// Known answers, as literals, so the formula cannot drift. Each one was computed independently
+// from the reference's arithmetic: every step in 32-bit unsigned, one trailing reduction mod
+// 2^31.
+TEST_CASE("the PIM hash matches its known answers") {
+    struct Vector {
+        std::string_view group;
+        unsigned mask_length;
+        std::string_view rp;
+        std::uint32_t hash;
+    };
+    static constexpr Vector kVectors[] = {
+        {"225.1.1.1", 32, "10.0.0.1", 1816684628u},
+        {"239.192.0.5", 4, "192.168.1.1", 1877751057u},
+        {"224.0.1.40", 8, "172.16.0.9", 1186157737u},
+    };
+    for (const Vector& v : kVectors) {
+        INFO("h(" << v.group << ", /" << v.mask_length << ", " << v.rp << ")");
+        CHECK(pim_hash(a4(v.group), v.mask_length, a4(v.rp)) == v.hash);
+    }
+}
+
+// Two reviewers read the reduction of the inner product as observable -- one wanted it dropped,
+// the other wanted it changed to a 32-bit mask -- and it is not: the inner value reaches the
+// result only through `A * mixed + C (mod 2^31)`, and any modulus that is a multiple of 2^31
+// moves `mixed` by a multiple of 2^31, which `A *` turns into a multiple of 2^31 that the final
+// reduction removes. This samples the whole input space, including the half where bit 31 of the
+// unreduced inner product is set, which is the only place the three could differ.
+TEST_CASE("the PIM hash does not depend on how the inner product is reduced") {
+    constexpr std::uint64_t kA = 1103515245ull;
+    constexpr std::uint64_t kC = 12345ull;
+    constexpr std::uint64_t kMod = 1ull << 31;
+    const auto mask_of = [](unsigned bits) -> std::uint32_t {
+        return bits == 0 ? 0u : (bits >= 32 ? 0xFFFFFFFFu : ~((1u << (32 - bits)) - 1u));
+    };
+    const auto reduce_31 = [&](std::uint32_t masked, std::uint32_t rp) {
+        const std::uint64_t inner = (kA * masked + kC) % kMod;
+        return static_cast<std::uint32_t>((kA * (inner ^ rp) + kC) % kMod);
+    };
+    const auto reduce_none = [&](std::uint32_t masked, std::uint32_t rp) {
+        const std::uint64_t inner = kA * masked + kC;
+        return static_cast<std::uint32_t>((kA * (inner ^ rp) + kC) % kMod);
+    };
+
+    // A fixed, deterministic sweep: no std::random_device, no wall clock.
+    std::uint64_t state = 0x9e3779b97f4a7c15ull;
+    const auto next = [&state] {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return static_cast<std::uint32_t>(state >> 16);
+    };
+    constexpr unsigned kLengths[] = {0, 1, 4, 8, 13, 16, 24, 30, 31, 32};
+    std::size_t bit31_set = 0;
+    for (int i = 0; i < 20000; ++i) {
+        const std::uint32_t g = next();
+        const std::uint32_t rp = next();
+        const unsigned bits = kLengths[static_cast<std::size_t>(i) % std::size(kLengths)];
+        const std::uint32_t masked = g & mask_of(bits);
+        if (((kA * masked + kC) >> 31) & 1u) ++bit31_set;
+        const std::uint32_t h = pim_hash(Ipv4Address{g}, bits, Ipv4Address{rp});
+        REQUIRE(h == reduce_31(masked, rp));
+        REQUIRE(h == reduce_none(masked, rp));
+        REQUIRE(h < kMod);
+    }
+    // The case the two findings turned on has to be well represented, or the sweep proves little.
+    CHECK(bit31_set > 5000);
 }
 
 TEST_CASE("the effective hash mask length is 0 unless the RFC switch is on (spec 17.3)") {

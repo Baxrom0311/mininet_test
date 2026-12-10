@@ -129,7 +129,18 @@ std::uint32_t pim_hash(netaddr::Ipv4Address group, unsigned mask_length, netaddr
     const std::uint32_t mask =
         mask_length == 0 ? 0u : (mask_length >= 32 ? 0xFFFFFFFFu : ~((1u << (32 - mask_length)) - 1u));
     const std::uint64_t masked = static_cast<std::uint64_t>(group.value() & mask);
-    const std::uint64_t inner = (kA * masked + kC) % kMod;
+    // The reference evaluates the whole expression in `unsigned int` -- the group, the mask and
+    // the RP address are all `unsigned int` and `^` forces integral operands -- and reduces only
+    // the final value mod 2^31, so every step wraps mod 2^32. The inner product is masked to 32
+    // bits here for exactly that reason.
+    //
+    // The reduction applied to the inner product does not in fact matter, which is worth stating
+    // because it looks as though it must: the inner value reaches the result only through
+    // `kA * mixed + kC` reduced mod 2^31, and dropping high bits of the inner changes `mixed` by
+    // a multiple of 2^31, while kA * (k * 2^31) is a multiple of 2^31 and vanishes in the final
+    // reduction. Reducing the inner mod 2^31, mod 2^32 or not at all therefore gives the same
+    // hash, which `test_rp.cpp` checks over the whole input space it can sample.
+    const std::uint64_t inner = (kA * masked + kC) & 0xFFFFFFFFull;
     const std::uint64_t mixed = inner ^ static_cast<std::uint64_t>(rp.value());
     return static_cast<std::uint32_t>((kA * mixed + kC) % kMod);
 }

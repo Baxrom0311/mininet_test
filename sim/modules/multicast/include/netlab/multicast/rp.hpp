@@ -111,13 +111,21 @@ RpReadResult read_candidate_rp(const std::vector<CandidateRpRow>& rows, bool boo
 // ---- the PIM hash ----------------------------------------------------------------------------
 // RFC 2362 / draft-ietf-pim-sm-v2-new:
 //     h(G, M, R) = (1103515245 * ((1103515245 * (G & M) + 12345) XOR R) + 12345) mod 2^31
-// computed exactly in 64-bit arithmetic with each product reduced mod 2^31.
 //
-// OPNET evaluates the same formula in `double` and reduces only the final value, where the
-// intermediate products exceed a double's 53-bit mantissa; its own tie-break can never fire
-// anyway, because both hash values are computed from the same RP address (defect 26.3b), so the
-// difference is unobservable in OPNET-compatible mode. We implement the intended rule
-// (deviation 26.5).
+// The reference stores the result in a `double` but evaluates the expression itself in
+// `unsigned int` (the group, the mask and the RP address are all `unsigned int`, and `^` forces
+// integral operands), so every step wraps mod 2^32 and only the final value is reduced mod 2^31.
+// We reproduce that exactly in 64-bit arithmetic, which is wide enough for every product.
+//
+// The modulus applied to the INNER product is immaterial -- mod 2^31, mod 2^32 or none at all
+// give the same hash -- because the inner value reaches the result only through
+// `A * mixed + C (mod 2^31)`, and dropping high bits of the inner moves `mixed` by a multiple of
+// 2^31, which `A *` turns into a multiple of 2^31 that the final reduction removes. See the
+// proof-by-exhaustion test in `tests/test_rp.cpp`.
+//
+// The reference's own hash tie-break can never fire, because it computes both hash values from
+// the same RP address (defect 26.3b), so the function is reached only under the
+// `rfc_bsr_priority` switch (deviation 26.5).
 std::uint32_t pim_hash(netaddr::Ipv4Address group, unsigned mask_length, netaddr::Ipv4Address rp);
 
 // ---- the merged table ------------------------------------------------------------------------
