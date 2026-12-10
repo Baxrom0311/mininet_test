@@ -58,10 +58,13 @@ void Policer::advance_to(SimTime now, bool count_efficient) {
     const std::int64_t elapsed = now.ps() - interval_start_.ps();
     const std::int64_t k = elapsed / interval_.ps();
     if (k <= 0) return;
-    // The interval that ends at the boundary we are crossing last is the one a Tc timer standing
-    // at that boundary would report. With k == 1 that is the interval in progress; with k > 1 the
-    // intervals in between carried no traffic, so it is empty.
-    closed_counter_ = k == 1 ? counter_ : 0;
+    // The total a Tc timer standing at the boundary we cross last would report. k == 1 is the
+    // only case `fr_access` can produce, because it rearms the interval interrupt every interval,
+    // and there it is exactly the interval in progress. k > 1 means a whole interval went by with
+    // neither a frame nor a timer, which only a direct caller can arrange; the bits in the counter
+    // are then older than the interval ending at that boundary, and they are still reported rather
+    // than dropped, because losing a measured bit is worse than dating it one interval late.
+    closed_counter_ = counter_;
     interval_start_ = SimTime::from_ps(interval_start_.ps() + k * interval_.ps());
     closed_at_ = interval_start_;
     counter_ = 0;
