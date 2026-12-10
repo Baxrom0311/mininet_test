@@ -139,8 +139,8 @@ Three things that correspondence does **not** carry, and what each costs:
 ### The TCP parameters, row by row
 
 The reference scenario's two hosts both carry the `TCP Parameters` compound. The whole 32-row
-value was read out of the shipped scenario by generating EMA code for it
-(`Ema_Model_Code_Gen`, 2026-12-10) and is reproduced on our side by the runner. Measured, it is
+value was read out of the shipped scenario by generating scenario code for it
+(the generator's read-back, 2026-12-10) and is reproduced on our side by the runner. Measured, it is
 the compound's own `Default` symbol with six rows overridden:
 
 | row | reference value | ours |
@@ -274,10 +274,10 @@ and reduces with exactly our own arithmetic.
 ### Two measured traps of the scenario builder, one of which was not one
 
 1. **The `mod_dirs` report is a WARNING, and the earlier version of this paragraph was wrong.**
-   The installation's `mod_dirs` preference names the user model directory only, so `Ema_Model_Write`
+   The installation's `mod_dirs` preference names the user model directory only, so the generator's model write step
    cannot resolve the shipped node and link models and reports *"There are missing model files. Be
    advised that the current network model will be missing attribute data"*, naming all six. Read
-   back through `Ema_Model_Code_Gen`, the written model then appears to have lost the **deepest
+   back through the generator, the written model then appears to have lost the **deepest
    leaves** of every promoted compound attribute - the FTP file size, the profile start time, the
    subnet's grid unit - which is what this file used to say had happened.
 
@@ -288,7 +288,7 @@ and reduces with exactly our own arithmetic.
    than the shipped scenario's t = 100. So the loss is in the **read-back**, which suffers the same
    model shortage as the write, and the report is to be treated exactly as `NLSWgen.em.c`'s README
    already treated the identical report on the switched-LAN scenario. (Passing `mod_dirs` to
-   `Ema_Init` is not a workaround and is not needed: a comma-separated list is taken as one
+   the generator's initialisation call is not a workaround and is not needed: a comma-separated list is taken as one
    directory name and the program aborts, and element 0 of the preference array is skipped as a
    program name.) The lesson is about method rather than about this attribute: a read-back through
    the same API that wrote the file is not an independent check, and the only independent check of
