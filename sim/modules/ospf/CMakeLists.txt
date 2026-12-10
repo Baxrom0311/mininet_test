@@ -4,6 +4,7 @@ add_library(netlab_ospf
     src/formats.cpp
     src/config.cpp
     src/stats.cpp
+    src/convergence.cpp
     src/log.cpp
     src/graph.cpp
     src/model.cpp
@@ -31,6 +32,7 @@ add_executable(netlab_ospf_tests
     tests/test_bringup.cpp
     tests/test_election.cpp
     tests/test_convergence.cpp
+    tests/test_convergence_stat.cpp
     tests/test_timers.cpp
     tests/test_exchange.cpp
     tests/test_lsadb.cpp

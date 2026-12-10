@@ -140,6 +140,9 @@ void OspfRoot::init_enter() {
     (void)oms::oms_pr_process_register(node_, module_, self(), "ospf");
     (void)oms::oms_pr_attr_set(self(), "protocol", AttrValue{std::string("ospf")});
     register_global_stats(data_->stats);
+    // Spec 14.5: the routing-convergence object of this router, registered where the reference
+    // model registers it -- in the root process's Init, once per node.
+    convergence_register(*data_);
     if (data_->sim_efficiency) {
         (void)data_->journal.log(op_sim_time().value_or(SimTime{}), LogSub::ModelConfigurationWarning,
                                  "ospfnl_sim_eff_enabled", msg::sim_eff_enabled());

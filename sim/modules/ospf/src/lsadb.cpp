@@ -111,6 +111,11 @@ void lsa_install(OspfArea& area, LsaRef lsa) {
         router.table.dirty_flag = true;
         lsa_spf_calc_schedule(router);
     }
+    // Spec 14.5: every installation is one convergence-activity event, and the time it carries is
+    // the routing table's NEXT SCHEDULED calculation - read after the reschedule above, exactly
+    // as the reference model reads it. So a cycle closes `tau` after the SPF run the arrivals
+    // caused, not `tau` after the last arrival.
+    convergence_trigger(md, router.table.next_sched_time);
 }
 
 void lsa_flush(OspfArea& area, const LsaRef& lsa) {
