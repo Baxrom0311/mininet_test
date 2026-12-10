@@ -522,6 +522,7 @@ Measured results, all of them identical:
 | horizon 0.4 s, partitions 1/2/4/8 x threads 1/2/4/8 | 16 | every statistic identical |
 | horizon 0.2 s, run-ahead 1/50/100 µs x partitions 2/4/8 x threads 1/4/8 | 27 | every statistic identical |
 | horizon 0.2 s with a 5 µs VC and 2 µs VP lookup delay, partitions 2/4/8 x threads 1/4 | 6 | every statistic identical |
+| 8 switches, run-ahead 100 µs, 5/2 µs lookups, partitions 1/2/4/8 at 8 threads | 4 | every statistic identical |
 | the same configuration again after three others | 1 | identical |
 | seeds 1 and 123 456 789 | 1 | identical (the module draws no random numbers) |
 | `events_executed` across all of the above | — | 852 022 in every single run |
@@ -529,21 +530,35 @@ Measured results, all of them identical:
 The two full sweeps (16 and 27 combinations) were run once during the review and are not what is
 committed: they cost about five minutes under AddressSanitizer, which is too much for a gate that
 runs on every build. The committed test walks the corners of each grid at a shorter horizon, and
-the module's suite grows from 78 s to 149 s under GCC with ASan and UBSan as a result.
+the module's suite grows from 78 s to about 200 s under GCC with ASan and UBSan as a result. The
+eight-switch sweep is committed but hidden behind the `[.wide]` tag, like the cost tests, so it
+runs on request and not on every build: `netlab_atm_tests "[.wide]"`, 17 assertions, passing.
 
-Four things were looked for specifically and not found: an `unordered_map` or `unordered_set`
-anywhere in the module (there is none; every associative container is `std::map` and every one of
-them is used through `find`, never iterated into a decision); a random draw of any kind; a
-wall-clock read outside the hidden cost tests; and an event scheduled across a partition boundary
-with less delay than the declared lookahead (every cross-module send goes through a stream whose
-delay *is* the lookahead, and every self interrupt stays inside one module). The one ordering by
-address in the module — the setup registries are keyed by `(const Network*, ObjId)` — is reached
-only by `find` and by an erase-if, so the pointer order never reaches a result.
+Five things were looked for specifically. Four were not found: an `unordered_map` or
+`unordered_set` anywhere in the module (there is none; every associative container is `std::map`
+and every one of them is used through `find`, never iterated into a decision); a random draw of
+any kind (none, in any file of the module); a wall-clock read, a `getenv` or a `thread_local`
+outside the hidden cost tests (none); and an event scheduled across a partition boundary with
+less delay than the declared lookahead (every cross-module send goes through a stream whose delay
+*is* the lookahead, and every self interrupt stays inside one module - including the new
+lookup-done interrupt). There is also no floating-point sum that crosses a partition: the only
+running totals in the module are a port's delay sum and sum of squares, which belong to one
+module and therefore to one partition, and the per-class loss counters, which are integers
+divided at the moment the statistic is written.
+
+The fifth was found and fixed. The setup registries were keyed by `(const process::Network*,
+ObjId)`, and only `Scenario`'s destructor clears them, so a network built with `AtmBuilder` and
+then destroyed left its entries behind for whatever network was built at the same address next.
+The test that shows it placement-news two networks into one buffer, so the address really is
+reused rather than probably reused: with the old key the second network's switch came up holding
+the dead one's four ports. The key is now an epoch stamped into the network's own simulation
+attributes, which dies with the network, so there is no ordering by address left in the module at
+all.
 
 ## 14. Measured numbers in this document, and what measured them
 
 Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 15 and Clang at
-`-O0` with ASan and UBSan on, and the whole module is 74 test cases and 3447 assertions:
+`-O0` with ASan and UBSan on, and the whole module is 84 test cases and 3564 assertions:
 
 | Figure | Where |
 |---|---|

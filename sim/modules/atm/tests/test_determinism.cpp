@@ -441,3 +441,37 @@ TEST_CASE("two different seeds give the same statistics, because the module draw
     CHECK(first_difference(a, b).empty());
     CHECK(a.size() > 30000);
 }
+
+// Hidden, like the cost tests: eight switches at a real run-ahead over four partition counts is
+// a minute of work and the gate already carries the shorter sweep above. Run it with
+// `netlab_atm_tests "[.wide]"`; the result is recorded in sim/docs/atm.md section 13.1.
+TEST_CASE("the widest scenario the harness builds is identical over 1, 2, 4 and 8 partitions",
+          "[.wide]") {
+    ScenarioConfig base = loaded_three_flow();
+    base.horizon = 0.3;
+    base.switches = 8;                           // 10 nodes, so 8 partitions are all occupied
+    base.end_lookahead = SimTime::from_us(100);  // the link delay, so partitions really overlap
+    base.delays.vc_lookup = SimTime::from_us(5);
+    base.delays.vp_lookup = SimTime::from_us(2);
+    base.partitions = 1;
+    base.threads = 1;
+    const ScenarioResult ref = run_scenario(base);
+    REQUIRE(ref.errors == 0);
+    REQUIRE(ref.clr_per_switch.size() == 8);
+    const std::string want = ref.full_signature();
+
+    for (std::uint32_t parts : {2u, 4u, 8u}) {
+        ScenarioConfig cfg = base;
+        cfg.partitions = parts;
+        cfg.threads = 8;
+        const ScenarioResult got = run_scenario(cfg);
+        INFO("partitions " << parts);
+        CHECK(got.errors == 0);
+        CHECK(got.late_cancels == 0);
+        CHECK(distinct_partitions(got) >= 2);
+        // More than one window, or the run-ahead did not take and nothing overlapped.
+        CHECK(got.windows > 1);
+        CHECK(first_difference(want, got.full_signature()).empty());
+        INFO(first_difference(want, got.full_signature()));
+    }
+}
