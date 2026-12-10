@@ -25,9 +25,12 @@ add_executable(netlab_atm_tests
     tests/atmnet.cpp
     tests/test_endtoend.cpp
     tests/test_ipoveratm.cpp
-    tests/test_scenario.cpp)
-# The IP module's own test harness is reused as it is for the IP-over-ATM test, so that the
-# integration is tested against the real ip module rather than against a stub of it.
-target_include_directories(netlab_atm_tests PRIVATE tests ${CMAKE_CURRENT_SOURCE_DIR}/../ip/tests)
+    tests/test_udpoveratm.cpp
+    tests/test_scenario.cpp
+    ../udp/tests/harness.cpp)
+# The IP and UDP modules' own test harnesses are reused as they are, so that the integration is
+# tested against the real ip and udp modules rather than against stubs of them.
+target_include_directories(netlab_atm_tests PRIVATE tests ${CMAKE_CURRENT_SOURCE_DIR}/../ip/tests
+    ${CMAKE_CURRENT_SOURCE_DIR}/../udp/tests)
 target_link_libraries(netlab_atm_tests PRIVATE netlab_atm Catch2::Catch2WithMain)
 add_test(NAME netlab_atm_tests COMMAND netlab_atm_tests)

@@ -409,6 +409,28 @@ of 572 and 468 octets, which cost 13 and 10 cells — **23 cells rather than 22*
 fragment is its own CPCS-PDU. Charging the unfragmented figure is an easy way to under-count the
 load on an ATM link.
 
+A second test puts the real `udp` module on top of the real `ip` module, so the whole stack
+runs with nothing stubbed between the application and the cells:
+
+```
+application -> tpal -> udp -> ip_encap -> ip -> aal5 -> switch -> aal5 -> ip -> ... -> application
+```
+
+Both modules are used exactly as their own modules ship them — the UDP module's own application
+stub, its `tpal_v3`, the IP module's `ip_encap_v4` and `ip_dispatch` — and ATM appears to IP as
+an interface whose lower layer is ATM. Measured: 1000 octets of application data plus the
+8-octet UDP header and the 20-octet IP header is a 1028-octet datagram, which with the 8-octet
+CPCS-PDU trailer is 1036 octets, padded to 1056 — **22 cells**, and the AAL agrees with the hand
+computation. The application packet arrives whole; the switch translated 1/100 to 2/200 and
+charged 424 bits a cell on both sides; and `UDP.Session Delay (sec)`, which UDP measures TPAL to
+TPAL without knowing ATM exists, is 23 × 2.726 µs + 2 × 50 µs to within 5 ns — the ATM path and
+nothing else, because UDP, TPAL and IP all use forced, zero-time sends here.
+
+The one piece of scaffolding that is not shipped by another module is the node model: the
+creation order of the modules inside a host is part of it, and it is not the order of the layers
+(`udp` has to exist before `ip_encap` and before the application, for the reasons the UDP
+module's own validation case records).
+
 The reference's IP interface defaults, for the record: PCR 1000000/384, CDVT 1.0 s, SCR
 0.5×1000000/384, MBS 10, MCR 0, CDV 10, CTD 200, CLR 3e-07.
 
@@ -469,7 +491,7 @@ partitions never changes which node is which.
 ## 14. Measured numbers in this document, and what measured them
 
 Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 15 and Clang at
-`-O0` with ASan and UBSan on, and the whole module is 73 test cases and 3400 assertions:
+`-O0` with ASan and UBSan on, and the whole module is 74 test cases and 3447 assertions:
 
 | Figure | Where |
 |---|---|
@@ -480,6 +502,7 @@ Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 
 | CBR worst 412 µs, UBR worst 237 ms, CLR 0 vs > 0.3 | `test_endtoend.cpp` |
 | 100 kB signature identical over 6 partition/thread combinations | `test_endtoend.cpp` |
 | 22 cells for a 1020-octet datagram, 23 when fragmented | `test_ipoveratm.cpp` |
+| 22 cells for a 1028-octet UDP/IP datagram, `UDP.Session Delay (sec)` to 5 ns | `test_udpoveratm.cpp` |
 | 503 PDUs / 1006 cells from the text scenario | `test_scenario.cpp` |
 
 ## 15. Confirmed against the real install
