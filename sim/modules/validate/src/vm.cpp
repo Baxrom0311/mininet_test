@@ -211,9 +211,11 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
     for (const auto& [name, value] : req.sim_attrs) {
         if (name.empty())
             return fail(Errc::InvalidArgument, "a simulation attribute with no name");
-        // The pair is handed to cmd.exe as -"<name>" <value>, so neither half may carry a quote
-        // of its own and the value may not be empty (the runner would read the next flag as the
-        // value and the whole command line would shift by one).
+        // The pair travels to the script as one `name=value` item of a ';'-separated list and
+        // the script turns it into -"<name>" "<value>" itself, so neither half may carry a quote
+        // of its own (the separators and the rest of the cmd.exe metacharacters are refused where
+        // the list is built, below) and the value may not be empty - an empty value would make
+        // the runner read the next flag as the value and shift the whole command line by one.
         if (name.find('"') != std::string::npos || value.find('"') != std::string::npos)
             return fail(Errc::InvalidArgument,
                         "simulation attribute '" + name + "' or its value contains a double quote");
@@ -239,13 +241,22 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
         patterns += p;
     }
     const std::string selection = req.probe_file.empty() ? std::string("gstats") : ("probe=" + req.probe_file);
-    char window[80];
-    std::snprintf(window, sizeof window, "%.17g:%.17g", req.warmup_s, req.duration_s);
+    // The simulation attributes, as one 'name=value;name=value' argument. The separators and the
+    // characters that would break the quoting inside the VM are refused here as well as in
+    // ValidationCase::validate(), because a FetchRequest can also be built by hand.
     std::string sim_attrs;
     for (const auto& [name, value] : req.sim_attrs) {
-        if (!sim_attrs.empty()) sim_attrs += ' ';
-        sim_attrs += "-\"" + name + "\" " + value;
+        if (name.empty()) return fail(Errc::InvalidArgument, "a simulation attribute with an empty name");
+        if (name.find_first_of("\"\\&|<>^%;=\r\n\t") != std::string::npos ||
+            value.find_first_of("\"\\&|<>^%;=\r\n\t") != std::string::npos)
+            return fail(Errc::InvalidArgument, "simulation attribute '" + name +
+                                                   "' contains a character that cannot survive the batch runner's "
+                                                   "command line");
+        if (!sim_attrs.empty()) sim_attrs += ';';
+        sim_attrs += name + "=" + value;
     }
+    char window[80];
+    std::snprintf(window, sizeof window, "%.17g:%.17g", req.warmup_s, req.duration_s);
     std::vector<fs::path> out;
     for (std::uint64_t seed : req.seeds) {
         const fs::path file = req.staging_dir / ("seed-" + std::to_string(seed) + ".txt");
@@ -277,6 +288,25 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
 
 std::string opnet_statistic_selection(const ValidationCase& c) {
     return c.opnet_probe.empty() ? std::string("record_gstats TRUE") : ("probe " + c.opnet_probe);
+}
+
+// The case-dependent provenance both capture routes write: what was asked of the reference run,
+// how long it ran, and the simulation attributes without which the scenario is a different one.
+// One definition, called by `capture-reference` below and by `parse-export` in main.cpp, so an
+// offline re-derivation of a reference file carries exactly what a direct capture does.
+void add_case_provenance(ReferenceSet& ref, const ValidationCase& c) {
+    ref.meta.emplace_back("statistic-selection", opnet_statistic_selection(c));
+    ref.meta.emplace_back("case-duration", std::to_string(c.duration_s) + " s");
+    if (!c.opnet_sim_attrs.empty()) {
+        std::string attrs;
+        for (const auto& [name, value] : c.opnet_sim_attrs) {
+            if (!attrs.empty()) attrs += ", ";
+            attrs += name + " = " + value;
+        }
+        // Part of the provenance: a scenario whose behaviour depends on a simulation attribute is
+        // not reproducible from the model files alone.
+        ref.meta.emplace_back("simulation-attributes", attrs);
+    }
 }
 
 Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& reference_root, const VmOptions& opt) {
@@ -326,21 +356,16 @@ Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& refe
     for (const auto& f : *files) {
         auto d = load_export(f);
         if (!d) return std::unexpected(d.error());
+        // The staging file this very function just wrote says what `-duration` the run was given;
+        // checking it here catches a drift between the runner's command line and the case.
+        if (auto r = check_export_run_duration(d->header, c.duration_s); !r)
+            return fail(r.error().code, f.string() + ": " + r.error().message);
         docs.push_back(std::move(*d));
     }
     auto ref = build_reference(c.id, docs, mappings, c.window());
     if (!ref) return std::unexpected(ref.error());
     ref->meta.emplace_back("captured-by", "netlab-validate capture-reference");
-    ref->meta.emplace_back("statistic-selection", opnet_statistic_selection(c));
-    ref->meta.emplace_back("case-duration", std::to_string(c.duration_s) + " s");
-    if (!c.opnet_sim_attrs.empty()) {
-        std::string attrs;
-        for (const auto& [name, value] : c.opnet_sim_attrs) {
-            if (!attrs.empty()) attrs += ", ";
-            attrs += name + " = " + value;
-        }
-        ref->meta.emplace_back("simulation-attributes", attrs);
-    }
+    add_case_provenance(*ref, c);
     const fs::path file = reference_file(reference_root, c.id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, file); !r) return std::unexpected(r.error());
     return file;

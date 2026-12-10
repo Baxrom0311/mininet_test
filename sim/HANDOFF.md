@@ -73,6 +73,70 @@ Merge notes (tag `pre-wave4` is the base):
 - `sim/docs/process-kp-coverage.md` is generated; each branch regenerated it against its own
   subset, so the union needed one more regeneration.
 
+### Validation status (2026-12-10, after the six validation cases were integrated)
+**Eleven validation cases, eight of them compared against the reference simulator.** Six case
+branches were integrated into `sim/foundation` in this order: `eth-coax-collisions`,
+`eth-switched-lan`, `ip-forward-chain`, `udp-app-throughput`, `rip-convergence`,
+`ospf-convergence`. With `eth-coax-bus-csmacd` and `tcp-transfer`, which were already here, the
+catalogue is:
+
+| case | reference | verdict |
+|---|---|---|
+| `eth-coax-bus-csmacd` | reference simulator, 10 seeds | 4 pass |
+| `eth-coax-collisions` | reference simulator, 20 seeds | **4 pass, 5 fail, 1 inconclusive** |
+| `eth-switched-lan` | reference simulator, 10 seeds | 6 pass |
+| `ip-forward-chain` | reference simulator, 10 seeds | 7 pass |
+| `udp-app-throughput` | reference simulator, 10 seeds | 9 pass |
+| `tcp-transfer` | reference simulator, 10 seeds | 8 pass |
+| `rip-convergence` | reference simulator, 60 seeds, two channels | 72 pass |
+| `ospf-convergence` | reference simulator, 10 seeds | 8 pass |
+| `ptp-link-throughput-delay`, `mm1-queue`, `aloha-bus-collisions` | analytic only | pass; no reference scenario yet |
+
+Nothing is pending any more: every shipped case has a runner and an analytic reference.
+
+**The one case that DISAGREES is `eth-coax-collisions`, and that is the result, not a regression.**
+Our stations collide about 6.5x less often than the reference's at the same offered load, the
+attempts per frame are 11 % and 44 % lower and the loaded-point frame delay is 2.6x smaller, while
+the offered and carried traffic agree to 0.3 %. It is written up as issue **E-V6** in
+`sim/docs/ethernet.md` (with the three-station isolation that found the cause: a station deferring
+to a frame only collides in our model when it is equidistant from the transmitter) and in
+`sim/validation/cases/eth-coax-collisions.md`. Deliberately NOT fixed here - that is the ethernet
+module's work, judged against 802.3 rather than against the reference's numbers.
+
+Two ctest gates, and the second one is a gate on that disagreement:
+- `netlab_validate_suite` runs the ten agreeing cases over their full seed lists with
+  `--require-pass 122` (= 2 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8). The cases are NAMED on the
+  command line so that none can join or leave the gate silently. MEASURED: 572 s alone.
+- `netlab_validate_case_eth_coax_collisions` runs the loaded coax case and asserts its exact
+  summary line - `4 pass, 5 fail, 1 inconclusive, 0 without reference, 0 error` - through
+  `PASS_REGULAR_EXPRESSION`, so a model change that makes the five failures pass fails the test
+  until someone updates the line with the case notes. MEASURED: 768 s alone.
+
+Other open disagreements the captures produced: **E-V5**, **E-V7**, **E-V8**
+(`sim/docs/ethernet.md`, all three shape differences inside statistics no reduction compares),
+**I-V2** (`sim/docs/ip.md`), **A-V1** (`sim/docs/apps.md`), **issues 14-16**
+(`sim/docs/tcp.md`), **R-V2** (`sim/docs/rip.md`, R-V1 closed as not reproducible) and **O-V2**
+(`sim/docs/ospf.md`). `sim/docs/validation.md` is the index: section 6 holds the four comparisons
+written up inline, sections 14-17 the four that also established something about the capture route
+(`ip-forward-chain`, `udp-app-throughput`, the OT routing-table channel with `rip-convergence`,
+and `ospf-convergence`), and section 11 is the honest list of what is still not compared.
+
+Two cross-branch constraints to know about:
+- `ValidationCase::validate()` (from the RIP branch) refuses a case that has a reference scenario
+  and an arithmetic seed list, because the reference's first random draw is affine in the seed
+  (validation.md 12.1), unless the case fills in `seeds_arithmetic_ok` with the reason it cannot
+  matter. Five integrated cases use the 1, 9001, 17001, ... list and now carry that reason; four
+  of them can say "every compared statistic has zero spread on both sides", `tcp-transfer`
+  bounds the one random term it has, and `eth-coax-collisions` and `ospf-convergence` cannot say
+  it at all - they bound the effect instead and record the re-capture over a sampled seed list as
+  an open item. `CaseCatalogue::add` drops an invalid case SILENTLY, so the catalogue test's id
+  list is what catches this; it is worth knowing before debugging a vanished case.
+- "no closed form" is declared in two places that have to agree: the reference file's
+  `meta no-closed-form` line (which names the keys, so a statistic cannot go missing silently)
+  and `StatTarget::no_closed_form` in the case. The flag cannot be set on a derived statistic -
+  `validate()` refuses it - so rip-convergence's four convergence times are declared in the file
+  only; the test asserts flag => declared, and not the converse.
+
 ### The reference simulator now runs, and the first comparison passes
 Its VM had no C compiler, so no simulation had ever run. Visual C++ 2005 (VC8) was installed into
 `C:\Visual8` and the Windows SDK headers/libraries into `C:\Visual8\VC\PlatformSDK`; the
@@ -101,15 +165,21 @@ outside the repo (GPL), only numbers come in.
    tests, and it should be judged against 802.3 rather than against the reference's numbers.
    The next thing that case wants is `Ethcoax.Deference Time (sec)`, which both sides register and
    which would measure the cause directly.
-2. **The other three ready cases have no reference scenario yet.** The same program route applies:
-   `ptp-link-throughput-delay` and `mm1-queue` need their reference-side statistic names confirmed
-   first (`Traffic Sink.*` is attested; the link throughput's direction suffix is not), and
-   `aloha-bus-collisions` needs a bus of transmit-only stations, which is `nlcoax.em.c` with a
-   different node model.
-3. Wave 4: routing protocols (OSPF, RIP, BGP, then IS-IS, EIGRP, MPLS, multicast) through the
+2. **Three cases still have no reference scenario**, and they are the last three:
+   `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions`. The same program route
+   applies: the first two need their reference-side statistic names confirmed (`Traffic Sink.*` is
+   attested; the link throughput's direction suffix is not), and `aloha-bus-collisions` needs a bus
+   of transmit-only stations, which is `nlcoax.em.c` with a different node model.
+3. **Two captures should be re-made over a sampled seed list**, not an arithmetic one:
+   `eth-coax-collisions` and `ospf-convergence` are the two cases whose compared numbers have a
+   real spread AND whose seeds sit on a ladder, which is a lattice of the reference's first draw
+   (validation.md 12.1). Each one bounds the effect in its `seeds_arithmetic_ok` and neither can
+   exclude it. `rip-convergence` already did this once - its 60-seed non-lattice list is the
+   recipe - and `seed_order_check` now flags a sweep at capture time.
+4. Wave 4: routing protocols (OSPF, RIP, BGP, then IS-IS, EIGRP, MPLS, multicast) through the
    route-installation interface the ip module exposes.
-4. Wave 5: ATM/Frame Relay/wireless, Qt 6 desktop UI, then SDN (S1 OpenFlow switch model,
+5. Wave 5: ATM/Frame Relay/wireless, Qt 6 desktop UI, then SDN (S1 OpenFlow switch model,
    S2 real Ryu/os_ken bridge in real time, S3 ONOS, S4 virtual-time lockstep).
-5. Keep the `sim/docs/*.md` specs and `process-kp-coverage.md` in step with the code.
+6. Keep the `sim/docs/*.md` specs and `process-kp-coverage.md` in step with the code.
    Each module's own open items are listed at the end of its doc; the wave-3 reviewers left 54
    of them (documented limits, not defects).

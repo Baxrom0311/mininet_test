@@ -76,6 +76,12 @@ struct ExportHeader {
     // the export itself was clipped to that window; this is where that is recorded.
     double window_start = 0, window_end = 0;
     bool has_window = false;
+    // The `-duration` the run that produced this export was given, in seconds. A run shorter than
+    // the case's duration fills only part of the measurement window and nothing in the numbers
+    // says so - the missing samples are simply absent - so this is the only place the shortfall
+    // can be caught. Written by nl_stage_header; older staging files do not carry it.
+    double duration = 0;
+    bool has_duration = false;
     std::vector<std::pair<std::string, std::string>> extra;
 };
 
@@ -146,6 +152,50 @@ bool pattern_selects_everything(std::string_view pattern);
 // Applied to reference series only; our own sample instants are exact and are taken literally.
 // See sim/docs/validation.md section 6, "The window edge".
 inline constexpr SimTime kReferenceEdgeTolerance = SimTime::from_ns(1);
+
+// Whether a sequence of per-seed numbers, taken IN SEED-LIST ORDER, looks like a sweep rather
+// than a sample. See the definition in opnet_export.cpp for the measurement that motivates it:
+// the reference simulator's first random draw of a run is affine in the seed, so a seed list in
+// arithmetic progression walks that draw on a lattice and the per-seed numbers are not
+// independent replications - which makes every t-test and TOST over them nominal only.
+// `build_reference` applies it to the first sample instant of each statistic's series and records
+// the result in the reference file's provenance as `seed-order-warning`; it is never an error.
+struct SeedOrderCheck {
+    bool informative = false;     // false when the numbers cannot answer the question at all
+    double spearman = 0;          // rank correlation with the position in the seed list
+    std::size_t longest_run = 0;  // longest strictly monotone run, either direction
+    // The probability that an independent sample of this size contains a monotone run that long,
+    // (n - L + 1) / L! - an upper bound on the exact value, which is enough to flag with.
+    double run_probability = 1.0;
+    bool suspect = false;  // |spearman| >= kSeedOrderRho, or run_probability <= kSeedOrderRunP
+};
+
+// `in_seed_order` must be in the order the case lists its seeds. Not informative for fewer than
+// four seeds, or when fewer than half the values are distinct (a source that starts at t = 0 in
+// every run, for instance).
+//
+// Both criteria are needed, and the ospf-convergence capture is why: there ONE seed of ten sits
+// off the affine line, which drags Spearman down to +0.455 while leaving a monotone run of 9
+// (probability 5.5e-6). A single criterion would have missed it.
+SeedOrderCheck seed_order_check(std::span<const double> in_seed_order);
+
+// |spearman| at or above this is reported. For ten independent replications the two-sided
+// probability of reaching it is about 5e-4; a lattice sweep reaches 1.0.
+inline constexpr double kSeedOrderRho = 0.9;
+// ... and so is a monotone run this improbable under independence.
+inline constexpr double kSeedOrderRunP = 1e-3;
+
+// Checks a staging file's declared run length against the case's own `duration_s`.
+//
+// This is the one audit the numbers themselves cannot carry. A reference run given a shorter
+// `-duration` than the case's produces a staging file that parses, reduces and compares exactly
+// like a good one: the samples past the run's end are missing, not marked, so every reduction and
+// every statistical test is computed over a window that was only partly filled. A longer run is
+// equally wrong for a case whose window closes at the run's end, because the extra samples are
+// then inside the window. `has_duration` is false for staging files written before
+// `nl_stage_header` recorded the duration; those are accepted and the caller says so, because the
+// alternative is to refuse a capture that is already in use.
+Result<void> check_export_run_duration(const ExportHeader& h, double case_duration_s);
 
 // Folds a set of staging documents (one per seed) into a reference set.
 //

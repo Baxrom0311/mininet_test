@@ -269,9 +269,18 @@ netlab-validate parse-export --map '<pattern>=<owner>|<name>|<reduction>' \
 converts the result container to text inside the VM, and writes a **staging file**: the converter's
 output, unmodified, behind a provenance block of ours that records the exact command and - crucially
 - the column-format string the converter was given (`#@format`), how the run was told to record
-statistics at all (`#@selection`: `probe=<file>` or `gstats`) and, for a summary or scalar export,
-the interval it was clipped to (`#@window`). So the parser never has to guess a layout and a
-reviewer can see what produced each number.
+statistics at all (`#@selection`: `probe=<file>` or `gstats`), the `-duration` the run was given
+(`#@duration`) and, for a summary or scalar export, the interval it was clipped to (`#@window`).
+So the parser never has to guess a layout and a reviewer can see what produced each number.
+
+`#@duration` is the one field the numbers themselves cannot stand in for, and it was added on
+2026-12-10 after the `ospf-convergence` review: a reference run given a shorter duration than the
+case's fills only part of the measurement window, and the samples that should be in the rest are
+*absent*, not marked, so the series parses, reduces and compares exactly like a complete one.
+`parse-export` and `capture-reference` refuse a staging file whose declared duration is not the
+case's, one that ends before the window closes, and a set of runs of differing lengths
+(`check_export_run_duration`). Staging files written before the field existed are accepted, and
+`parse-export` says how many of them could not be checked.
 Parsing is then a separate, offline step (`netlab-validate parse-export`), which means a staging
 file can be re-parsed after a parser fix without touching the VM again.
 
@@ -331,6 +340,7 @@ ones and the parsers now check their own column labels against the declared form
 | `tcp-transfer` | one 584008-byte TCP transfer over a 1 Mbit/s serial link with a 25 ms one-way propagation delay, lossless by construction: the delivered and offered byte counts, the window throughput, the number of segments the server sent, the highest sequence number it sent, the peak congestion window, the TCP-level duration of the transfer and the application-level response time. Exercises the handshake, segmentation, the delayed-ACK clock, slow start to `ssthresh` = 65535 and congestion avoidance beyond it, the receive-window limit and the graceful close. Exercises nothing a loss triggers | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath for four of the seven | **pass** - see below |
 | `udp-app-throughput` | one application's traffic carried end to end by UDP over IP across a router: a video-conferencing source with a CONSTANT 1000-byte frame every 100 ms, through `gna_clsvr_mgr`/`gna_video_*`, `tpal_v3`, `rip_udp_v3`, `ip_encap_v4` and `ip_dispatch` on three nodes, the router with the Central Processing CPU at its measured 50000 packets/s. The first case with the whole stack above the link in the path. Nine numbers in three layers (application bytes and packets, UDP bytes, TPAL session bytes and session delay) plus the end-to-end delay at the receiving application; the layering is what pins the UDP and IP header sizes the delay arithmetic depends on. Runs on 2 partitions / 2 threads. One declared non-correspondence: our link is a pure-delay stream and theirs an Ethernet MAC (see `sim/validation/cases/udp-app-throughput.md`) | **the reference simulator, 10 seeds** (`opnet.ref`, scenario `NLUDP-vconf`), and analytic underneath | **pass** - 9 of 9, sd = 0 on every statistic on both sides; see below |
 | `rip-convergence` | the project's first routing-protocol comparison. Five pure serial routers in a line, RIP on every connected interface with the reference model's own defaults, link 2 broken at 60 s. Compares the forwarding table of every router at **three** instants - converged, mid-break with the poisoned routes still held, and final (60 metrics, each of which must agree exactly) - the update traffic the network generates and the part of it that is delivered, the message counts of three senders and two receivers, and - as a distribution - when each router's table reached the converged state | **the reference simulator, 60 seeds** (`opnet.ref`, two channels: probes and the OT routing-table report), and analytic underneath - including a closed form for `r2`'s convergence time | **pass**, 72 of 72 - see sections 12.1, 12.2 and 16 and `sim/validation/cases/rip-convergence.md`. Of its two open disagreements R-V1 is now closed as not reproducible (it was measured against a seed lattice) and R-V2 stands: `sim/docs/rip.md` |
+| `ospf-convergence` | four routers in one OSPF area 0 over five point-to-point links whose rates make every auto cost an exact integer and leave no equal-cost tie; each router starts at a `uniform (5, 10)` s draw, forms an adjacency on every interface, exchanges databases and runs SPF, and at 120 s the r2-r3 link fails and the network re-converges. Compares the OSPF control traffic r1 sends (as bits AND as sample writes, so a wrong packet size and a wrong packet count are different failures) and receives, and the re-convergence duration the reference's own routing-convergence package measures, at an endpoint of the failed link and two hops away. Runs on 2 partitions / 2 threads; the determinism gate reports 7 effective configurations. Built on the real `ip` module, so the OSPF packets travel through IP | **the reference simulator, 10 seeds** (`opnet.ref`), plus a closed form for the five timing and structural numbers, plus the reference's own exported routing tables for the per-prefix costs (eighteen of them, over the converged and the intact network) | **pass** - 8 pass, 0 fail, but those eight comparisons carry two independent random quantities and one constant, and the reference's seeds sweep its first random draw rather than sampling it, so the traffic p-values are nominal; §14 |
 
 **Which names were actually checked.** `Traffic Sink.Traffic Received (bits)`, `(bits/sec)`,
 `(packets)`, `(packets/sec)` and `Traffic Sink.End-to-End Delay (seconds)` are registered exactly
@@ -366,25 +376,38 @@ puts the module in the hierarchical name. That is exactly the failure the paragr
 "a named error rather than silent data loss", and it was - the conversion came back empty and said
 which pattern produced it.
 
-**Six cases are now compared against the real reference simulator** (all 2026-12-10):
-`eth-coax-bus-csmacd`, the first in the project, `eth-switched-lan`, `eth-coax-collisions`,
-`ip-forward-chain` (section 14), `tcp-transfer` and `rip-convergence`. Each one's reference numbers
-come from runs of a scenario that exists on the reference side, built by an EMA program rather than
-by hand (section 13) - ten runs each, twenty for the loaded coax case and sixty for the RIP case
-(section 12.2 measures why twenty was not enough for its five distributional comparisons). Five of
-the six agree on every compared statistic; the loaded coax case does not, and that disagreement
-(E-V6) is the most valuable thing these captures have produced.
+**Eight of the eleven cases are now compared against the real reference simulator** (all
+2026-12-10): `eth-coax-bus-csmacd`, the first in the project, `eth-switched-lan`,
+`eth-coax-collisions`, `ip-forward-chain` (section 14), `udp-app-throughput` (section 15),
+`tcp-transfer`, `rip-convergence` (section 16) and `ospf-convergence` (section 17). Each one's
+reference numbers come from runs of a scenario that exists on the reference side, built by an EMA
+program rather than by hand (section 13) - ten runs each, twenty for the loaded coax case and sixty
+for the RIP case (section 12.2 measures why twenty was not enough for its five distributional
+comparisons). Seven of the eight agree on every compared statistic; the loaded coax case does not,
+and that disagreement (E-V6) is the most valuable thing these captures have produced.
 
 `rip-convergence` is the first comparison in the project that is about a *protocol's decisions*
 rather than a link's arithmetic: 60 of its 72 compared numbers are metrics in a forwarding table,
 read at three instants - converged, mid-break while the poisoned routes are still held, and
-final - and they have to agree exactly or not at all (section 16). The remaining ready cases are
-still checked against closed-form theory only, which is a
+final - and they have to agree exactly or not at all (section 16). `ospf-convergence` (section 17)
+is the first *stochastic* comparison at a protocol layer: its control traffic is a count of
+jittered Hellos, and its seeds are real replications on our side only - the reference's are a
+lattice sweep of its first random draw, measured in section 12.1 and flagged by the harness since.
+The remaining ready cases are still checked against closed-form theory only, which is a
 strong check of our arithmetic and of the mechanisms (transmission and propagation delay, queueing,
 collision detection, the random streams) but says nothing about *fidelity to OPNET's choices* where
 OPNET had a choice. The reports say which of the two each line rests on.
 
-### The first simulator-vs-simulator comparison
+### The simulator-vs-simulator comparisons
+
+Four of the eight are written up here, in the order they were made; the other four have sections of
+their own, because each one also established something about the capture route:
+`ip-forward-chain` section 14, `udp-app-throughput` section 15, `rip-convergence` section 16 (the
+OT routing-table channel) and `ospf-convergence` section 17. Every branch that added one of them
+called itself "the second comparison" while it stood alone; the numbering here is the integration
+order and nothing else.
+
+### Simulator-vs-simulator, 1: `eth-coax-bus-csmacd`, the first comparison in the project
 
 Ten seeds on each side (1, 9001, 17001, ..., 73001 - the same list, so the samples are paired),
 window [10, 100) s, our side through `EthBuilder`, the reference side through
@@ -501,7 +524,7 @@ their side and 0 on ours. It is quantified, left unfixed and written up as issue
 `sim/docs/ethernet.md` - with the note that a statistic's *shape* has to be compared on the series,
 not on a reduction, which is a lesson for every case after this one.
 
-### The second simulator-vs-simulator comparison: the loaded coax, and the first real disagreement
+### Simulator-vs-simulator, 2: the loaded coax, and the first real disagreement
 
 `eth-coax-collisions`, 2026-12-10. Twenty paired seeds on each side (1, 4001, ..., 76001), window
 [5, 30) s, our side through `EthBuilder`, the reference side through `-probe NLCOL-load2`. Two
@@ -675,7 +698,7 @@ Caveats recorded in the reference files themselves:
   determinism is covered by the other two cases, by a four-link variant of the point-to-point case
   and by a four-chain variant of the M/M/1 case (section 7).
 
-### The second simulator-vs-simulator comparison: `tcp-transfer`
+### Simulator-vs-simulator, 3: `tcp-transfer`
 
 Ten seeds on each side (the same list, so the samples are paired), window [0.5, 15) s, our side
 through the runner in `src/case_tcp_transfer.cpp`, the reference side through
@@ -805,7 +828,7 @@ The general lesson is the one this whole document exists for: our side had been 
 and wrong about all three for as long as the case had existed, its own tests passed, and its
 analytic reference agreed with it - because the analytic reference had been derived from the same
 three assumptions. A closed form checks arithmetic. It cannot check a premise.
-### The second simulator-vs-simulator comparison: a switched LAN
+### Simulator-vs-simulator, 4: a switched LAN
 
 `eth-switched-lan`, captured 2026-12-10. Ten seeds on each side (1, 9001, 17001, ..., 73001 - the
 same list, so the runs are paired), window [10.0005, 100.0005) s, our side through `EthBuilder`,
@@ -1080,14 +1103,16 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 114`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 122`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
-a hundred and fourteen passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. A hundred and fourteen is the total of the statistics of the ready cases that AGREE with
-their reference (2 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72); adding such a case, or a statistic to one,
-means raising it.
+a hundred and twenty-two passing comparisons into zero and the test would still exit 0 having compared nothing at
+all. A hundred and twenty-two is the total of the statistics of the ready cases that AGREE with
+their reference (2 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8); adding such a case, or a statistic to
+one, means raising it. `ospf-convergence` contributes all 8 of its statistics only because it has
+a capture: three of them are counts of jittered Hellos, have no closed form at all
+(`StatTarget::no_closed_form`) and could never pass against theory.
 `eth-coax-collisions` is not in that total and not in that gate: it disagrees on purpose, and its
 own ctest asserts its exact verdict instead (section 10 below, and the comment in
 `sim/modules/validate/CMakeLists.txt`).
@@ -1099,33 +1124,46 @@ samples on both sides - so its eight comparisons are six independent quantities.
 are worth stating when a case's verdict is quoted; the gate needs the first and a reader of the
 verdict needs the second.
 
-The suite's cost is dominated by three cases: M/M/1 (20 seeds x 2000 simulated seconds) and the two
-Ethernet cases that are paired with ten captured reference runs each, `eth-coax-bus-csmacd` and
-`eth-switched-lan` (10 seeds x 100 s apiece; the switched one is the more expensive of the two,
-about 950 000 events per seed). MEASURED 2026-12-10 on clean builds of this branch: the suite is
-**469 s** with nothing else running; inside a full `ctest -j4` it is 590, 536 and 452 s over three
-GCC 15 + ASan/UBSan runs and 475, 347 and 320 s over three Clang 21 + ASan/UBSan runs, of which
-`netlab-validate run eth-switched-lan` alone is **185 s**. The whole 27-suite `ctest -j4` is 703 s
-on GCC and 547 s on Clang. Three runs each because the machine is shared with other agents and the
-figure moves with their load by a factor of about 1.5, so the number to plan against, against the
-2400 s TIMEOUT is the largest seen (590 s, about 4x of headroom). The ctest TIMEOUT is 2400 s, so about 4x the loaded figure is
-still free; the comment in `sim/modules/validate/CMakeLists.txt` that used to say "about 90 s" was
-~5x wrong even before the switched case was added, and it now carries these numbers. The ten seeds
-are not there to average anything - at these two operating points the seed is inert on both sides
-(section 6) - but each comparison is paired against ten reference runs, and the harness runs the
-case's seed list on our side. `netlab-validate determinism` on
-either case pays the same list over seven requested configurations, which is why the determinism
-gate for both lives in `netlab_validate_tests` on reduced variants rather than in the suite.
+The suite's cost. Ten cases now run in `netlab_validate_suite` and an eleventh,
+`eth-coax-collisions`, in a gate of its own, so the figure moved a long way during the 2026-12-10
+integration. MEASURED on this machine, GCC 15 + ASan/UBSan, each one alone with the rest of the
+suite idle:
+
+| run | wall clock |
+|---|---|
+| `netlab_validate_suite` (the ten agreeing cases, full seed lists) | **572 s** |
+| `netlab_validate_case_eth_coax_collisions` (20 seeds x 30 s, two loaded segments) | **768 s** |
+
+Where it goes: M/M/1 (20 seeds x 2000 simulated seconds), `eth-switched-lan` (10 seeds x 100 s,
+about 950 000 events per seed, 185 s of the total when it was measured alone on this branch),
+`rip-convergence` (60 seeds x 330 s) and the loaded coax case, whose 20 runs carry real contention
+and are the single dearest thing in the tree. The earlier figures in this paragraph - 469 s for the
+suite, and the 590/536/452 s and 475/347/320 s it cost inside a full `ctest -j4` on GCC and
+Clang - were measured when the suite held five cases, and are kept only as the record of how the
+number grows: a ten-seed, 100 s case costs about 185 s of it. The machine is shared with other
+agents and the figure moves with their load by a factor of about 1.5, so the number to plan against
+is about 1.5x the largest seen. The `TIMEOUT` on both tests is 2400 s, which leaves the suite about
+4x of headroom and the collisions gate about 3x; the comment in
+`sim/modules/validate/CMakeLists.txt` that used to say "about 90 s" was ~5x wrong even before any
+of these cases were added, and it now carries the measured numbers.
+
+Why the seed lists are paid in full: a comparison is PAIRED against the reference runs, so the
+harness runs the case's own seed list on our side whatever the seed does to the numbers (for five
+of the cases it does nothing at all - the seed is inert on both sides, section 6 - and the list
+proves reproducibility instead). `netlab-validate determinism` on any of these cases pays the same
+list over seven requested configurations, which is why every determinism gate lives in
+`netlab_validate_tests` on reduced variants rather than in the suite.
 
 ## 11. Known gaps
 
-* Three of the ten ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
-  `eth-coax-collisions`, `eth-switched-lan`, `ip-forward-chain`, `rip-convergence`,
-  `tcp-transfer` and `udp-app-throughput` are compared against the reference simulator,
-  `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions` are not. Nothing blocks them that blocked the coax case - the scenario
-  builder route of section 13 applies to all three - but each needs its own scenario written, and
-  the point-to-point and M/M/1 cases need the reference-side statistic names confirmed first
-  (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
+* Three of the eleven ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
+  `eth-coax-collisions`, `eth-switched-lan`, `ip-forward-chain`, `ospf-convergence`,
+  `rip-convergence`, `tcp-transfer` and `udp-app-throughput` are compared against the reference
+  simulator, `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions` are not. Nothing
+  blocks them that blocked the coax case - the scenario builder route of section 13 applies to all
+  three - but each needs its own scenario written, and the point-to-point and M/M/1 cases need the
+  reference-side statistic names confirmed first (`Traffic Sink.*` is attested, the link
+  throughput's direction suffix is not).
 * **The TCP comparison covers one operating point only, and it is the lossless one.** Fast
   retransmit, fast recovery, the RTO timer, SACK and the whole duplicate-acknowledgement path are
   untouched by it: nothing is lost, so neither side writes a single `TCP.Retransmission Count`
@@ -1162,6 +1200,11 @@ gate for both lives in `netlab_validate_tests` on reduced variants rather than i
   of one, and our side's framing is pinned by a unit test instead
   (`sim/modules/ip/tests/test_ppp_framing.cpp`). This is also what stands between us and the
   loaded operating point on the link.
+* **`ospf-convergence` compares one disturbance, and it is the one whose cause is known.** The
+  bring-up cascade is outside its window and the two sides disagree about it (issue O-V2 in
+  `sim/docs/ospf.md`); no shared segment means no DR/BDR election has been compared; and no
+  reference-side export of the OSPF *routing table* or *database* has been opened yet, so the
+  route count, the cost sum and the router-LSA count stay analytic-only (section 17).
 * The export parsers and the command construction **have** now been run against the real tools
   (section 12), and were wrong in four places, all fixed: both body layouts, the meaning of
   `-ov_file`, the need for a narrowing pattern, and the probe route. Three of the open questions
@@ -1481,6 +1524,58 @@ answer is almost entirely set by the offered load its random traffic mix happens
 (r = +0.93 and +0.99), that load varies by a factor of 3.3 to 3.7 between seeds, and the mean of
 ten runs therefore carries a ±28-32 % interval. That is a property of the scenario, not of the seed
 stream, and it is the reason a comparison needs 20-30 replications on both sides.
+
+### Correction (2026-12-10, from the `ospf-convergence` capture): the conclusion above does NOT generalise
+
+The conclusion "no seed-stream dependence is detectable" was measured on **this** scenario, and
+this scenario has no random process start: every station's traffic source begins at t = 0, and the
+quantity examined is a reduction over thousands of arrivals. It does not transfer to a scenario
+whose answer depends on **one early draw**, and the `ospf-convergence` capture is one of those.
+There, r1's first write instant *is* its `uniform (5, 10)` s process-start draw, so the staged
+series show the reference's first random number directly, and over the nine seeds 9001…73001 it is
+**affine in the seed**:
+
+    draw (s) = 5.8548 + 3.6034e-05 x seed        R^2 = 0.99952, |residual| <= 30 ms
+
+That is 3.6e-05 s of start phase per unit of seed, so one full sweep of the 5 s support takes about
+**138,800** seed units; the standard list spaced 8000 apart covers 2.796 s of it (56 %), rises
+monotonically in 9 of its 10 entries (probability 1/9! under independence), and has a spread of
+0.907 s against the distribution's own 1.443 s. (Seed 1 sits off that line, so the relation is
+affine over the measured range and not globally.) Our own engine's draws for the same seed list
+behave like replications: longest increasing run 4 of 10, correlation with the seed -0.139.
+
+Consequences for every future case:
+
+* **A `seed_range()`-style arithmetic progression is a lattice sweep of any such early draw, not a
+  sample of it.** Widening the spacing sweeps more of the support; it does not make the draws
+  independent. A case that turns on an early draw wants a seed list fixed in advance by a rule
+  that is not an arithmetic progression - and fixed *before* the capture, because re-picking seeds
+  after seeing results is exactly what section 2's method forbids.
+* **Welch and TOST p-values computed on such a set are nominal.** The direction is known: the
+  sweep deflates the sample spread, hence the standard error, hence makes TOST too eager. Quote
+  the band, the per-sample comparison and a sensitivity check instead; `ospf-convergence`'s notes
+  carry a worked example.
+* **It cannot touch a deterministic quantity.** Where both sides give the same number in every
+  run, the seed list's structure is irrelevant - which is why that case's convergence durations and
+  its eighteen per-prefix costs are unaffected.
+
+**The harness checks this now, as a reference is being derived.** `build_reference` collects the
+**first write instant** of every exported series, per run, in the order the staging files were
+given - which is the order the case lists its seeds - and runs `seed_order_check` over it. For a
+statistic whose source starts at a random time, that instant *is* the draw, so this is where the
+dependence is visible; the reduced numbers never show it. When the sequence follows the seed list
+the reference file gets a `seed-order-warning` line in its own provenance and `parse-export` prints
+it to stderr. It is never an error: the numbers are the numbers, it is the confidence statement
+over them that has to change.
+
+Two criteria, because one is not enough (`sim/modules/validate/src/opnet_export.cpp`,
+`kSeedOrderRho` / `kSeedOrderRunP`): Spearman's rank correlation with the position in the seed
+list at or above 0.9, **or** a monotone run whose probability under independence,
+`2 (n - L + 1) / L!`, is at or below 1e-3. The `ospf-convergence` capture is why: one seed of its
+ten sits off the affine line, which leaves a monotone run of 9 (p ≤ 1.1e-5) but drags Spearman
+down to +0.455. The check says nothing when it cannot - fewer than four runs, or fewer than half
+the instants distinct, which is what a source that starts at t = 0 in every run looks like, and
+which is why the coax capture is silent under it.
 
 ### What this capture is *not*
 
@@ -2399,3 +2494,210 @@ One `opnet.ref` carries both: `parse-export` writes the probe-collected statisti
 `parse-rtables --merge` adds the routing-table numbers to the same file. Each channel records its
 own provenance in `meta` lines, including the exact converter command line per seed and per
 snapshot, so which number came from which channel is never a guess.
+
+---
+
+## 17. The OSPF convergence comparison: `ospf-convergence` (2026-12-10)
+
+The first case this project compared against the reference simulator was deterministic on both
+sides and tested one link's physics. This one is a protocol: four routers in one OSPF area 0 over
+five point-to-point links, each router starting its OSPF process at a `uniform (5, 10)` s draw,
+forming an adjacency on every interface, exchanging databases and running SPF - and then, at
+120 s, one link fails and the network re-converges. Every parameter of the two scenarios is
+justified against the other in `sim/validation/cases/ospf-convergence.md`; what belongs here is
+what was measured, what it establishes, and what it cost.
+
+### The verdict
+
+Ten widely separated seeds on each side - the same list, so the samples are paired - window
+`[60.005, 240.005)` s, our side through the real `ip` module, the reference side through
+`-probe NLOSPF-conv4` with the simulation attributes `IP Dynamic Routing Protocol` = OSPF and
+`IP Routing Table Export/Import` = 1:
+
+| statistic | reduction | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `r1.ospf` `OSPF.Traffic Sent (bits/sec)` | sum | 23488 ± 362.0 | 23296 ± 271.5 | -192 bits, -0.82 % | 4 % | pass |
+| `r1.ospf` `OSPF.Traffic Sent (bits/sec)` | count | 116 ± 1.886 | 115 ± 1.414 | -1 write, -0.86 % | 4 % | pass |
+| `r1.ospf` `OSPF.Traffic Received (bits/sec)` | sum | 23001.6 ± 198.3 | 23232 ± 313.5 | +230.4 bits, +1.00 % | 4 % | pass |
+| `r2.ospf` `OSPF.Router Convergence Duration` | mean | 5 s, sd 0 | 5 s, sd 0 | 0, bit-identical | 1 ms | pass |
+| `r1.ospf` `OSPF.Router Convergence Duration` | mean | 5 s, sd 0 | 5 s, sd 0 | 2.8e-13 relative | 1 ms | pass |
+
+plus three structural numbers against the closed form: `8 pass, 0 fail, 0 inconclusive, 0 without
+reference, 0 error`.
+
+**Five rows, three quantities, and the p-values are nominal.** Two corrections to how that verdict
+line should be read, both measured after the capture and both recorded in the case notes:
+
+* `sent|sum` and `sent|count` are **exactly collinear** in this scenario (the window holds the
+  same six non-Hello packets on both sides, so `sum = 23104 + 192 (count - 114)` identically, and
+  the harness prints the same difference p for the two rows), and the two convergence durations are
+  **the same constant** - the SPF delay, because the convergence rule's idle timer cancels out of
+  `duration = (now - tau) - start` when the timer is armed at `activity + tau`. So the five
+  reference-side rows carry two independent random quantities (how many jittered Hellos r1 sends
+  and receives) and one deterministic constant, which the case's own verdict paragraph now says.
+  The real strength is elsewhere: the per-sample histogram below, and eighteen exact per-prefix
+  costs out of the reference's own tables.
+* The reference side's **ten seeds are not independent replications**. r1's first write instant is
+  its `uniform (5, 10)` s process-start draw, and over the nine seeds 9001…73001 that draw is
+  affine in the seed - `5.8548 + 3.6034e-05 · seed`, R² = 0.99952, no residual over 30 ms - so an
+  arithmetic seed list sweeps the start phase instead of sampling it: this list covers 2.796 s of
+  the 5 s support with a spread of 0.907 s against the distribution's 1.443 s. The TOST and Welch
+  p-values the harness prints (3.65e-5 / 7.36e-5 / 1.43e-5 and 0.198 / 0.198 / 0.068) therefore
+  have no valid interpretation, and the direction of the error is known: a deflated spread deflates
+  the standard error and makes TOST too eager. Scaling the reference's sd by 1.443/0.907 - the
+  crudest defensible correction - moves the three TOST p-values to 1.3e-3, 2.1e-3 and 5.7e-5, so
+  the equivalence survives; the pass rests on that, on the declared band, and on the histogram,
+  not on the nominal p. The restricted range does not explain the measured differences either: the
+  reference's mean draw is 7.4962 s against 7.5, and the compared count rises 1.613 writes per
+  second of phase, i.e. a bias of 1.2 bits where the measured difference is -192.
+
+The two convergence durations are deterministic on both sides - all ten runs of each give exactly
+5 s - so they take the exact branch of the verdict rule, no t-test involved, and the sampling
+problem cannot touch them. Neither can it touch the eighteen per-prefix costs.
+
+**What the durations hide, and what it measures.** A duration is a difference, so anything common
+to both ends of the cycle cancels. The absolute instants do not, and putting them side by side
+turns the one parameter that cannot correspond into a number: r2's cycle, which has no packet in
+it, closes at **125.000000 s on both sides exactly**, while r1's closes at 125.0011224 s on the
+reference's side and 125.0010000 s on ours - a seed-independent **122.4 µs**, which is also exactly
+the gap between the two sides' arrival of the first flooded LS Update (120.0011224 against
+120.0010000 s, i.e. propagation plus serialisation against propagation alone; 122.4 µs is 1224 bits
+at l12's 10 Mbit/s). It shifts the cycle's opening and closing instant together, so it cancels in
+the duration - which is why the durations agree to 2.8e-13 relative instead of differing by 0.1 ms,
+and why the 1 ms band on them is conservative by construction rather than by luck. The band is
+therefore not being exercised, and the agreement is evidence about this regime - one disturbance,
+one SPF run - and not about the convergence rule to a millisecond in general.
+
+**The bands were declared before the capture** (they are in the commit that predates it) and are
+untouched by it: 4 % relative on the traffic numbers, about three standard deviations of our own
+measured spread, and 1 ms absolute on the durations, which is the bound the one parameter that
+cannot be made to correspond - the reference serialises a packet onto the link and our streams do
+not - puts on a cycle boundary. The measured differences sit 4.0x to 4.9x inside the traffic bands.
+
+### Three statistics agreeing is weaker than it looks; the series is where the strength is
+
+Issue E-V5 of the first comparison is the reason: a statistic can agree under four reductions and
+be 100 % wrong under a fifth, because a reduction cannot see the signal's *shape*. So r1's two
+traffic series were compared sample by sample as well - every non-zero write in the window, over
+all ten seeds, bucketed by packet size:
+
+| packet size | sent, reference | sent, ours | received, reference | received, ours |
+|---|---|---|---|---|
+| 352 bits | 20 | **20** | 30 | **30** |
+| 384 bits | 520 | 515 | 514 | 520 |
+| 608 bits | 20 | **20** | 10 | **10** |
+| 800 bits | 20 | **20** | 20 | **20** |
+| total | 580 | 575 | 574 | 580 |
+
+The two simulators use **the same four packet sizes and no others**, and every count but the
+384-bit one is identical. 352 bits = 44 bytes is ambiguous - header plus one LSA header, or header
+plus an empty Hello body - and in this window it is always the **LS Acknowledgement** on both
+sides, which their own per-message-type series settle: all 515 of our Hello writes in the window
+are 384 bits, our 20 352-bit writes are multicast acknowledgements (seed 1: t = 122.96168 and
+123.19727 s), and the reference's 352-bit writes all fall in 122.5…123.5 s, right after the
+120.001 s flood, never at the ~10.5 s Hello cadence. An empty Hello cannot occur in a window that
+opens at 60.005 s with every adjacency Full. So that column pins the acknowledgement's geometry and
+the delayed-acknowledgement count (2 sent, 3 received per run, identical), and the 32-bit
+neighbour-list entry is **not** pinned by this comparison - the earlier text here said it was. 608
+and 800 bits are the LS Updates of the re-convergence, and their counts matching to the unit - 20 sent
+and 10 received of one size, 20 each way of the other, over ten runs - says the flooding carries
+the same LSA bodies in the same number of packets at both ends. The 384-bit column differs by 5
+packets in 520 one way and 6 the other, which is the random quantity the seeds exist to average: a
+steady-state Hello goes at `now + 10 + uniform (0, 1)` s, so a 180 s window holds 17 or 18 of them
+per interface depending on phase.
+
+**The histogram reproduces the compared sums exactly, which closes the loop.**
+`20·352 + 520·384 + 20·608 + 20·800 = 234880`, over ten seeds, is 23488 - the reference's own
+compared mean to the last digit; `20·352 + 515·384 + 20·608 + 20·800 = 232960` is our 23296;
+`30·352 + 514·384 + 10·608 + 20·800 = 230016` is their 23001.6 and
+`30·352 + 520·384 + 10·608 + 20·800 = 232320` is our 23232. And twice the packet count is the
+write count, 116 and 115. So the two *sent* comparisons have exactly **one** degree of freedom
+between the two simulators - how many jittered Hellos the window happens to hold - the received one
+has a second, and every other term in them is identical. A 0.8 % difference that could have been a packet-size error, a missing
+acknowledgement or a double-counted update is none of those: it is the Hello phase, and the
+arithmetic says so rather than the argument.
+
+### The costs, which had to be exact, are exact
+
+An OSPF cost is a deterministic function of the reference bandwidth and the link rate, so
+"approximately equal" would be meaningless for it. The reference's own converged routing tables
+come out as text through `IP Routing Table Export/Import` = 1 and `op_res_to_xml`; over the ten
+runs the whole network's routes, metrics, interfaces and next hops are identical in every run (the
+bring-up *insertion times* are not - they follow the random process start - and only the
+post-failure ones, 120.000 s adjacent and 125.001 s two hops away, are seed-independent), and
+**all eight OSPF-learned per-prefix costs agree exactly** with the case's own Dijkstra (r1: 60;
+r2: 60, 50, 70; r3: 50, 70; r4: 60, 60). The failed link's prefix is absent from every router's
+table in every run, so the withdrawal is measured too.
+
+One extra reference run at `-duration 100.005` - before the failure - adds the **intact** table,
+which the ten 240 s runs cannot show: the failed link's prefix is withdrawn from all of them, so
+they cannot even say which subnet the reference gave that link or which end got `.1`. Its ten
+OSPF-learned rows agree exactly as well (26, 46; 60, 50, 36; 26, 70; 46, 60, 36), so the whole
+intact cost table of the case is measured and not only recomputed: **eighteen exact per-prefix
+agreements over two topology states**. None of them are statistics and none can enter an
+`opnet.ref`; both tables are in the case notes with their provenance, and pinned keyed by prefix in
+`sim/modules/validate/tests/test_case_ospf_convergence.cpp`.
+
+That test exists because the address map was the one thing this case got wrong and did not notice:
+our interfaces carried *a* consistent set of literals, but not the reference's (ours numbered the
+subnets in link order; the reference's order is l12, l41, l13, l23, l34), so the eight costs agreed
+only because the comparison was in fact matched by **link** while the notes claimed it was matched
+by prefix. Re-addressing our side to the measured map left all eight compared numbers unchanged,
+which is now the evidence that nothing compared depends on the literals.
+
+### What disagrees
+
+One thing, and it is outside the compared window by a design decision taken before the numbers
+were read: **the bring-up convergence cycle**. The reference writes a duration of 25 s in nineteen
+of twenty (router, seed) pairs and 15 s in the twentieth - always a whole multiple of the 5 s SPF
+delay - while ours writes a continuous 20.13 to 24.91 s and closes the cycle at exactly
+t = 30.000000 s in every single run. The re-convergence cycle of the same runs agrees exactly, so
+the difference is in how a *cascade* of LSA installations spread over seconds sets the routing
+table's next scheduled SPF time, not in the convergence rule or the timers. Quantified as issue
+**O-V2** in `sim/docs/ospf.md`, with the smallest scenario it is known to reproduce in (this one,
+window moved to [0, 60) s - not minimised further, as the issue says). Nothing was tuned and no band was touched.
+
+Two quantities are **not compared** rather than compared loosely, and the case notes list all
+eight such gaps - including two added on review: the Hello's empty form (and with it the size of a
+neighbour-list entry, which the window cannot see because every Hello in it carries one neighbour)
+and the whole bring-up exchange. The two quantities are the router-LSA count and the route
+count/cost-sum pair. Ours
+are read out of the OSPF protocol's own routing table; the reference exports its IP *forwarding*
+table, in which a router's own interface prefixes are `Direct` routes of metric 0 and carry no
+OSPF cost at all. Comparing 4 routes against "one OSPF route and three Direct", or a cost sum of
+160 against 60, would be comparing two different tables, so both stay analytic-only and the
+channel that would make them comparable (a per-router `OSPF Link State Database` export attribute)
+is named in the case notes for the next case to open.
+
+### What it cost, and the two facts worth keeping
+
+**A promoted attribute that does not match is silent.** Section 13 names this trap; this case paid
+it. The `Failure Recovery` node's `Link Failure/Recovery Specification` was written with
+`Failure/Recovery Modeling` as the first pair of the same attribute-setting call, declared as a
+symbol-mapped toggle and set by contents, where the installed node model promotes a plain toggle
+whose own default is already `Enabled`. The result was a scenario that ran to completion,
+converged, recorded 5000 events and plausible traffic - and never failed the link. What said so
+was not the model file but **the run's own statistics**: r1's `Traffic Sent` series held nothing
+but 384-bit Hellos across t = 120 s and its `Router Convergence Duration` held one sample, the
+bring-up, in a 240 s run whose specification said a link failed at 120 s. That the bad pair also
+*took the rest of its varargs list with it* is a plausible mechanism and not a measurement - the
+two mistakes were corrected together and never isolated - and the case notes now say so. Reading
+the written model back through the generator and looking for the attribute beside its object's
+`name` is **not** a check either: the generated program is ~250k lines, a promoted attribute's
+assignment sits far from that block, and the read-back shares the write's own model shortage, so
+it is not independent evidence of anything. (The model write reports that model files are missing,
+naming every shipped node and link model the scenario refers to, and warns that the written network
+will lack attribute data as a result; reproduced 2026-12-10 by regenerating the scenario under a
+throwaway name, and benign - the regenerated scenario reproduced seed 1's four staged series byte
+for byte.)
+
+**Both routes to an `opnet.ref` must write the same provenance.** This capture came in through
+`parse-export` rather than `capture-reference`, because the VM runs one batch at a time and is
+shared: `capture-reference` would have made sixty queued round trips for ten seeds, while a batch
+assembler outside the repository makes two. `parse-export` wrote none of the case-dependent `meta`
+lines, so the reference carried "the captured reference carries no `meta case-duration` line" and
+had permanently lost the guard that refuses a comparison whose window or run length changed after
+the capture. `add_case_provenance` is now shared by both routes and pinned by a test. The
+assembler is not a shortcut around the harness: it calls `nl_stage_header` out of
+`sim/tools/opnet/lib.sh`, so its staging files and the harness's cannot drift apart, and the
+numbers are derived by the same `parse-export`.

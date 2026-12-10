@@ -78,6 +78,13 @@ struct StatTarget {
     // sim/docs/validation.md section 12). No shipped case needs the flag today, so there is
     // deliberately no helper for it in cases.cpp.
     bool opnet_unreachable = false;
+    // True when this quantity has NO closed form, so the case ships no analytic number for it and
+    // it can only be compared against the reference simulator. The flag exists so that "no
+    // analytic value" stays a declared property of the statistic instead of becoming a hole in
+    // the reference file that nobody notices: a statistic without it must appear in analytic.ref,
+    // and `comment` must say why a flagged one cannot have a number (a count of jittered timer
+    // firings, a protocol with no tractable model, ...).
+    bool no_closed_form = false;
     std::string comment;
 };
 
@@ -140,6 +147,11 @@ struct ValidationCase {
     // `IP Routing Table Export/Import` 1 is what makes every router write its forwarding table
     // into the run's OT report at all. They are part of the case definition because they are part
     // of the scenario, and the staging file records them so that a capture can be audited.
+    // They are also the reference model's way of configuring what the scenario file cannot hold:
+    // `IP Dynamic Routing Protocol` = OSPF is what turns OSPF on at all, because a router
+    // interface's own `Routing Protocol(s)` default is RIP. Names and values are checked by
+    // validate() against the characters that would break the quoting on the way through cmd.exe,
+    // so a case can never smuggle a second command into the run.
     std::vector<std::pair<std::string, std::string>> opnet_sim_attrs;
     std::string opnet_note;
 

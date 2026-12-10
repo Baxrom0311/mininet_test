@@ -54,11 +54,17 @@ nl_vm() {
 # The simulator's executables, quoted for cmd.exe.
 nl_exe() { printf '"%s\\%s.exe"' "$NETLAB_OPNET_BIN" "$1"; }
 
-# nl_stage_header <tool> <mode> <format> <net_name> <seed> <command> <selection> [window] [sim_attrs]
+# nl_stage_header <tool> <mode> <format> <net_name> <seed> <command> <selection> [window] [sim_attrs] [duration]
 # Writes the provenance block that every staging file starts with; the parser in
 # sim/modules/validate/src/opnet_export.cpp reads it to learn the column layout, how the run was
 # told to record statistics at all, and - for a summary export - which simulated interval the
 # numbers cover.
+#
+# `duration` is the `-duration` the run was given, in seconds, and it is NOT decoration: a
+# measurement window is only as long as the run that filled it, and a run cut short produces a
+# staging file that looks complete and silently lacks the end of the window. Every sample instant
+# past the run's end is simply missing, so no reduction can notice. parse-export refuses a
+# declared duration that does not reach the case's own, which is the only check that can see it.
 nl_stage_header() {
   printf '#!netlab-opnet-export 1\n'
   printf '#@tool     %s\n' "$1"
@@ -67,9 +73,10 @@ nl_stage_header() {
   printf '#@net_name %s\n' "$4"
   printf '#@seed     %s\n' "$5"
   printf '#@date     %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [ -n "${10:-}" ] && printf '#@duration %s\n' "${10}"
   [ -n "${7:-}" ] && printf '#@selection %s\n' "$7"
   [ -n "${8:-}" ] && printf '#@window   %s\n' "$8"
-  [ -n "${9:-}" ] && printf '#@sim_attrs %s\n' "$9"
+  [ -n "${9:-}" ] && printf '#@sim-attrs %s\n' "$9"
   printf '#@command  %s\n' "$6"
   printf '# Everything below this line is the converter'"'"'s own output, unmodified.\n'
 }

@@ -14,6 +14,7 @@ add_library(netlab_validate
   src/case_udp_app_throughput.cpp
   src/udp_app_bridge.cpp
   src/case_rip_convergence.cpp
+  src/case_ospf_convergence.cpp
   src/run_support.cpp
   src/runner.cpp
   src/report.cpp
@@ -21,8 +22,10 @@ add_library(netlab_validate
 target_include_directories(netlab_validate PUBLIC include)
 target_link_libraries(netlab_validate PUBLIC
   netlab_core netlab_kernel netlab_rng netlab_results netlab_model netlab_packet netlab_netmodel netlab_process
-  netlab_ethernet netlab_ip netlab_tcp netlab_udp netlab_apps netlab_rip netlab_netaddr
+  netlab_ethernet netlab_ip netlab_tcp netlab_udp netlab_apps netlab_rip netlab_ospf netlab_netaddr
   netlab_warnings)
+# The case files sit next to the sources and are included by name (case_ospf_convergence.hpp).
+target_include_directories(netlab_validate PRIVATE src)
 
 # Default locations of the checked-in reference tree and of the OPNET-side scripts, so the CLI
 # works from any working directory inside a checkout.
@@ -47,6 +50,7 @@ add_executable(netlab_validate_tests
   tests/test_case_eth_coax_collisions.cpp
   tests/test_case_ip_forward_chain.cpp
   tests/test_udp_app_case.cpp
+  tests/test_case_ospf_convergence.cpp
   tests/test_report.cpp
   tests/test_endtoend.cpp
   tests/test_vm.cpp)
@@ -69,7 +73,10 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # compared nothing at all. The number is the total of the ready cases' statistics:
 #   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4
 #   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 + udp-app-throughput 9
-#   + rip-convergence 72 = 114.
+#   + rip-convergence 72 + ospf-convergence 8 = 122.
+# ospf-convergence contributes all 8 since its reference simulator capture of 2026-12-10: its
+# three control-traffic numbers have no closed form (StatTarget::no_closed_form) and were
+# no-reference - 5 of 8 - until opnet.ref existed.
 # Adding a ready case (or a statistic to one) means raising it, which is the point.
 # tcp-transfer contributes all 8 of its statistics since 2026-12-10: three of them have a closed
 # form and five do not, and the five that do not are compared against the reference simulator's
@@ -86,7 +93,10 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # the number when a statistic is added; do not read it as a count of independent agreements.
 #
 # THE CASES ARE NAMED on the command line rather than left implicit (which would run the whole
-# catalogue): the cases listed there are the ones that AGREE with their reference.
+# catalogue): the cases listed there are the ones that AGREE with their reference. The list and
+# the number are checked against each other by the gate itself - during the 2026-12-10 integration
+# a case was raised in the number and left out of the list twice, and both times the run came back
+# with the arithmetic short by exactly that case's statistics.
 # `eth-coax-collisions` is deliberately not among them, because it does not agree and must not -
 # it has a gate of its own below, on its exact disagreement. Naming the cases also means no case
 # can join or leave this gate silently: adding one is a reviewer deciding what its expected
@@ -95,15 +105,16 @@ add_test(NAME netlab_validate_suite
   COMMAND netlab-validate run
           ptp-link-throughput-delay mm1-queue aloha-bus-collisions eth-coax-bus-csmacd
           eth-switched-lan ip-forward-chain tcp-transfer udp-app-throughput rip-convergence
+          ospf-convergence
           --reference-root "${NETLAB_VALIDATE_REFERENCE_DIR}"
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          # Of the 114, rip-convergence contributes 72 - the first case compared against the
+          # Of the 122, rip-convergence contributes 72 - the first case compared against the
           # reference simulator through two channels (probes and the OT routing-table report),
           # and 60 of its 72 are metrics in a forwarding table, read at three instants:
           # converged, mid-break with the poisoned routes still held, and final.
-          --require-pass 114)
+          --require-pass 122)
 
 # `eth-coax-collisions` has its own gate, and it is a gate on a DISAGREEMENT. The loaded coaxial
 # case compares ten numbers against twenty runs of the reference simulator: four of them pass, one
@@ -130,19 +141,18 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
   TIMEOUT 2400)
 
 # The server is shared by many agents, so the wall-clock budget is generous - but the figure has to
-# be the measured one, because the next person adding a ten-seed, 100 s case needs to know how much
-# of it is left. MEASURED 2026-12-10 on this machine, GCC 15 + ASan/UBSan:
+# be the measured one, because the next person adding a case needs to know how much of it is left.
+# MEASURED 2026-12-10 after the ten cases were integrated, GCC 15 + ASan/UBSan, each run alone:
 #
-#   this test alone, nothing else running                469 s
-#   of which `netlab-validate run eth-switched-lan`      185 s  (10 seeds x 100 s, the dearest case)
-#   inside a full `ctest -j4`, GCC 15,   three runs  590 s, 536 s, 452 s
-#   inside a full `ctest -j4`, Clang 21, three runs  475 s, 347 s, 320 s
+#   netlab_validate_suite, the ten agreeing cases over their full seed lists   572 s
+#   netlab_validate_case_eth_coax_collisions, 20 seeds x 30 s of contention    768 s
 #
-# Three runs each because this machine is shared with other agents and the figure moves with their
-# load by a factor of about 1.5 - so the number to plan against is the largest seen, 590 s. The
-# whole 2400 s budget is then about 4x it, and a second case of the switched LAN's size would still
-# fit. The comment this replaced said "about 90 s", which was already ~5x wrong before
-# eth-switched-lan was added to the suite.
+# The figure moves with the other agents' load by a factor of about 1.5, so the number to plan
+# against is about 1.5x those. The earlier comment here recorded 469 s for a suite of five cases,
+# of which `netlab-validate run eth-switched-lan` alone was 185 s - which is the rate to estimate
+# a new ten-seed, 100 s case by. The 2400 s budget leaves the suite about 4x of headroom and the
+# collisions gate about 3x; the comment this replaced said "about 90 s", which was ~5x wrong even
+# before any of these cases existed.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)
 
 # A runner may publish a DERIVED value that its case deliberately does not compare -

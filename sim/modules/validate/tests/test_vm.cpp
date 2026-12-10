@@ -430,15 +430,20 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
         auto with_attrs = run_command({(tools / "fetch_reference.sh").string(), "NLRIP5", "1", "330.005",
                                        "vector_data", "RIP.Traffic Sent (bits/sec)", "/dev/null", "900",
                                        "probe=NLRIP5", "150.005:330.005",
-                                       "-\"RIP Sim Efficiency\" 0 -\"IP Routing Table Export/Import\" 1"},
+                                       // The merged wire format between the harness and this
+                                       // script: 'name=value' items separated by ';'. The script
+                                       // does the quoting, which is why neither half may carry a
+                                       // quote, a separator or a cmd.exe metacharacter.
+                                       "RIP Sim Efficiency=0;IP Routing Table Export/Import=1"},
                                       30);
         REQUIRE(with_attrs.has_value());
         INFO(with_attrs->output);
         CHECK(with_attrs->exit_code == 0);
         // On the command line, after everything the harness itself sets...
         const auto run_at = with_attrs->output.find("op_runsim.exe");
-        const auto attr_at = with_attrs->output.find("-\"RIP Sim Efficiency\" 0");
-        const auto export_at = with_attrs->output.find("-\"IP Routing Table Export/Import\" 1");
+        // The script quotes both halves, which is what lets a value with a space in it survive.
+        const auto attr_at = with_attrs->output.find("-\"RIP Sim Efficiency\" \"0\"");
+        const auto export_at = with_attrs->output.find("-\"IP Routing Table Export/Import\" \"1\"");
         const auto probe_at = with_attrs->output.find("-probe \"NLRIP5\"");
         REQUIRE(run_at != std::string::npos);
         REQUIRE(attr_at != std::string::npos);
@@ -447,8 +452,8 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
         CHECK(probe_at < attr_at);
         CHECK(attr_at < export_at);
         // ... and in the staging header, so a capture can be audited for them.
-        CHECK(with_attrs->output.find("#@sim_attrs -\"RIP Sim Efficiency\" 0 "
-                                      "-\"IP Routing Table Export/Import\" 1") != std::string::npos);
+        CHECK(with_attrs->output.find("#@sim-attrs RIP Sim Efficiency=0;"
+                                      "IP Routing Table Export/Import=1") != std::string::npos);
     }
     // Without them the line carries no stray preference and the header no stray key.
     const std::string fetch_sh = (tools / "fetch_reference.sh").string();
@@ -474,7 +479,7 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     // runner collects no vectors at all and the export would be empty.
     CHECK(fetch->output.find("-record_gstats TRUE") != std::string::npos);
     CHECK(fetch->output.find("#@selection gstats") != std::string::npos);
-    CHECK(fetch->output.find("#@sim_attrs") == std::string::npos);
+    CHECK(fetch->output.find("#@sim-attrs") == std::string::npos);
     // MEASURED 2026-12-09: both `-ov_file` and the converter's `m` preference are result-set
     // *names* resolved against the model directory, not paths. Given a path the run completes and
     // writes no container at all, so the conversion fails after the simulation has been paid for.
@@ -588,9 +593,95 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     REQUIRE(bad_window.has_value());
     CHECK(bad_window->exit_code == 64);
 
+    // Simulation attributes: the batch runner's own command line is how a scenario property that
+    // is not in the model files gets set. MEASURED 2026-12-10: a router interface's
+    // `Routing Protocol(s)` defaults to RIP, so a scenario that wants OSPF has to pass
+    // `IP Dynamic Routing Protocol` = OSPF this way, and the same four-router scenario runs 758
+    // events without it and 5003 with it.
+    auto attrs = run_command({fetch_sh, "proj-ospf", "1", "240", "vector_data", "a.b", "/dev/null", "900",
+                              "probe=proj-ospf", "60:240",
+                              "IP Dynamic Routing Protocol=OSPF;Routing Activity Idle Timer=5.0"},
+                             30);
+    REQUIRE(attrs.has_value());
+    CHECK(attrs->exit_code == 0);
+    INFO(attrs->output);
+    CHECK(attrs->output.find("-\"IP Dynamic Routing Protocol\" \"OSPF\"") != std::string::npos);
+    CHECK(attrs->output.find("-\"Routing Activity Idle Timer\" \"5.0\"") != std::string::npos);
+    // Part of the provenance: a capture whose behaviour depends on a simulation attribute is not
+    // reproducible from the model files alone, so the staging header records it.
+    CHECK(attrs->output.find("#@sim-attrs IP Dynamic Routing Protocol=OSPF;Routing Activity Idle Timer=5.0") !=
+          std::string::npos);
+    // ... and the attributes land on the RUN, not on the conversion.
+    CHECK(attrs->output.find("op_cvov.exe") != std::string::npos);
+    CHECK(attrs->output.find("#@command  cd /d \"C:\\Users\\Docker\\op_models\" && \"C:\\Program "
+                             "Files\\OPNET\\14.5.A\\sys\\pc_intel_win32\\bin\\op_cvov.exe\" -m "
+                             "\"proj-ospf-s1\" -vector_data") != std::string::npos);
+
+    // Anything that could end an argument or start a second command inside the VM is refused
+    // before a simulation is paid for. This is the last of three places that refuse it (the case
+    // definition and fetch_opnet_exports are the other two) and the one where the string would
+    // actually become a command.
+    for (const char* bad_attr : {"a=b\"c", "a=b&dir", "a=b|dir", "a=b>c", "a=b^c", "a=b%c", "a=b(c)",
+                                 "a=b'c", "a=b\\c", "=v", "novalue"}) {
+        auto refused = run_command({fetch_sh, "p", "1", "10", "vector_data", "a.b", "/dev/null", "900",
+                                    "probe=p", "0:10", bad_attr},
+                                   30);
+        REQUIRE(refused.has_value());
+        INFO(std::string("attribute '") + bad_attr + "': " + refused->output);
+        CHECK(refused->exit_code == 64);
+    }
+
     auto no_args = run_command({fetch_sh}, 30);
     REQUIRE(no_args.has_value());
     CHECK(no_args->exit_code == 64);
+}
+
+// The provenance a reference file carries beyond the converter's own output. Both routes to an
+// opnet.ref must write it: `capture_reference`, which runs the VM, and
+// `netlab-validate parse-export --case <id>`, which re-derives the same numbers offline from
+// staged converter text. The second route used to write none of it, and `run_case` then had to
+// warn that it could not check the capture's run length against the case's - for the rest of that
+// file's life, since nothing downstream can recover a line the writer never wrote.
+TEST_CASE("case provenance is shared by both routes to a captured reference", "[validate][vm]") {
+    const auto value_of = [](const ReferenceSet& b, std::string_view key) {
+        for (const auto& [k, v] : b.meta)
+            if (k == key) return v;
+        return std::string("<absent>");
+    };
+    const auto has = [](const ReferenceSet& b, std::string_view key) {
+        for (const auto& [k, v] : b.meta)
+            if (k == key) return true;
+        return false;
+    };
+
+    ValidationCase c;
+    c.id = "prov";
+    c.duration_s = 240.005;
+    c.warmup_s = 60.005;
+    c.opnet_probe = "NLOSPF-conv4";
+    c.opnet_sim_attrs = {{"IP Dynamic Routing Protocol", "OSPF"}, {"IP Routing Table Export/Import", "1"}};
+
+    ReferenceSet ref;
+    add_case_provenance(ref, c);
+    // The run length run_case compares against: six decimals, the same spelling `meta window`
+    // uses, so a window or duration edit after a capture is a named error and not a silent
+    // mismatch.
+    CHECK(value_of(ref, "case-duration") == "240.005000 s");
+    CHECK(value_of(ref, "statistic-selection") == "probe NLOSPF-conv4");
+    CHECK(value_of(ref, "simulation-attributes") ==
+          "IP Dynamic Routing Protocol = OSPF, IP Routing Table Export/Import = 1");
+
+    // A case with no probe records the other recording route, and a case with no simulation
+    // attributes writes no line at all rather than an empty one.
+    ValidationCase g;
+    g.id = "prov-gstats";
+    g.duration_s = 100.0;
+    g.opnet_record_gstats = true;
+    ReferenceSet gref;
+    add_case_provenance(gref, g);
+    CHECK_FALSE(has(gref, "simulation-attributes"));
+    CHECK(value_of(gref, "statistic-selection") == "record_gstats TRUE");
+    CHECK(value_of(gref, "case-duration") == "100.000000 s");
 }
 
 TEST_CASE("the default VM options follow the environment", "[validate][vm]") {

@@ -209,6 +209,9 @@ struct OspfSetup {
     bool sim_efficiency = kSimEffDefault;
     double stop_time = kStopTimeDefault;
     bool import_rte_table = false;
+    // `Routing Activity Idle Timer`, the simulation attribute the shared routing-convergence
+    // package reads; its fall-back value is 5 s (spec 14.5, convergence.hpp).
+    double routing_activity_idle_timer = kRoutingActivityIdleTimerDefault;
     // `vendor_name` of the IP module: the loopback stub link costs 0 for exactly this string.
     std::string vendor_name;
     // Keeps a bounded in-memory history of state changes, log entries and sent packets for the

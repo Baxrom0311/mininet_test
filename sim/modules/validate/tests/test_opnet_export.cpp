@@ -2,6 +2,7 @@
 // ourselves (tests/data/export_*.txt - synthetic, with a provenance note inside each file).
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -645,5 +646,211 @@ TEST_CASE("build_reference warns when a captured sample is a seed lattice", "[va
         auto ref = build_reference("demo", docs, mappings, win(200, 2000));
         REQUIRE(ref.has_value());
         CHECK(ref->meta_value("lattice-warning").empty());
+    }
+}
+
+TEST_CASE("a staging file declares the run length it came from, and a wrong one is refused",
+          "[validate][export]") {
+    // The one audit the numbers cannot carry. A reference run given a shorter -duration than the
+    // case's fills only part of the measurement window: the samples past the run's end are
+    // absent, not marked, so the series parses, reduces and compares exactly like a complete one.
+    // This is what `#@duration` and check_export_run_duration exist for; the ospf-convergence
+    // capture of 2026-12-10 is the case that showed the gap (its notes quoted `-duration 240`
+    // for a window closing at 240.005 s, and nothing would have noticed).
+    const std::string head =
+        "#!netlab-opnet-export 1\n"
+        "#@tool     op_cvov\n"
+        "#@mode     vector_data\n"
+        "#@format   HOS#\n"
+        "#@net_name NL-x\n"
+        "#@seed     7\n"
+        "#@duration 240.005\n"
+        "#@command  op_cvov ...\n"
+        "# body follows\n"
+        "\n"
+        "Hierarchical name\tnet.r1.ospf.OSPF.Traffic Sent (bits/sec)\n"
+        "Object\tospf of net.r1\n"
+        "Statistic\tOSPF.Traffic Sent (bits/sec)\n"
+        "Number of values\t4\n"
+        "Sim time\tValue\n"
+        "70\t384\n"
+        "70\t0\n"
+        "230\t384\n"
+        "230\t0\n";
+    auto doc = parse_export(head);
+    REQUIRE(doc.has_value());
+    REQUIRE(doc->header.has_duration);
+    CHECK(doc->header.duration == 240.005);
+
+    SECTION("the declared duration must be the case's own") {
+        CHECK(check_export_run_duration(doc->header, 240.005).has_value());
+        auto r = check_export_run_duration(doc->header, 240.0);
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("-duration") != std::string::npos);
+        // ... in both directions: a longer run puts samples the case never asked for inside a
+        // window that closes at the run's end.
+        CHECK_FALSE(check_export_run_duration(doc->header, 300.0).has_value());
+    }
+    SECTION("a staging file from before the field existed is accepted, not guessed at") {
+        ExportHeader old = doc->header;
+        old.has_duration = false;
+        CHECK(check_export_run_duration(old, 240.0).has_value());
+    }
+    SECTION("build_reference refuses a run that ends before the window closes") {
+        const std::vector<StatMapping> m{
+            {"...OSPF.Traffic Sent (bits/sec)", StatKey{"r1.ospf", "sent", Reduction::Sum}}};
+        std::vector<ExportDocument> two{*doc, *doc};
+        two[1].header.seed = 8;
+        CHECK(build_reference("x", two, m, win(60.005, 240.005)).has_value());
+        for (auto& d : two) d.header.duration = 240.0;
+        auto r = build_reference("x", two, m, win(60.005, 240.005));
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("never reached its end") != std::string::npos);
+    }
+    SECTION("the runs of one reference set must all be the same length") {
+        const std::vector<StatMapping> m{
+            {"...OSPF.Traffic Sent (bits/sec)", StatKey{"r1.ospf", "sent", Reduction::Sum}}};
+        std::vector<ExportDocument> two{*doc, *doc};
+        two[1].header.seed = 8;
+        two[1].header.duration = 480.005;
+        auto r = build_reference("x", two, m, win(60.005, 240.005));
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("same length") != std::string::npos);
+        // ... and one run that declares nothing beside one that does is the same defect.
+        two[1].header.duration = 240.005;
+        two[1].header.has_duration = false;
+        CHECK_FALSE(build_reference("x", two, m, win(60.005, 240.005)).has_value());
+    }
+    SECTION("the declared run length reaches the reference file as provenance") {
+        const std::vector<StatMapping> m{
+            {"...OSPF.Traffic Sent (bits/sec)", StatKey{"r1.ospf", "sent", Reduction::Sum}}};
+        std::vector<ExportDocument> two{*doc, *doc};
+        two[1].header.seed = 8;
+        auto r = build_reference("x", two, m, win(60.005, 240.005));
+        REQUIRE(r.has_value());
+        CHECK(r->meta_value("run-duration").find("240.005 s") == 0);
+    }
+    SECTION("a duration that is not a positive number is a named parse error") {
+        std::string bad = head;
+        bad.replace(bad.find("240.005"), 7, "later");
+        auto d = parse_export(bad);
+        REQUIRE_FALSE(d.has_value());
+        INFO(d.error().message);
+        CHECK(d.error().message.find("duration") != std::string::npos);
+        std::string neg = head;
+        neg.replace(neg.find("240.005"), 7, "-1.0");
+        CHECK_FALSE(parse_export(neg).has_value());
+    }
+}
+
+TEST_CASE("a seed list that sweeps the model's first random draw is flagged", "[validate][export]") {
+    // The data is the `ospf-convergence` capture of 2026-12-10: r1's first OSPF write instant,
+    // which IS that router's uniform (5, 10) s process-start draw, for the ten seeds
+    // 1, 9001, ... 73001 in the case's own order. Over the nine seeds from 9001 it rises
+    // monotonically and is affine in the seed (5.8548 + 3.6034e-05 x seed, R^2 = 0.99952), so
+    // these ten runs are a lattice sweep of the start phase and not ten replications.
+    const std::vector<double> reference_draws = {8.9714049, 6.1751223, 6.4969810, 6.7389740, 7.0502260,
+                                                 7.3163570, 7.6125200, 7.8894730, 8.2179920, 8.4926670};
+    // Our own engine's draws for the same ten seeds, measured the same day.
+    const std::vector<double> our_draws = {7.2462755, 9.8711970, 6.2111710, 7.1174640, 8.7742410,
+                                           9.3678780, 8.4346520, 5.9635270, 9.8461010, 5.4946940};
+
+    SECTION("the reference's draws are flagged, and on the run rather than on Spearman") {
+        const SeedOrderCheck c = seed_order_check(reference_draws);
+        REQUIRE(c.informative);
+        CHECK(c.longest_run == 9);
+        CHECK(c.run_probability < 1e-4);
+        CHECK(c.suspect);
+        // The one seed off the affine line (seed 1, which lands high) drags the rank correlation
+        // below the Spearman threshold on its own. This is why the check needs both criteria.
+        CHECK(c.spearman < kSeedOrderRho);
+        CHECK(c.spearman > 0.4);
+    }
+    SECTION("our own draws are not flagged") {
+        const SeedOrderCheck c = seed_order_check(our_draws);
+        REQUIRE(c.informative);
+        CHECK(c.longest_run == 4);
+        CHECK(c.suspect == false);
+        CHECK(std::fabs(c.spearman) < 0.5);
+    }
+    SECTION("a perfect sweep is flagged by either criterion") {
+        std::vector<double> ramp;
+        for (int i = 0; i < 10; ++i) ramp.push_back(5.0 + 0.4 * i);
+        const SeedOrderCheck c = seed_order_check(ramp);
+        CHECK(c.spearman == 1.0);
+        CHECK(c.longest_run == 10);
+        CHECK(c.suspect);
+        // ... and so is a descending one.
+        std::vector<double> down(ramp.rbegin(), ramp.rend());
+        const SeedOrderCheck d = seed_order_check(down);
+        CHECK(d.spearman == -1.0);
+        CHECK(d.suspect);
+    }
+    SECTION("it says nothing when the instants carry no information") {
+        // A source that starts at t = 0 in every run - every coax-case station, for instance.
+        CHECK_FALSE(seed_order_check(std::vector<double>(10, 0.0)).informative);
+        // Too few seeds to say anything at all.
+        CHECK_FALSE(seed_order_check(std::vector<double>{1.0, 2.0, 3.0}).informative);
+        // Fewer than half the values distinct is not enough either: five of these eight runs
+        // wrote first at the same instant, so the order of the other three says nothing.
+        CHECK_FALSE(seed_order_check(std::vector<double>{1, 1, 1, 1, 1, 1, 2, 3}).informative);
+        // Exactly half distinct is accepted, which is the boundary this pins.
+        CHECK(seed_order_check(std::vector<double>{1, 1, 1, 1, 2, 3, 4, 5}).informative);
+    }
+    SECTION("it reaches the reference file's provenance") {
+        // Two staging documents is the smallest set build_reference accepts; the check needs
+        // four, so four it is, with first instants that ramp.
+        const auto doc_at = [](double first, std::uint64_t seed) {
+            std::string s =
+                "#!netlab-opnet-export 1\n"
+                "#@tool     op_cvov\n"
+                "#@mode     vector_data\n"
+                "#@format   HOS#\n"
+                "#@net_name NL-x\n"
+                "#@seed     " + std::to_string(seed) + "\n"
+                "#@command  op_cvov ...\n"
+                "# body\n"
+                "\n"
+                "Hierarchical name\tnet.r1.ospf.OSPF.Traffic Sent (bits/sec)\n"
+                "Object\tospf of net.r1\n"
+                "Statistic\tOSPF.Traffic Sent (bits/sec)\n"
+                "Number of values\t2\n"
+                "Sim time\tValue\n";
+            char buf[64];
+            std::snprintf(buf, sizeof buf, "%.6f\t384\n", first);
+            s += buf;
+            std::snprintf(buf, sizeof buf, "%.6f\t0\n", first);
+            s += buf;
+            return parse_export(s);
+        };
+        std::vector<ExportDocument> docs;
+        for (int i = 0; i < 4; ++i) {
+            auto d = doc_at(70.0 + 0.5 * i, static_cast<std::uint64_t>(1 + 8000 * i));
+            REQUIRE(d.has_value());
+            docs.push_back(std::move(*d));
+        }
+        const std::vector<StatMapping> m{
+            {"...OSPF.Traffic Sent (bits/sec)", StatKey{"r1.ospf", "sent", Reduction::Sum}}};
+        auto r = build_reference("x", docs, m, win(60.0, 240.0));
+        REQUIRE(r.has_value());
+        INFO(r->meta_value("seed-order-warning"));
+        CHECK(r->meta_value("seed-order-warning").find("not") != std::string::npos);
+        CHECK(r->meta_value("seed-order-warning").find("OSPF.Traffic Sent") != std::string::npos);
+        // Shuffle the first instants out of seed order and the warning goes away, with the same
+        // reduced numbers - which is the point: nothing in the numbers shows this.
+        std::vector<ExportDocument> shuffled;
+        const double order[4] = {71.0, 70.0, 71.5, 70.5};
+        for (int i = 0; i < 4; ++i) {
+            auto d = doc_at(order[i], static_cast<std::uint64_t>(1 + 8000 * i));
+            REQUIRE(d.has_value());
+            shuffled.push_back(std::move(*d));
+        }
+        auto r2 = build_reference("x", shuffled, m, win(60.0, 240.0));
+        REQUIRE(r2.has_value());
+        CHECK(r2->meta_value("seed-order-warning").empty());
+        CHECK(r2->entries.begin()->second.value == r->entries.begin()->second.value);
     }
 }

@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -11,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "case_ospf_convergence.hpp"
 #include "netlab/ethernet/constants.hpp"
 #include "netlab/ip/types.hpp"
 #include "netlab/rng/generator.hpp"
@@ -234,6 +236,26 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
             out["r" + std::to_string(middle) + ".ip|Harness.RIP convergence time (pre-break)|last"] =
                 start_lo + (start_hi - start_lo) * 2.0 / 3.0;
         }
+    } else if (c.id == "ospf-convergence") {
+        // Five of this case's eight numbers have a closed form; the three control-traffic ones do
+        // not (see the reference file's `meta no-closed-form` line) and closed_form_count() says
+        // so. The costs are recomputed from the link rates by the case's own Dijkstra, which
+        // tests/test_case_ospf_convergence.cpp in turn checks against a hand-written table.
+        const std::size_t failed = kOspfConvFailedLink;
+        const std::array<std::size_t, 1> removed = {failed};
+        const std::vector<int> costs = ospf_conv_costs(0, p.at("reference_bandwidth_bps"), removed);
+        double sum = 0;
+        double routes = 0;
+        for (int v : costs) {
+            if (v < 0) continue;
+            sum += static_cast<double>(v);
+            ++routes;
+        }
+        out["harness|OSPF.Network routes after re-convergence|last"] = routes;
+        out["harness|OSPF.Router-LSAs in the area 0 database|last"] = static_cast<double>(kOspfConvRouters);
+        out["harness|OSPF.Sum of route costs after re-convergence|last"] = sum;
+        out["r1.ospf|OSPF.Router Convergence Duration|mean"] = p.at("spf_delay_s");
+        out["r2.ospf|OSPF.Router Convergence Duration|mean"] = p.at("spf_delay_s");
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -247,6 +269,23 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
 // not simply omit one: the test below checks that the analytic file covers every statistic
 // except exactly these, so a statistic that quietly lost its reference number is a failure.
 std::map<std::string, std::string> no_closed_form(const ValidationCase& c) {
+    if (c.id == "ospf-convergence") {
+        // Three of its eight. The window holds a number of Hellos that is itself random - a
+        // steady-state Hello timer is now + HelloInterval + uniform(0, HelloInterval/10) - so the
+        // control traffic in it has no closed form, only an approximation, and an approximation
+        // must not be shipped as a reference number (sim/docs/validation.md section 3). These
+        // three also carry StatTarget::no_closed_form, which is the same statement made in the
+        // case definition.
+        return {
+            {"r1.ospf|OSPF.Traffic Sent (bits/sec)|sum",
+             "the bits r1 sent: the Hello count in the window is random through the Hello timer's "
+             "jitter, and the LS Updates of one re-convergence sit on top of it"},
+            {"r1.ospf|OSPF.Traffic Sent (bits/sec)|count",
+             "how many writes that took, for the same reason"},
+            {"r1.ospf|OSPF.Traffic Received (bits/sec)|sum",
+             "the bits r1 received, for the same reason, over three interfaces"},
+        };
+    }
     if (c.id == "rip-convergence") {
         // Four of its five convergence times. Each router's is the sum of a uniform(5, 10) start
         // and one uniform(1, 5) triggered-update delay per hop, placed in a 30 s update cycle, and
@@ -332,8 +371,8 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
     for (const auto& c : cat.all()) ids.push_back(c.id);
     CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "eth-coax-collisions",
                                           "eth-switched-lan", "ip-forward-chain", "mm1-queue",
-                                          "ptp-link-throughput-delay", "rip-convergence", "tcp-transfer",
-                                          "udp-app-throughput"});
+                                          "ospf-convergence", "ptp-link-throughput-delay",
+                                          "rip-convergence", "tcp-transfer", "udp-app-throughput"});
     std::size_t ready = 0, pending = 0;
     for (const auto& c : cat.all()) {
         INFO(c.id);
@@ -371,7 +410,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 10);
+    CHECK(ready == 11);
     // Every shipped case is ready as of this integration: the last pending one
     // (`ip-forward-chain`) acquired its runner and its reference numbers. The pending branch above
     // is kept, because the next case to be written starts there.
@@ -396,8 +435,8 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
     }
     CHECK(runners.names() ==
           std::vector<std::string>{"aloha-bus", "eth-coax-bus", "eth-coax-collisions", "eth-switched-lan",
-                                   "ip-forward-chain", "mm1-queue", "nlm", "ptp-link", "rip-convergence",
-                                   "tcp-transfer", "udp-app-throughput"});
+                                   "ip-forward-chain", "mm1-queue", "nlm", "ospf-convergence", "ptp-link",
+                                   "rip-convergence", "tcp-transfer", "udp-app-throughput"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -441,9 +480,10 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
     // 108 = ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 +
     // eth-coax-bus-csmacd 4 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6 +
     // ip-forward-chain 7 + udp-app-throughput 9 + rip-convergence 68 (67 exact numbers plus r2's
-    // convergence-time mean, which 2026-12-10 showed to have a closed form after all). Raising it
-    // is how a closed form that silently stopped being recomputed here gets noticed.
-    CHECK(checked == 108);
+    // convergence-time mean, which 2026-12-10 showed to have a closed form after all) +
+    // ospf-convergence 5 of its 8. Raising it is how a closed form that silently stopped being
+    // recomputed here gets noticed.
+    CHECK(checked == 113);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",

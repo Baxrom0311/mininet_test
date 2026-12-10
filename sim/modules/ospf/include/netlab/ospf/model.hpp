@@ -24,6 +24,7 @@
 
 #include "netlab/ip/routing_api.hpp"
 #include "netlab/ospf/config.hpp"
+#include "netlab/ospf/convergence.hpp"
 #include "netlab/ospf/formats.hpp"
 #include "netlab/ospf/graph.hpp"
 #include "netlab/ospf/log.hpp"
@@ -341,6 +342,10 @@ struct OspfModuleData {
     OspfSetup setup{};
     std::vector<std::unique_ptr<OspfRouter>> routers;
     GlobalStats stats{};
+    // The per-router routing-convergence object of spec 14.5 (convergence.hpp). One per node,
+    // as in the reference model, where the object is keyed by the node and shared by every OSPF
+    // process running on it.
+    Convergence convergence{};
     Journal journal;
     ip::RouteApi ip{};
     int ip_outstrm = 0;

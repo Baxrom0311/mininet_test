@@ -36,6 +36,10 @@ inline constexpr int kNbrLsaOriginateCode = 2;   // OSPFC_NBR_LSA_ORIGINATE_CODE
 // absent (spec 12.1): efficiency ON with a 260 s stop time.
 inline constexpr bool kSimEffDefault = true;
 inline constexpr double kStopTimeDefault = 260.0;
+// `Routing Activity Idle Timer`: how long the shared routing-convergence package waits without
+// an activity event before declaring a convergence cycle closed. The package's own fall-back
+// when the simulation attribute is absent is 5 s (spec 14.5).
+inline constexpr double kRoutingActivityIdleTimerDefault = 5.0;
 // Default route origination (spec 10.7).
 inline constexpr int kDefaultRouteDoNotOriginate = 0;
 inline constexpr int kDefaultRouteOriginate = 1;

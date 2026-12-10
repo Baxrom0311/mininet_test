@@ -92,6 +92,25 @@ Result<void> ValidationCase::validate() const {
         if (model.kind == ModelKind::Nlm && model.nlm_path.empty())
             return fail(Errc::InvalidArgument, "case '" + id + "' names no .nlm file");
     }
+    // A simulation attribute goes onto the batch runner's command line as -"name" "value", and
+    // that text is handed to cmd.exe, so every character that could end the argument or start a
+    // second command is refused outright. '=' and ';' additionally separate the items on the way
+    // to fetch_reference.sh.
+    std::set<std::string> attr_names;
+    for (const auto& [attr_name, attr_value] : opnet_sim_attrs) {
+        if (attr_name.empty())
+            return fail(Errc::InvalidArgument, "case '" + id + "': a simulation attribute with an empty name");
+        if (!attr_names.insert(attr_name).second)
+            return fail(Errc::InvalidArgument, "case '" + id + "': simulation attribute '" + attr_name +
+                                                   "' is set twice (the runner would keep only the last)");
+        static constexpr std::string_view kBadChars = "\"\\&|<>^%;=\r\n\t";
+        for (const std::string* part : {&attr_name, &attr_value}) {
+            if (part->find_first_of(kBadChars) != std::string::npos)
+                return fail(Errc::InvalidArgument,
+                            "case '" + id + "': simulation attribute '" + attr_name +
+                                "' contains a character that cannot survive the batch runner's command line");
+        }
+    }
     std::set<std::string> keys;
     for (const auto& s : stats) {
         const std::string k = s.key.to_string();
@@ -128,6 +147,18 @@ Result<void> ValidationCase::validate() const {
             if (s.derived)
                 return fail(Errc::InvalidArgument, "case '" + id + "': statistic '" + k +
                                                        "' cannot be both harness-derived and unreachable");
+        }
+        // A statistic with no closed form has to say why, and it has to be comparable against the
+        // reference simulator - otherwise it could never reach a verdict at all.
+        if (s.no_closed_form) {
+            if (s.comment.empty())
+                return fail(Errc::InvalidArgument, "case '" + id + "': statistic '" + k +
+                                                       "' says it has no closed form without saying why");
+            if (s.derived || s.opnet_unreachable || s.opnet_pattern.empty())
+                return fail(Errc::InvalidArgument,
+                            "case '" + id + "': statistic '" + k +
+                                "' has neither a closed form nor a reachable counterpart on the reference side, "
+                                "so nothing could ever compare it");
         }
         if (!s.opnet_pattern.empty() && pattern_selects_everything(s.opnet_pattern))
             return fail(Errc::InvalidArgument,

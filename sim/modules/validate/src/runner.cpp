@@ -17,6 +17,7 @@
 #include <system_error>
 
 #include "case_eth_coax_collisions.hpp"
+#include "case_ospf_convergence.hpp"
 #include "netlab/ethernet/builder.hpp"
 #include "netlab/ethernet/constants.hpp"
 #include "netlab/ethernet/shared.hpp"
@@ -551,6 +552,7 @@ RunnerRegistry builtin_runners() {
     r.add("eth-switched-lan", run_eth_switched_lan);  // src/case_eth_switched_lan.cpp
     r.add("ip-forward-chain", run_ip_forward_chain);
     r.add("udp-app-throughput", run_udp_app_throughput);
+    r.add("ospf-convergence", run_ospf_convergence);
     register_tcp_transfer_runner(r);  // sim/modules/validate/src/case_tcp_transfer.{hpp,cpp}
     r.add("nlm", run_nlm_file);
     r.add("rip-convergence", run_rip_convergence);

@@ -11,14 +11,18 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <algorithm>
+#include <cstdlib>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/reference.hpp"
 
 using namespace netlab;
 using namespace netlab::validate;
+using Catch::Matchers::WithinAbs;
 using Catch::Matchers::WithinRel;
 
 namespace {
@@ -178,9 +182,19 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
             INFO(c.id << " / " << key);
             const ReferenceEntry* e = ref.find(key);
             const bool listed = unprovable.find('"' + key + '"') != std::string::npos;
+            // `StatTarget::no_closed_form` is the same statement made in the case definition, and
+            // one direction of the implication always holds: a flagged statistic must be declared
+            // in the file, or the file is silently short of it. The CONVERSE does not hold and
+            // must not be asserted - `validate()` refuses the flag on a derived statistic or one
+            // with no reference-side pattern, and rip-convergence's four convergence times are
+            // exactly that: derived, captured through the OT routing-table channel rather than a
+            // probe, and genuinely without a closed form. For them the file's declaration is the
+            // only place the statement can live.
+            if (t.no_closed_form) CHECK(listed);
             if (listed) {
                 ++declared_unprovable;
                 CHECK(e == nullptr);
+                CHECK_FALSE(t.comment.empty());
                 continue;
             }
             REQUIRE(e != nullptr);
@@ -194,7 +208,7 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Analytic);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(analytic_files == 10);
+    CHECK(analytic_files == 11);
 }
 
 // A captured reference is only comparable against the window and the run length it was reduced
@@ -234,9 +248,9 @@ TEST_CASE("every shipped captured reference declares the window and run length i
             CHECK(e.samples.size() >= 2);
         }
     }
-    CHECK(captured_files == 7);  // eth-coax-bus-csmacd, eth-coax-collisions, eth-switched-lan,
-                                 // ip-forward-chain, rip-convergence, tcp-transfer and
-                                 // udp-app-throughput
+    CHECK(captured_files == 8);  // eth-coax-bus-csmacd, eth-coax-collisions, eth-switched-lan,
+                                 // ip-forward-chain, ospf-convergence, rip-convergence,
+                                 // tcp-transfer and udp-app-throughput
 }
 
 TEST_CASE("every captured reference says what it was captured from", "[validate][reference]") {
@@ -286,7 +300,49 @@ TEST_CASE("every captured reference says what it was captured from", "[validate]
     // How many cases have been compared against the reference simulator. The count is here so
     // that a capture which quietly disappears from the tree is a failure and not a silent
     // downgrade to "compared against theory only".
-    CHECK(captured == 7);
+    CHECK(captured == 8);
+}
+
+// The third guard on the CAPTURED files, and the one a hand edit cannot survive: they carry the
+// 1:1 claim, the writer is canonical, so a file edited by hand no longer round-trips. It also
+// pins what a captured entry may be: a statistic of the case, reached through a channel the case
+// declares.
+TEST_CASE("the shipped captured reference files are canonical, and every entry belongs to a case",
+          "[validate][reference]") {
+    const CaseCatalogue cat = builtin_cases();
+    std::size_t captured_files = 0;
+    for (const auto& c : cat.all()) {
+        auto bundle = load_reference_bundle(reference_root(), c.id);
+        REQUIRE(bundle.has_value());
+        if (!bundle->opnet) continue;
+        ++captured_files;
+        const auto& ref = *bundle->opnet;
+        INFO(c.id);
+        for (const auto& [stat, entry] : ref.entries) {
+            INFO(c.id << " / " << stat);
+            const StatTarget* t = c.find_stat(stat);
+            REQUIRE(t != nullptr);
+            CHECK_FALSE(t->opnet_unreachable);
+            // Two capture channels exist and a statistic belongs to exactly one of them. The
+            // probe channel: a reference-side pattern, and a value the reference records itself.
+            // The second channel is rip-convergence's OT routing-table report, whose numbers are
+            // a forwarding table and not a series, so the statistics it fills are the case's
+            // DERIVED ones and have no pattern - and then the file has to name that channel, or
+            // nothing in the tree says where those numbers came from.
+            if (t->derived) {
+                CHECK(t->opnet_pattern.empty());
+                INFO("a derived captured statistic needs the file to name its channel");
+                CHECK_FALSE(ref.meta_value("rtable-channel").empty());
+            } else {
+                CHECK_FALSE(t->opnet_pattern.empty());
+            }
+        }
+        // The file is exactly what the writer would produce, so a regenerated file diffs to
+        // nothing and a hand edit does not survive review.
+        const auto path = reference_file(reference_root(), c.id, ReferenceKind::Opnet);
+        CHECK(write_reference(ref) == read_text(path));
+    }
+    CHECK(captured_files == 8);
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {

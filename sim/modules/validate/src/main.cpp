@@ -545,30 +545,47 @@ int cmd_parse_export(const std::vector<std::string>& args) {
         }
     }
     std::vector<ExportDocument> docs;
+    std::size_t without_duration = 0;
     for (const auto& f : files) {
         auto d = load_export(f);
         if (!d) return die(d.error());
+        if (c != nullptr) {
+            // The run length is part of the case, and a staging file is the only place it is
+            // recorded: a capture made at the wrong -duration reduces and compares like a good
+            // one. See check_export_run_duration.
+            if (auto r = check_export_run_duration(d->header, c->duration_s); !r)
+                return die(Error{r.error().code, f.string() + ": " + r.error().message});
+            if (!d->header.has_duration) ++without_duration;
+        }
         docs.push_back(std::move(*d));
     }
+    if (without_duration > 0)
+        std::fprintf(stderr,
+                     "netlab-validate: warning: %zu of %zu staging files declare no '#@duration', so the run length "
+                     "they were produced at cannot be checked against the case's %g s\n",
+                     without_duration, files.size(), c->duration_s);
     auto ref = build_reference(out_case, docs, mappings, window);
     if (!ref) return die(ref.error());
+    // Both capture-time warnings, loud: each one changes what the capture may be said to
+    // establish and nothing in the numbers shows it. They stay in the reference file's own
+    // provenance as well, but the capture is the moment someone can still do something about it.
+    for (const auto& [k, v] : ref->meta)
+        if (k == "lattice-warning" || k == "seed-order-warning")
+            std::fprintf(stderr, "netlab-validate: warning: %s\n", v.c_str());
     // `run_case` refuses to compare against a captured reference whose run length is not the
     // case's, and warns when the file does not say what that length was. `capture-reference`
-    // writes the line because it knows the case; so does this command whenever `--case` names
+    // writes those lines because it knows the case; so does this command whenever `--case` names
     // one, and until 2026-12-10 it did not - a reference re-derived from staging text was
     // therefore permanently less checkable than the same numbers captured directly, which is
-    // backwards, because re-deriving offline after a parser fix is the cheap path. The other two
-    // lines are the rest of the provenance `capture-reference` writes: who produced the file and
-    // which statistics of the case were asked for.
+    // backwards, because re-deriving offline after a parser fix is the cheap path.
+    // `add_case_provenance` is the one definition of what that provenance is (the statistic
+    // selection, the run length and the simulation attributes the scenario needed), shared with
+    // `capture-reference` so the two routes cannot drift apart.
     if (c != nullptr) {
         ref->meta.emplace_back("captured-by", "netlab-validate parse-export");
-        ref->meta.emplace_back("statistic-selection", opnet_statistic_selection(*c));
-        ref->meta.emplace_back("case-duration", std::to_string(c->duration_s) + " s");
+        ref->meta.emplace_back("derived-by", "netlab-validate parse-export --case " + case_id);
+        add_case_provenance(*ref, *c);
     }
-    // The capture-time seed-lattice check. It is written into the file's meta block as well, but
-    // the capture is the moment someone can still do something about it.
-    for (const auto& [k, v] : ref->meta)
-        if (k == "lattice-warning") std::fprintf(stderr, "netlab-validate: WARNING %s\n", v.c_str());
     if (out.empty()) out = reference_file(default_reference_root(), case_id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, out); !r) return die(r.error());
     std::printf("wrote %s (%zu statistics, %zu runs)\n", out.string().c_str(), ref->entries.size(), docs.size());

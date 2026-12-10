@@ -111,6 +111,7 @@ struct NodeSpec {
     double reference_bandwidth = 1e8;
     bool sim_efficiency = false;  // the tests want OSPF to run to the end
     double stop_time = 260.0;
+    double idle_timer = kRoutingActivityIdleTimerDefault;  // Routing Activity Idle Timer (14.5)
     std::string vendor_name;
     std::vector<bool> silent;  // per interface
     bool record_history = true;
@@ -196,6 +197,7 @@ public:
         OspfSetup setup;
         setup.sim_efficiency = spec.sim_efficiency;
         setup.stop_time = spec.stop_time;
+        setup.routing_activity_idle_timer = spec.idle_timer;
         setup.vendor_name = spec.vendor_name;
         setup.record_history = spec.record_history;
         ProcessConfig pc;

@@ -18,6 +18,7 @@ studied for behaviour, names, numbers and orderings only; every line of this mod
 | `formats.hpp` / `formats.cpp` | the five packet formats of §7, their typed views, builders, parsers and the MTU-fit arithmetic |
 | `config.hpp` / `config.cpp` | the attribute tree of §12: exact names, exact defaults, the symbol maps and the auto-cost formula |
 | `stats.hpp` / `stats.cpp` | the statistic names of §14, the "value then 0.0" rate convention and the dimensioned per-process and per-area registration |
+| `convergence.hpp` / `src/convergence.cpp` | the routing-convergence statistics of §14.5: the per-router object, the idle-timer rule that decides when a convergence cycle is over, and the two series it writes |
 | `log.hpp` / `log.cpp` | the notification-log subcategories and limits of §15.1, every message text of §15.2-§15.4, and the per-module `Journal` that also answers the trace-tag predicate |
 | `graph.hpp` / `graph.cpp` | the directed graph and the Dijkstra package of §9.3-§9.5: insertion order throughout, the bidirectionality hook, the equal-cost first-hop vector |
 | `model.hpp` | the data model: `OspfRouter`, `OspfArea`, `OspfInterface`, `OspfNeighbor`, `VirtualLink`, `OspfRteTable` and `OspfModuleData`, plus every operation declared on them |
@@ -189,7 +190,7 @@ paraphrase.
 
 ## 5. Tests
 
-`netlab_ospf_tests`, 141 cases. Three harnesses:
+`netlab_ospf_tests`, 150 cases. Three harnesses:
 
 * `tests/ospffix.hpp` — `in_process(fn)` runs one function inside a real process invocation (the
   packet builders, the statistic writers and every KP need one); `in_process_at(script, until)`
@@ -211,6 +212,14 @@ self-loop state trace (`test_election.cpp`), the two inactivity-timer entry poin
 (`test_timers.cpp`), the virtual-link flood scope (`test_vlink.cpp`) and three further
 determinism scenarios (`test_determinism.cpp`).
 
+`tests/test_convergence_stat.cpp` covers the routing-convergence statistics of §14.5, which the
+`ospf-convergence` validation case needed: the idle-timer rule driven directly (a cycle closing
+one idle timer after the activity time it was given, a later timer never replaced by an earlier
+one, an activity time already in the past, two separated disturbances, the timer value coming from
+the attribute), the two series' sample values and their instants, and on the four-router chain of
+`test_convergence.cpp`: one cycle per router for the bring-up, a second cycle that starts at a
+link failure, and bit-identical numbers over a two-partition run at one and four threads.
+
 Coverage of the 75 acceptance tests of spec §18: 1-10 (`test_packets.cpp`), 11-13 and 44-45
 (`test_graph.cpp`, `test_lsadb.cpp`), 14-20 (`test_election.cpp`), 21-22, 30, 67
 (`test_bringup.cpp`), 23-28, 54 (`test_exchange.cpp`), 31-39, 55 (`test_lsadb.cpp`), 40
@@ -228,9 +237,16 @@ neighbour schedules on reaching Full). All three are in spec §20.
 1. **The `prg_djk` tie order is a documented choice, not a verified fact.** Spec §19.1 item 1 says
    the reference package's order could not be determined. Ours is edge insertion order, asserted
    by a test. Any multipath comparison against a real capture must settle this first.
-2. **Absolute convergence times are untested against the reference simulator.** Every number this
-   module asserts is derived from the sources; the `[needs capture]` items of §18 remain open and
-   belong to the validate module's reference-capture work.
+2. **Absolute convergence times are only partly tested against the reference simulator.** Every
+   number this module asserts was derived from the sources; the validate module's
+   `ospf-convergence` case (`sim/validation/cases/ospf-convergence.md`) now compares, on a
+   four-router single-area topology, the OSPF control traffic a router sends and receives, the
+   re-convergence duration at two routers, and the converged database and routing table. What is
+   still untested against the reference simulator: the bring-up timeline itself (the instant each
+   adjacency reaches Full is not observable in the reference's batch output by any route we
+   trust - it is not a statistic and the notification log has no batch converter), the DR/BDR
+   election on a shared segment, multi-area behaviour and anything with an equal-cost tie. The
+   remaining `[needs capture]` items of §18 are those.
 3. **A type-5 LSA does not cross an area boundary** (spec §20.4). That is what the reference model
    does, and an inter-area external route therefore depends on the router-wide LSA list plus the
    single-LSA external pass at install time. A test for the multi-area external case is not
@@ -259,3 +275,86 @@ neighbour schedules on reaching Full). All three are in spec §20.
    implemented.** When two type-5 LSAs give a destination the same external cost, our port merges
    the two ASBRs' next hops; the reference first prefers the ASBR that is itself cheaper to reach
    and only merges on an exact tie there too (spec §20.8).
+9. **The NETWORK-level convergence statistics are not implemented** (`convergence.cpp`). The
+   reference's routing-convergence package keeps a second object, keyed by the top subnet and
+   shared by every router in the network, and every router's trigger is forwarded to it; it writes
+   `OSPF.Network Convergence Duration (sec)` and `OSPF.Network Convergence Activity` as *global*
+   statistics. One object mutated from every partition is exactly what `sim/CONTRACT.md`'s
+   determinism rule forbids us to copy directly - the same reason the LSA sequence counter is per
+   router here (§3 item 1) - so only the per-router pair exists. For a single-area scenario the
+   per-router pair carries the same information (`sim/validation/cases/ospf-convergence.md`), and
+   the reference scenario's probe list collects the global number too, so the gap is measurable
+   whenever it is wanted - the capture of 2026-12-10 converted only the four compared patterns out
+   of the result container, so the staging text does not hold it and no number for it is claimed
+   here. Closing it needs a partition-safe reduction, not a shared object.
+
+## 7. Issues found against the reference simulator
+
+Numbered, with the measurement behind each one. These are differences between this module and the
+reference model, quantified rather than fixed.
+
+**O-V1. The interface bandwidth is truncated to whole kbit/s on the reference side and not on
+ours.** The reference's IP module reads the connected link's `data rate` in bit/s and stores the
+interface's bandwidth user metric as `(int)(data_rate / 1000)` kbit/s; OSPF then multiplies by
+1000 again before dividing the reference bandwidth by it (spec §5.11, §9.10). Our `ip` module hands
+OSPF the rate in bit/s unchanged. So for a link rate that is **not** a whole number of kbit/s the
+two sides can compute different costs: 1 000 600 bit/s gives the reference
+`floor(1e8 / 1000000) = 100` and us `floor(1e8 / 1000600) = 99`. Every rate of the
+`ospf-convergence` case is a whole number of kbit/s, so the case cannot see it; it is recorded
+here because the smallest scenario that reproduces it is one link with an odd rate, and because
+the fix is one truncation in one place once it is decided which side is right for our product.
+No compared number disagrees today.
+
+**O-V2. The bring-up convergence cycle's duration is quantised to a multiple of the SPF delay on
+the reference side and continuous on ours.** MEASURED 2026-12-10 over the ten seeds of
+`ospf-convergence` on both sides (`sim/validation/cases/ospf-convergence.md`), on the
+`OSPF.Router Convergence Duration` series of r1 and r2 - so twenty (router, seed) pairs each side:
+
+| | reference | ours |
+|---|---|---|
+| the cycle's closing instant | 24.35 .. 34.71 s, a different value in every run | **exactly 30.000000 s in all twenty** |
+| the duration it writes | **25 s in nineteen of twenty**, 15 s in the twentieth (seed 9001, r2) | 20.13 .. 24.91 s, a different value in every run |
+
+(The closing instants, per (router, seed) pair, are r1: 33.9656, 31.1625, 31.4486, 31.7348,
+32.0209, 32.3070, 32.5932, 32.8793, 33.1655, 33.4516 and r2: 31.3358, 24.3498, 32.0289, 34.7080,
+32.3872, 30.0663, 32.7454, 30.4245, 33.1036, 30.7827. An earlier version of this table said
+"30.07 .. 34.71 s", which **excluded the one pair the finding turns on**: the minimum, 24.3498 s,
+is seed 9001 at r2, i.e. exactly the pair whose duration is 15 s and not 25 s. It is also the
+earliest-closing pair and the one with the earliest cycle start, 9.3498 s - a clue to the
+scheduling rule this issue says is still to be measured. Note also that r1's closing instants are
+themselves affine in the seed, for the reason recorded in `sim/docs/validation.md` §12: the
+reference's start draw is.)
+
+The quantity is the first OSPF process start-up after t = 0: every router draws its start from
+`uniform (5, 10)` s, brings two or three adjacencies up, and installs the area's four router-LSAs
+over a stretch of several seconds. The duration is `last activity time + Routing Activity Idle
+Timer - first installation`, and the activity time is the routing table's *next scheduled SPF
+time* (§3, `convergence.cpp`). So what differs is which instant the routing table reports as that
+next SPF time during a cascade of installations:
+
+* theirs lands on a grid: the duration is a whole multiple of the 5 s SPF delay in every run, and
+  the only value other than 25 s is 15 s, which is 25 s less two slots. That is what a schedule
+  anchored on the *first* installation of the cascade and spaced by the SPF Hold Time of 10 s
+  produces - once a calculation is pending, a later installation does not move it.
+* ours closes the cycle at a seed-**independent** instant, which means our last activity time is
+  exactly 25.000 s whatever the seed, while the opening instant follows the random process start.
+  So our duration is `30 - first installation` and varies continuously.
+
+**What this is not.** It is not the SPF delay, the hold time or the idle timer, and it is not the
+closing rule: the *re-convergence* cycle of the same runs - one link failure, a flooded LS Update,
+one SPF - comes out at exactly 5.000 s on both sides in all ten seeds at both routers, to the last
+bit the two arithmetics allow, and that is the number `ospf-convergence` compares. The disagreement
+is confined to a cascade in which several installations are spread over seconds, which is what a
+cold start is and what a single link failure is not.
+
+**Why it is recorded and not fixed.** Deciding it needs the reference's SPF *scheduling* rule
+rather than its convergence rule - which installation anchors the grid, and what the hold time does
+to the next scheduled time - and that is a separate measurement against the `ospf` module's SPF
+timer, not against this case. The smallest scenario it is known to reproduce in is this one with
+the window moved to [0, 60) s; it has **not** been minimised further (a two-router, one-link
+scenario would decide whether a cascade of more than one installation is needed at all, and that
+measurement has not been made). Nothing in our model was changed to make the compared number
+agree. The
+bring-up is deliberately outside the case's window, which is why the case passes while this
+stands, and leaving the window where it is was a decision taken before these numbers were read:
+the case exists to compare one convergence cycle whose cause is known.
