@@ -1193,6 +1193,31 @@ raises about the equivalence band). What follows is fixed from this commit on.
   is a result about the reference simulator and would be written up as one, with the case's
   distributional comparison narrowed to say so.
 
+#### The measurement: `C1` passes, and is the list
+
+Measured immediately after the commit above, 20 runs of 12 s, five draws each
+(`startdraw-C1-pi.txt` beside the probe script). `C2` and `C3` were never run, because the rule
+says the first list that passes is the list:
+
+| router | L1 longest run of equal successive differences (needs < 5) | L2 largest gap (needs <= 0.30) | mean of `u` | sd of `u` |
+|---|---|---|---|---|
+| `r0` | 1 | 0.275 | 0.431 | 0.238 |
+| `r1` | 1 | 0.213 | 0.605 | 0.297 |
+| `r2` | 1 | 0.118 | 0.553 | 0.296 |
+| `r3` | 1 | 0.124 | 0.524 | 0.322 |
+| `r4` | 1 | 0.128 | 0.537 | 0.302 |
+
+No two successive differences agree even once anywhere in the five sequences (the old list had
+runs of eighteen), the worst gap is 0.275 of the support against the old list's 0.45, and all five
+sample standard deviations sit within 12 % of `1/sqrt(12) = 0.2887`, the value a uniform sample
+has. `r1`'s mean is the furthest off 0.5, by 1.63 standard errors. The five routers' draws are now
+the case's twenty reference seeds:
+
+    1415 9265 3589 7932 3846 2643 3832 7950 2884 1971 6939 9375 1058 2097 4944 5923 783 1640 6286 2089
+
+Everything the case reports from this point on - the reference capture, our own 20 runs, and both
+sides of the five convergence-time comparisons - is over that list.
+
 ---
 
 ## 13. Building the comparable scenario BY PROGRAM: the EMA recipe (2026-12-10)
