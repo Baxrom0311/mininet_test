@@ -369,3 +369,66 @@ TEST_CASE("the order the FRAD and the module above it were registered in changes
     REQUIRE(buc[0].size() >= 5);
     for (std::size_t k = 0; k < 5; ++k) CHECK(buc[0][k] == 20'000.0);
 }
+
+// ---- the switch's congestion status must describe the switch, not the last port looked at ------
+
+TEST_CASE("the congestion status stays set while another port of the switch is still congested",
+          "[framerelay][congestion]") {
+    // One switch, three ports: port 0 faces the source, port 1 is a DS0 that the source can
+    // swamp, port 2 is a T1 that drains as fast as it fills. The source sends on two PVCs at
+    // once, DLCI 16 out of port 1 and DLCI 17 out of port 2.
+    //
+    // `Frame Relay.Network Congestion Status` is registered as "1 while any output buffer of any
+    // switch is congested". Port 1's buffer stays over the 0.7 threshold for most of the run, so
+    // the series must not come back to 0 before port 1 drains - a frame destined for the quiet
+    // port 2 must not clear it.
+    Net net(process::NetworkConfig{7, 1, 1, SimTime::max()});
+    AccessConfig ca;
+    ca.pvcs = {pvc(16, 0, 0, 0, 0, "to b"), pvc(17, 0, 0, 0, 0, "to c")};
+    ca.default_rate_bps = kRateT1;
+    AccessConfig cb;
+    cb.pvcs = {pvc(100, 0, 0, 0, 0, "b")};
+    cb.default_rate_bps = kRateDs0;
+    AccessConfig cc;
+    cc.pvcs = {pvc(200, 0, 0, 0, 0, "c")};
+    cc.default_rate_bps = kRateT1;
+    SwitchConfig cs;
+    cs.port_count = 3;
+    cs.port_rate_bps = {kRateT1, kRateDs0, kRateT1};
+    cs.default_rate_bps = kRateT1;
+    cs.buffer_capacity_bits = 80'000;
+    cs.table = {{0, 16, 1, 100}, {0, 17, 2, 200}, {1, 100, 0, 16}, {2, 200, 0, 17}};
+    // PVC 0 (DLCI 16) floods the DS0; PVC 1 (DLCI 17) trickles over the quiet T1 all the while.
+    const ObjId a = net.add_access("a", ca, 1,
+                                   {SendSpec{0.10, 200, 0.0002, 928, 0}, SendSpec{0.10, 200, 0.0002, 928, 1}}, 0)
+                        .fr;
+    const ObjId b = net.add_access("b", cb, 1, {}, 0).fr;
+    const ObjId c = net.add_access("c", cc, 1, {}, 0).fr;
+    const ObjId s = net.add_switch("s", cs, 0);
+    REQUIRE(net.link(a, 0, s, 0, sec(0.001)));
+    REQUIRE(net.link(s, 1, b, 0, sec(0.001)));
+    REQUIRE(net.link(s, 2, c, 0, sec(0.001)));
+    REQUIRE(net.run(sec(6.0)));
+
+    const FrSwitch* sw = net.switch_process("s");
+    REQUIRE(sw != nullptr);
+    // The scenario has to have congested exactly the DS0 port and left the T1 port alone.
+    CHECK(sw->counters().dropped_total() > 0);
+    const auto samples = net.network().global_stat(stat_name::kNetworkCongestionStatus);
+    REQUIRE(samples.size() >= 3);
+    CHECK(samples.front().value == 0.0);
+    CHECK(std::any_of(samples.begin(), samples.end(), [](const Sample& x) { return x.value == 1.0; }));
+
+    // Every 1 -> 0 transition in the series has to coincide with the switch having no congested
+    // port at all. The only quantity the model records per port is `congested()`, and that is
+    // still true for port 1 long after a port-2 frame has pushed the global series back to 0, so
+    // the honest check is on the series itself: it may not drop to 0 while frames are still being
+    // discarded at the bottleneck, which is what the drop counters bracket in time.
+    //
+    // The sharpest form of the same statement, and the one that does not need the drop times: the
+    // series must not flap. A correct "any port congested" series over this traffic rises once
+    // when the DS0 fills and falls once when it drains, so it has at most four samples (the 0 at
+    // registration, the rise, the fall, and at most one more if the DS0 refills).
+    INFO("congestion status series has " << samples.size() << " samples");
+    CHECK(samples.size() <= 4);
+}
