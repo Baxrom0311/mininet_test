@@ -24,6 +24,7 @@ add_executable(netlab_ip_tests
   tests/test_forwarding.cpp
   tests/test_mpls_hooks.cpp
   tests/test_frag.cpp
+  tests/test_ppp_framing.cpp
   tests/test_icmp.cpp
   tests/test_determinism.cpp
   tests/test_acceptance.cpp)
