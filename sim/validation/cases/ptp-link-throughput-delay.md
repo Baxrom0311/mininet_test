@@ -198,3 +198,114 @@ carry exactly the provenance block it writes.
   packets/sec forms. The packet rates are compared, and the bit rate is compared on the link,
   which is where the packet size enters the result; adding the bits/sec forms to our behaviours
   would be a netmodel change made to serve a comparison, which is the wrong order.
+
+## The seven numbers, and the verdict
+
+Ten seeds on each side, the same list in the same order, so the samples are paired; window
+`[10.005, 100.005)` s; the reference side through `-probe NLPTP-link1` with no simulation
+attribute at all, because this scenario has no routing protocol, no application and no default
+that reaches a compared number.
+
+| statistic | reduction | theory | them | us | difference | band | verdict |
+|---|---|---|---|---|---|---|---|
+| `l1` `point-to-point.throughput (bits/sec) -->` | sum/time | 100000 | 100000 | 100000 | 0 | 1e-4 | pass |
+| `l1` `point-to-point.throughput (packets/sec) -->` | sum/time | 100 | 100 | 100 | 0 | 1e-6 | pass |
+| `l1` `point-to-point.utilization -->` | time-average | 10 | 10.000000000012609 | 10.000000000001512 | -1.1097e-11 | 1e-6 | pass |
+| `r1.sink` `Traffic Sink.End-to-End Delay (seconds)` | mean | 0.003 | 0.0030000000000001133 | 0.003000000000000101 | -1.2143e-17 s | 3e-14 s | pass |
+| `r1.sink` `Traffic Sink.End-to-End Delay (seconds)` | max | 0.003 | 0.00300000000000011 | 0.003 | -1.0972e-16 s | 3e-14 s | pass |
+| `r1.sink` `Traffic Sink.Traffic Received (packets/sec)` | sum/time | 100 | 100 | 100 | 0 | 1e-6 | pass |
+| `s1.src` `Traffic Source.Traffic Sent (packets/sec)` | sum/time | 100 | 100 | 100 | 0 | 1e-6 | pass |
+
+`theory` is the closed form, `them` the capture, `us` what our own simulator prints
+(`netlab-validate run-stats ptp-link-throughput-delay --seed 1415`, over the same window);
+`difference` is ours minus theirs, which is what the harness reports. Every statistic has a closed
+form, so `meta no-closed-form` is empty and `no_closed_form()` has no entry for this case -
+`tests/test_cases.cpp` recomputes all seven from the case's own parameters, independently of both
+reference files.
+
+`summary: 7 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`.
+
+**Four of the seven are exactly equal as doubles on both sides.** That is not luck: each is a sum
+of identical integers divided by the same window length, and 9e6, 9000 and 90 are all exact in
+binary.
+
+### How many independent quantities are really compared: four, not seven
+
+* the link's bit rate and its packet rate are the same 9000 transmissions counted twice, once
+  weighted by 1000 bits. They differ only if the packet size differs, which is worth one of the
+  two;
+* the sink's delivered packet rate is the same 9000 packets a third time, at the other end of the
+  link. It adds the claim that nothing was lost, duplicated or reordered on the way, which neither
+  link statistic can make;
+* the generator's offered packet rate is the fourth count, before the link. Together with the
+  delivered rate it is the losslessness statement; on its own it is the control that says the two
+  scenarios are driven identically;
+* the utilization is the only compared number that depends on the link's **data rate**. The three
+  packet counts would be unchanged by a link ten times faster or slower; the utilization would move
+  by the same factor. It is therefore the only direct test of the transmission-delay stage, and the
+  reason it is in the list;
+* the two delay reductions are the propagation stage plus the transmission stage again, in
+  absolute time rather than as a fraction. The mean and the max are the same number here because
+  every sample is the same; they are both compared so that a *future* difference in one packet
+  cannot hide in the mean.
+
+So the case tests four things: the packet count, the losslessness, the data rate and the
+end-to-end time. The three redundant comparisons are kept because each would move under a
+different kind of defect, and a redundancy that costs nothing is cheap insurance.
+
+### The bands, argued
+
+* **The two rates and the two packet-rate controls**: `absolute = 1e-6, relative = 1e-9`, i.e. an
+  effective 1e-4 bits/s on a 100000 bits/s number and 1e-6 on a 100 packets/s one. Both sides are
+  exactly equal, so any band would do; these are the suite's standing numerical bands for a rate
+  whose sum is exact in binary, and the measured difference of 0 is what justifies keeping them
+  that tight.
+* **The utilization**: `absolute = 1e-6` percentage points, no relative term. The measured
+  difference is 1.11e-11, which comes from the two sides' time grids and nothing else - ours lands
+  every instant on the picosecond grid and converts once, theirs carries each absolute instant as
+  a double, and a time average integrates those instants rather than reducing them one at a time.
+  The band sits about 900x above that noise and about 1000x **below** the smallest difference that
+  could mean anything: one packet's worth of busy time is 1 ms in 90 s, which is 1.11e-3
+  percentage points. A band between the noise and the smallest real effect, by three orders either
+  way.
+* **The two delays**: `absolute = 3e-14` s, no relative term, and it is the arithmetic rather than
+  the margin the capture happened to leave. Both sides form a delay as the difference of two
+  absolute simulation times held as doubles, so one sample carries up to `ulp(t)` of rounding and
+  the difference of two window means at most `2 * ulp(duration_s)` = 2.9e-14 s for a 100.005 s
+  run. `tests/test_cases.cpp` pins this against the case's own `duration_s`, so lengthening the run
+  without widening the band is a build failure. There is deliberately no relative term: the noise
+  is `ulp(TIME)` and has nothing to do with how big the delay is.
+
+The measured differences are 1.2e-17 s and 1.1e-16 s - three orders inside the band - and they have
+the shape the band was sized for. Our own mean, 0.003000000000000101, is **larger than our own
+max**, 0.003, which looks wrong and is not: every one of our 9000 samples is the same double, and
+summing 9000 of them drifts the sum by 9.1e-13, which is 1.0e-16 in the mean. The reference's
+samples are not all one double - its minimum over the run is 1.7e-15 s below 3 ms and its maximum
+1.1e-16 s above - which is the same double-grid artefact seen from the other side.
+
+### Determinism
+
+Both sides are deterministic, and that is measured rather than asserted:
+
+* the reference executes **60,005 events in every one of the ten runs**, and the six exported
+  series are byte-identical across the whole seed list;
+* our side reports `sd = 0` on every one of the seven comparisons over the same ten seeds, and the
+  case runs on 2 partitions and 2 threads in the suite, so the gate exercises the parallel engine;
+  `netlab-validate determinism` checks seven partition/thread configurations, and the four-pair
+  variant of this case is what gives the partitioner something real to cut.
+
+### What agrees beyond the reduced numbers
+
+The series were compared in shape, not only in their reductions:
+
+* the sink's delay series carries one sample per packet at `k * 10 ms + 3 ms` on both sides, with
+  the same count (10000 over the run, 9000 in the window);
+* the link's `utilization` carries 100 at each transmission start and 0 at each end on both sides,
+  at the same instants;
+* the link's `throughput` does **not** have the same shape - see issue N-V1 - and the capture is
+  what measured that;
+* the reference's local vectors each begin with one row at `t = 0` (0 for a rate, `Undefined` for
+  a delay) and end with a `Vector end` terminator at `t = duration`; the declared
+  `Number of values` counts both, which is why a 10000-packet run declares 20002 values for a
+  rate. The harness's export parser already knew this from earlier cases and the counts above are
+  after it has dropped them.
