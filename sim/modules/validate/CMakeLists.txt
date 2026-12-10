@@ -126,6 +126,13 @@ add_test(NAME netlab_validate_suite
 # not a regression, and it is deliberately not fixed - fixing a model so that a comparison looks
 # better is what this harness exists to prevent.
 #
+# The outcome was INDEPENDENTLY AUDITED on 2026-12-10 - statistic pairing, scenario correspondence
+# against the generator that built the reference scenario, window and estimator, the parse of the
+# capture (re-derived by hand from raw series re-exported from the reference simulator), the seed
+# lattice, and the explanation in our own code. The five failures are real differences between the
+# two Ethernet models and not artefacts of the case; the audit is section 10 of
+# sim/validation/cases/eth-coax-collisions.md, and the line below is unchanged because of it.
+#
 # So this test does not demand success; it demands THAT EXACT OUTCOME, through the report's own
 # summary line, which is byte-stable for a given result. Any movement - a fix that makes the five
 # failures pass, a regression that breaks one of the four passes, a band quietly widened - changes

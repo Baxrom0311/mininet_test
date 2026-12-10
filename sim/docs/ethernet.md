@@ -638,11 +638,32 @@ all correct. What is wrong is narrower than any of them.
 #### The cause
 
 A deferring station is released by its own deference-off self interrupt, one interframe gap after
-the carrier left its tap. The other station's carrier is signalled to it through the medium's
-per-tap busy statistic wire **with no propagation delay**, so when the carrier arrives at exactly
-the instant the deference expires, both events carry the same simulation time and our event order -
-`(time, priority, source module, sequence)` - decides which wins. The carrier wins, the station
-defers again, and the collision never happens.
+the carrier left its tap. When the other station's carrier reaches that tap at **exactly** the
+instant the deference expires, the two events carry the same simulation time and our event order -
+`(time, priority, source module, sequence)` - decides which wins. Every one of these modules runs
+at priority 0, so the tie falls through to the source module, and the medium is created before any
+station: the carrier wins, the deference process clears its own pending release, the station defers
+again, and the collision never happens.
+
+**It is the tie and nothing else. Corrected 2026-12-10 by the independent audit of the case**: an
+earlier wording of this issue said the carrier was signalled "with no propagation delay", and that
+is false. `BusMedium` schedules each tap's carrier-on and carrier-off boundary at `now + |tap
+offset difference|`, so carrier sense really is delayed by the tap-to-tap distance; what has no
+delay is the statistic wire from the medium to the deference process once the carrier has already
+arrived at that tap, which is correct, because a tap's own carrier state cannot lag itself. Both
+halves are now measured rather than asserted, in
+`sim/modules/validate/tests/test_case_eth_coax_collisions.cpp`:
+
+* *the medium delays carrier sense by the tap-to-tap distance* - two stations 20 us of cable apart,
+  the second firing 10 us into the first one's frame, collide on almost every period; the same
+  scenario with both taps in the same place never collides, because then the carrier IS there the
+  moment it is emitted. A model that signalled instantly would show zero collisions in both;
+* *the suppressed station defers through the whole frame it should have collided with* - in the
+  three-station "between" geometry the suppressed station's deference intervals are exactly
+  `2F + 2g = 1660.8 us` once per period, not the `F + g = 830.4 us` a correct release would give.
+  So it does sense the second carrier, at the tie instant, and defers a second time. "It never
+  senses the carrier" would have produced the same zero collisions and a different interval, and
+  that reading is what this test rules out.
 
 Two geometries reach that tie, and neither is exotic:
 
@@ -654,16 +675,37 @@ Two geometries reach that tie, and neither is exotic:
   is released at `d(Z,Y) + IFS`. The two instants are equal precisely when
   `d(Z,Y) = d(Z,X) + d(X,Y)`, which on a line is every pair on the same side of Z.
 
-With six taps in a line that is a large share of the deferring pairs, which is the order of
-magnitude the capture measured.
+With six taps in a line that is a large share of the deferring pairs, and the share is countable.
+Take the probed station, tap 2 of six: for each transmitter Z and each other deferring station X,
+tap 2 collides with X only if Z lies strictly between them or if the two are equidistant from Z.
+Enumerating the 5 x 4 = 20 (Z, X) pairs gives 4 that collide - Z = 1 with X = 0, Z = 3 with
+X = 4 or 5, Z = 4 with X = 5 - so **our model can collide on 20 % of the deferring pairs a correct
+one would.** Against the capture:
 
-What the model should do instead: a station cannot sense a carrier that has not reached it, and at
-the instant it does reach it both stations are already transmitting - in 802.3 the collision is the
-defining event of that instant, not something a tie-break may avoid. The fix is a strict ordering
-rule: a carrier that appears at exactly the instant a station's deference expires must not suppress
-that station's transmission. It belongs in `eth_defer_v2` / `EthernetMac`'s DEF_WAIT handling (or
-in the medium's busy signalling, which could carry the per-tap propagation delay the reception
-boundaries already carry), with the ethernet module's own tests.
+| offered load | reference collisions per offered frame | 20 % of it | ours, measured |
+|---|---|---|---|
+| 29.7 % | 0.147 | 0.029 | **0.022** |
+| 69.2 % | 1.082 | 0.216 | **0.168** |
+
+One geometric mechanism, counted from the tap positions alone, predicts the whole factor
+at both operating points to within 1.3x - and it predicts it from ABOVE, which is the right
+direction for a count that assumes exactly two deferring stations when three or more sometimes
+defer together. It also puts the reference's own rate where first principles put it: at the light
+point a frame finds the medium busy with probability about 0.297, another of the five stations
+arrives during that frame with probability `1 - (1 - 820.8 us / 16.8 ms)^5 = 0.222`, and a forced
+two-station event costs 1.64 collisions, which gives 0.108 collisions per frame against the 0.147
+measured on the reference side and the 0.022 measured on ours. So the reference is in the right
+place for a 1-persistent CSMA/CD segment and we are a factor of five to seven below it, for the
+reason above.
+
+What the model should do instead: at the instant the carrier reaches the tap, both stations are
+already transmitting - in 802.3 the collision is the defining event of that instant, not something
+a tie-break may avoid. The fix is a strict ordering rule and nothing more: a carrier that appears
+at exactly the instant a station's deference expires must not suppress that station's transmission.
+It belongs in `eth_defer_v2` / `EthernetMac`'s DEF_WAIT handling - the natural shape is for the
+deference process to let an already-due release win over a carrier arriving at the same timestamp,
+rather than clearing its own pending self interrupt unconditionally - with the ethernet module's
+own tests. Nothing needs to change in the medium: its boundaries already carry the geometry.
 
 #### Why it is not fixed here
 
@@ -676,6 +718,27 @@ the fix is the ethernet module's work, under its own test suite, and it should b
 Expect the fix to move more than the collision counter. Collisions lengthen busy periods, which
 makes further stations defer, which produces further collisions, so the frame delay at the loaded
 point - 2.6x apart today - is downstream of the same cause.
+
+#### What the independent audit of the case changed (2026-12-10)
+
+`sim/validation/cases/eth-coax-collisions.md` section 10 is the audit; what it changed here is the
+**stated cause** (the "no propagation delay" sentence above, now corrected and measured both ways)
+and nothing about the magnitude. Two of its findings are worth repeating in this document:
+
+* the two statistics that fail hardest are **not independent evidence**. On each side the collision
+  count equals the frames offered times the excess of the attempts per frame over 1, to within half
+  a percent on all four measurements - 0.1469 x 1495 = 219.6 against 219.75, 1.0822 x 3466 = 3751
+  against 3751.75 on the reference side (its two collision counts corrected for the edge artefacts
+  below); 0.0222 x 1492 = 33.1 against 33.2 and 0.1678 x 3470 = 582.3
+  against 582.1 on ours. They are two readings of one quantity, and that is exactly why their
+  agreeing with each other on each side is a *check on the pairing* rather than a second
+  disagreement: whatever "Collision Count" means on the reference side, it is counting the same
+  retransmissions its own attempts statistic counts, and so is ours;
+* the reference-side collision counts in the table above are each **two too high** (221.75 should
+  be about 219.75 and 3753.75 about 3751.75), because the summary export's element count includes
+  the converter's own "Vector end" row and the clip also pulls in the one collision sample
+  immediately before the window. Measured on seed 1: 196 in the file, 194 inside [5, 30) s. It is
+  1.0 % and 0.05 % on a disagreement of 85 %.
 
 ### Issue E-V9 (open, OURS): our bus LINK throughput counts transmissions, theirs counts accepted receptions
 
