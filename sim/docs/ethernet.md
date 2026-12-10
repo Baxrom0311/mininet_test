@@ -687,7 +687,7 @@ one would.** Against the capture:
 | 29.7 % | 0.147 | 0.029 | **0.022** |
 | 69.2 % | 1.082 | 0.216 | **0.168** |
 
-One geometric mechanism, counted without reference to either simulator, predicts the whole factor
+One geometric mechanism, counted from the tap positions alone, predicts the whole factor
 at both operating points to within 1.3x - and it predicts it from ABOVE, which is the right
 direction for a count that assumes exactly two deferring stations when three or more sometimes
 defer together. It also puts the reference's own rate where first principles put it: at the light
@@ -698,13 +698,14 @@ measured on the reference side and the 0.022 measured on ours. So the reference 
 place for a 1-persistent CSMA/CD segment and we are a factor of five to seven below it, for the
 reason above.
 
-What the model should do instead: a station cannot sense a carrier that has not reached it, and at
-the instant it does reach it both stations are already transmitting - in 802.3 the collision is the
-defining event of that instant, not something a tie-break may avoid. The fix is a strict ordering
-rule: a carrier that appears at exactly the instant a station's deference expires must not suppress
-that station's transmission. It belongs in `eth_defer_v2` / `EthernetMac`'s DEF_WAIT handling (or
-in the medium's busy signalling, which could carry the per-tap propagation delay the reception
-boundaries already carry), with the ethernet module's own tests.
+What the model should do instead: at the instant the carrier reaches the tap, both stations are
+already transmitting - in 802.3 the collision is the defining event of that instant, not something
+a tie-break may avoid. The fix is a strict ordering rule and nothing more: a carrier that appears
+at exactly the instant a station's deference expires must not suppress that station's transmission.
+It belongs in `eth_defer_v2` / `EthernetMac`'s DEF_WAIT handling - the natural shape is for the
+deference process to let an already-due release win over a carrier arriving at the same timestamp,
+rather than clearing its own pending self interrupt unconditionally - with the ethernet module's
+own tests. Nothing needs to change in the medium: its boundaries already carry the geometry.
 
 #### Why it is not fixed here
 
