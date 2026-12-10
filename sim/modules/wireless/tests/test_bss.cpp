@@ -130,7 +130,7 @@ TEST_CASE("stations associate with the access point and relay through it", "[wir
                                           .margin(4.0));
 }
 
-TEST_CASE("an ad-hoc station ignores a BSS it is not a member of", "[wireless][bss]") {
+TEST_CASE("a station takes traffic only from its own BSS", "[wireless][bss]") {
     // Two BSSs on the same channel, in range of each other. A station must take traffic only
     // from its own BSS: the BSS identifier is in the frame and the MAC checks it.
     Scenario s;

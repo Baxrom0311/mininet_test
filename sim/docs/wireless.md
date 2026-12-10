@@ -333,6 +333,12 @@ Stated as plainly as what is.
   nothing reads. No terrain, no diffraction, no multipath, no fading, no shadowing - the path loss
   is free space and nothing else.
 * **One radio medium per network**, and every radio node in its partition (section 5).
+* **An access point relays only over the air.** A data frame whose final address (address 3) is
+  not the access point itself is put back on the air for that address, whatever it is. There is
+  no portal: a frame for a station that is not in this BSS is not handed up to the access
+  point's own higher layer to be bridged or routed, it is transmitted and then dropped when
+  nothing acknowledges it. An access point that has to reach a wired network needs that path,
+  and it is not here.
 * **No CLI or model-file support.** A wireless scenario has to be built in C++ through
   `WlanBuilder`. There is no `.nlm` node-model support and no CLI verb, so the module cannot yet
   be driven from a scenario file like the `ethernet` or `ip` modules can.
@@ -492,5 +498,8 @@ whose results looked wrong and going back to check.
     exists elsewhere in this FSM and look for it; the guards that exist now are
     `transmitting_`, `backoff_pending_` and `backoff_frozen_`, and anything added to an enter
     executive needs the same treatment.
-12. **A collision costs the ACK timeout plus an EIFS here.** Correct per the standard, more than
+12. **An access point has no portal** (section 8): everything it relays goes back over the air,
+    so a BSS cannot be bridged to a wired segment. This is the next thing to build if the module
+    is to carry a realistic enterprise topology.
+13. **A collision costs the ACK timeout plus an EIFS here.** Correct per the standard, more than
     Bianchi charges, and unverified against the reference.
