@@ -35,8 +35,8 @@ would be replaced by `ModelKind::Nlm` and a path.
 | `payload_bits` | 1000 | above the 512-bit minimum frame, so no padding is involved and the frame on the wire is exactly `payload + 208` bits. |
 | `interval_s` | 0.01 | 100 packets/s per station, 400 frames/s on the segment - 4.8 % of the medium. More importantly `interval / stations` = 2.5 ms per slot, against 120.8 us of frame, 0.75 us of segment span and 9.6 us of interframe gap. |
 | `start_s` | 0.1 | the first frame leaves after the model has settled; station *i* starts one slot later than station *i-1*, which is what staggers the streams. |
-| `duration_s` / `warmup_s` | 100 / 10 | the measurement window [10, 100) s holds 36000 frames, which is plenty for an exact quantity; the warm-up only has to clear the start transient. |
-| `seeds` | 5001-5003 | the operating point is deterministic, so three seeds are there to *prove* that (they come out bit-identical) rather than to average anything - the same reason the point-to-point case uses three. |
+| `duration_s` / `warmup_s` | 100 / 10 | the measurement window [10, 100) s holds 36000 frames, which is plenty for an exact quantity; the warm-up only has to clear the start transient. It also puts a write exactly on the window edge, which this case documents as a known weakness rather than fixes - `sim/docs/validation.md` section 6, "The window edge", and the comment next to `warmup_s`. A case written after this one offsets both ends (10.005 / 100.005). |
+| `seeds` | 1, 9001, 17001, ..., 73001 | ten widely separated seeds, the same list on both sides so the replications are paired. The operating point is deterministic, so they are there to *prove* that (all ten come out bit-identical on each side) rather than to average anything; separated rather than consecutive because the reference simulator's seed stream was checked for an ordering effect on 2026-12-10 (`sim/docs/validation.md` section 12) and this is the form that check settled on. |
 | `partitions` / `threads` | 1 / 1 | a bus medium and its taps share state and must share a partition, so this case is single-partition by construction, and the runner reports that (`RunOutcome::partitions` = 1) instead of silently dropping the requested count. `netlab-validate determinism` asks for seven configurations and reports the four that can actually differ: **one partition at 1/2/4/8 threads**, with identical numbers in all four. It cannot report partition coverage for this case, because there is none to have. |
 
 ## Why this operating point and not a loaded one
@@ -60,8 +60,8 @@ through a parameter edit while the analytic reference quietly stays the same.
 To reach the loaded point later: lower `interval_s` towards `stations * frame_time` (about 0.5 ms
 for these parameters). `Ethcoax.Collision Count` and `Ethcoax.Transmission Attempts` become the
 interesting numbers; both are *local* statistics on the reference side, so that case is captured
-through the probe route (`-probe <name>`, `sim/docs/ethernet.md` issue E-V2) rather than through
-`-record_gstats TRUE`.
+through the probe route (`-probe <name>`) rather than through `-record_gstats TRUE` - which is
+the route this case already uses for three of its four numbers.
 
 ## The four numbers
 
@@ -73,53 +73,79 @@ through the probe route (`-probe <name>`, `sim/docs/ethernet.md` issue E-V2) rat
 | `s0.mac` `Ethcoax.Transmission Attempts` | mean | 1 | the test of the collision-free claim above rather than an assumption about it: any overlap would push it above 1. |
 
 `sim/modules/validate/tests/test_cases.cpp` recomputes all four from the parameters, so the
-checked-in `analytic.ref` cannot drift away from the derivation.
+checked-in `analytic.ref` cannot drift away from the derivation - and since 2026-12-10 it also
+pins the **captured** file to the case's own seed list, to the probe route and to these same closed
+forms per seed, so a renamed or emptied `opnet.ref` cannot silently fall back to theory. The one
+band that is not trivially tight, the delay's, is pinned to `2 * ulp(duration_s)` there too.
 
-## The reference side
+## The reference side: CAPTURED (2026-12-10)
 
-All four can be captured, by two different routes (measured 2026-12-10; the first version of this
-file said only the delay could be, because `-probe` was believed to abort the run):
+All four numbers are captured from the reference simulator, from ten runs of a scenario that
+exists on its side, and all four agree. The measured table, the band argument and the one real
+modelling difference the capture found are in `sim/docs/validation.md` section 6 and
+`sim/docs/ethernet.md` section 7; `sim/validation/reference/eth-coax-bus-csmacd/opnet.ref` holds
+the numbers and their provenance.
 
-* `Ethcoax.Delay (sec)` is registered both locally and globally by the installed coax MAC, so
-  `-record_gstats TRUE` collects it under the bare name `Ethcoax.Delay (sec)`;
-* the other three are `OPC_STAT_LOCAL` only, and the probe route collects them under
-  `<network>.<node>.Ethcoax.<statistic>` - which is where their patterns come from.
+How each one is reached:
 
-One caveat is open: the one probe-collected vector read end to end was a bucket grid (a value every
-3 s, empty buckets printed `Undefined`) rather than the raw sample series, so whether these three
-reductions apply unchanged on the reference side depends on the probe's capture mode. See
-`sim/docs/ethernet.md` issue E-V2 and `sim/docs/validation.md` section 12.
+* `Ethcoax.Delay (sec)` is the one **global** statistic the installed coax MAC registers, and it
+  appears in an export under the bare hierarchical name `Ethcoax.Delay (sec)` with no node path -
+  on the probe route as well as under `-record_gstats TRUE`;
+* the other three are registered **locally** only, and the probe route reaches them. MEASURED: a
+  probe-collected local statistic is named `<subnet>.<node>.<module>.<group>.<statistic>` when the
+  probe names a module, so the patterns carry `.mac.` -
+  `...s0.mac.Ethcoax.Load (bits/sec)`, `...s1.mac.Ethcoax.Traffic Received (bits/sec)`,
+  `...s0.mac.Ethcoax.Transmission Attempts`. The first three patterns were written without the
+  module and matched **nothing**; the harness said which pattern came back empty rather than
+  yielding a silent zero, and that cost one capture.
 
-### The scenario to build
+The bucket-grid caveat this section used to carry is **withdrawn**. The 101-point grid read on
+2026-12-10 was the shipped probe file's own `capture mode` (`bucket/default total/time average`),
+not a property of the probe route: `capture mode "normal"`, which our own probe list sets on every
+probe, records every sample. So the three reductions are the same arithmetic on both sides.
 
-None of the shipped example scenarios can stand in for this one (issue E-V1). Measured 2026-12-10:
-the example-network directory holds **398** `<project>-<scenario>.nt.m` files, not one of which
-uses `ethcoax_station`, `bursty_source` or the `Eth_Coax` link model; the only one that uses the
-coax station models at all drives them from the application/profile framework; and the eight that
-do drive plain
-`ethernet_station`/`ethernet_station_adv` nodes from the raw traffic generator put them on 10BaseT
-links into hubs and switches, which is a different MAC, a different statistic group and no tap
-geometry. So the scenario has to be built once, in the GUI, inside the VM:
+### The scenario, and how it is rebuilt
 
-1. a new project and scenario, empty, office scale, with the ethcoax technology enabled;
-2. Topology -> Rapid Configuration -> **Bus**, node model `ethcoax_station`, bus link model
-   `Eth_Coax`, 4 nodes;
-3. the bus link's per-length `delay` set so that two adjacent taps are 250 ns apart (the bus
-   pipeline computes propagation as the per-unit delay times the tap distance, so the geometry on
-   the canvas matters);
-4. each station's `Traffic Generation Parameters` set to a constant 0.01 s interarrival of
-   constant 1000-bit packets, with `Start Time` staggered 0.1, 0.1025, 0.105, 0.1075 s - one edit
-   applied to the selection, then four start times;
-5. each station's `Lowest`/`Highest Destination Address` pinned to its neighbour's address
-   (0 -> 1, 1 -> 2, 2 -> 3, 3 -> 2), so every frame travels exactly one tap spacing;
-6. save, and copy the project into the directory the simulator's `mod_dirs` points at.
+None of the shipped example scenarios can stand in for this one (issue E-V1, `sim/docs/ethernet.md`).
+Measured 2026-12-10: the example-network directory holds **398** `<project>-<scenario>.nt.m` files,
+not one of which uses `ethcoax_station`, `bursty_source` or the `Eth_Coax` link model; the only one
+that uses the coax station models at all drives them from the application/profile framework; and
+the eight that drive plain `ethernet_station`/`ethernet_station_adv` nodes from the raw traffic
+generator put them on 10BaseT links into hubs and switches - a different MAC, a different statistic
+group and no tap geometry.
 
-Then set the case's `opnet_scenario` to `<project>-<scenario>` and run
-`netlab-validate capture-reference eth-coax-bus-csmacd`. That writes
-`sim/validation/reference/eth-coax-bus-csmacd/opnet.ref`, which takes precedence over
-`analytic.ref` for the frame delay automatically; nothing else has to change.
+It is **not** built in the GUI. It is written as a program: `nlcoax.em.c`, outside this repository
+with the reference tooling in `~/netlab-oracles/opnet/ema/`, writes both the network model and its
+probe list straight into the simulator's model directory. The recipe is `sim/docs/validation.md`
+section 13 and the case's own `opnet_note`; what the scenario *is*, numerically, is:
+
+* a fixed subnet whose grid unit is **metres**, four `nl_ethcoax_station` nodes at x = 0, 50, 100,
+  150 m on one `eth_coax` bus link at 10 Mbit/s whose `delay` is 5e-9 s/m, so two adjacent taps
+  are 250 ns apart - the case's `tap_delay_s`; one `eth_tap` per node;
+* per node `Lowest` = `Highest Destination Address` = the neighbour's index (0->1, 1->2, 2->3,
+  3->2), so every frame travels exactly one tap spacing;
+* per node `Traffic Generation Parameters`: Start Time `constant (0.1 + 0.0025 i)`, ON State Time
+  `constant (1e+06)`, OFF State Time `constant (0)`, Interarrival Time `constant (0.01)` and
+  **Packet Size `constant (125)` - which is 125 BYTES**. That unit is the trap of this whole case:
+  the station model's own documentation calls the field a length in bits, and a `Packet Size` of
+  1000 produces an 8208-bit frame, not this case's 1208-bit one. 125 bytes = the 1000-bit payload.
+  (`nlcoax.em.c` now takes the payload in **bits** on its command line and converts, so the case's
+  own `payload_bits` can be passed verbatim; its README records the invocation.)
+* a probe list of the same base name, every probe with `capture mode "normal"`.
+
+Two things on the reference side had to be repaired or worked around, both recorded in
+`sim/docs/ethernet.md` (E-V4) and in `opnet_note`: the installed `sink` process model is damaged,
+so the scenario uses a repaired **copy** of it (`nl_sink`, and `nl_ethcoax_station` =
+`ethcoax_station_adv` pointed at it) and the installation is never written to; and the byte-valued
+`Packet Size` above.
+
+Re-deriving the numbers needs no VM: `netlab-validate parse-export --case eth-coax-bus-csmacd
+--out <file> <the ten staging files>` reproduces every `value` and `sample` line of the checked-in
+`opnet.ref` exactly, so a parser fix is re-applied to the old capture for free. A fresh capture is
+`netlab-validate capture-reference eth-coax-bus-csmacd`.
 
 The station's own documentation describes its generator as exponentially distributed
-interarrivals, so a *constant* interarrival has to be set explicitly rather than relied on - which
-is worth checking in the first capture, because a mean delay of 121.05 us against an exponential
-offered process would not be exact and the case would come out inconclusive rather than failing.
+interarrivals, so a *constant* interarrival had to be set explicitly rather than relied on. The
+capture confirms it was: a mean delay of exactly 1.2105e-4 s to 17 digits is only possible with a
+constant offered process and a free medium - with an exponential one the case would have come out
+inconclusive rather than failing.

@@ -1,4 +1,4 @@
-# NetLab sim — session handoff (2026-12-09)
+# NetLab sim — session handoff (2026-12-10)
 
 Read this first when continuing the project in a new Claude Code session (the work moved
 from the owner's Mac to the server `user@100.73.187.66`, repo clone `~/netlab`).
@@ -123,34 +123,162 @@ output instead of against help text. What came out of it:
   whenever n*x is not exactly representable), which silently moved a deterministic quantity off
   the exact branch of the verdict rule onto a meaningless t-test. Fixed.
 
-**Still nothing is validated against the reference simulator**, and the reason is no longer the VM.
-It is that none of the **398** shipped example scenarios can be reproduced with today's modules
+**Superseded by the 2026-12-10 section below: one case IS now validated against the reference
+simulator.** Kept because it records the search that justified building a scenario at all. What it
+said: nothing was validated, the reason was no longer the VM, and that reason was
+that none of the **398** shipped example scenarios can be reproduced with today's modules
 (measured 2026-12-10: none uses `ethcoax_station` or `bursty_source`; the one that uses the coax
 station models drives them from the application/profile framework; the eight with raw generators
 sit on hubs and switches, not a coax bus), and no scenario of ours exists on its side. That is
 issue E-V1 in `sim/docs/ethernet.md`, and it is now the **only** one of the three: E-V2 ("only
 global statistics can be captured") and E-V3 ("`-probe` aborts the run") were measured wrong on
 2026-12-10 and are withdrawn - `-probe` takes a result-set *name*, not a path, and it reaches local
-statistics under `<network>.<node>.<group>.<statistic>`.
+statistics. (Their name was read as `<network>.<node>.<group>.<statistic>` here; that is the
+composition only when the probe names no module, as the shipped probe files do. With a module
+named it is `<subnet>.<node>.<module>.<group>.<statistic>` - see the 2026-12-10 section below.)
 
 Captured oracles live outside the repository in `~/netlab-oracles/opnet/`
 (`first-capture/`, `coax-lan-10seeds/` with its ten staging files and the reference file built from
 them). Nothing of the reference simulator is in the repo.
 
+## Status (2026-12-10, branch `sim/ema-reference`)
+
+**The project has its first real comparison against the reference simulator, and it passes.**
+`eth-coax-bus-csmacd` now has an `opnet.ref` built from ten runs of a scenario that exists on the
+reference side, and all four of its statistics agree:
+
+| statistic | reference | ours | difference |
+|---|---|---|---|
+| `Ethcoax.Delay (sec)` mean | 0.00012105000000066155 s | 0.00012104999999996998 s | 6.9e-16 s (-5.7e-12 relative), band 3e-14 |
+| `s0.mac Ethcoax.Load (bits/sec)` sum/time | 100000 | 100000 | bit-identical |
+| `s1.mac Ethcoax.Traffic Received (bits/sec)` sum/time | 100000 | 100000 | bit-identical |
+| `s0.mac Ethcoax.Transmission Attempts` mean | 1 | 1 | bit-identical |
+
+Both sides are deterministic at this operating point (all ten runs of each give the same number to
+the last bit), so the verdict is the exact check `|d| <= Delta`, not a t-test. The one non-zero
+difference is **per-sample** arithmetic, not accumulation: both sides form the delay as the
+difference of two absolute times held as doubles, so each sample lands on the double grid at its
+own instant (up to `ulp(t)`, 1.4e-14 s near t = 100 s) and the window mean is the weighted average
+of those grid values. The band is sized from that - 3e-14 s = `2 * ulp(duration_s)` - and the two
+means bracket the exact closed form. Re-derived from the staged series on 2026-12-10; the first
+write-up called it accumulation over 36000 additions, which is fourteen times too small and the
+wrong sign (`sim/docs/validation.md` section 6).
+`netlab-validate run eth-coax-bus-csmacd`: 4 pass, 0 fail, 0 inconclusive.
+
+### The one real disagreement it found (issue E-V5, `sim/docs/ethernet.md`)
+
+No compared number disagrees, but the raw series does. The reference writes the falling edge of
+`Ethcoax.Load (bits/sec)` at the **end of the frame's transmission** - 120.8 us after the rising
+edge, at the same instant as that frame's `Transmission Attempts` - so its `Load` is a level held
+for as long as the frame occupies the medium. `EthernetMac::write_load_stats` writes the value and
+the 0 back to back, so ours is an impulse, and `spec-ethernet-arp.md` section 5.3 specifies it that
+way, so the spec is wrong too. `sum`, `count`, `mean` and `sum-per-time` are identical either way -
+which is why the case passes honestly - but a `time-average` is 12.08 bits/s on their side and 0 on
+ours, and `time average` is the default capture mode of the shipped probe files. Quantified, left
+unfixed, smallest reproduction written down (one station, one frame). `Traffic Received` is an
+impulse on both sides and `Transmission Attempts` is written at the same instant on both, so this
+is specific to `Load`.
+
+The general lesson for every case after this one: four numbers agreeing over a window is not the
+same claim as four signals agreeing. A statistic's shape has to be checked on the series, which the
+probe route now makes possible.
+
+### The second finding: the window edge, and how much of it rounding really covers
+
+Our case design, not either model. `s0`'s frame at the window start is printed by the reference's
+converter as `9.999999999999831` - 0.169 ps below the window start of 10 s, because its times
+carry its own clock's drift. At face value that row is outside the half-open window and
+`sum-per-time` would read 99988.9 against our 100000, which is 1.1e-4 against a 1e-7 band: a
+failure. It reads 100000 because `SimTime::from_seconds` is `llround(s * 1e12)`, so an instant is
+included whenever it is no more than **0.5 ps below** the edge - a factor-three margin here, and
+0.17 ps the other way would have been inside too. (The first write-up said a +0.17 ps drift would
+have failed the case. Wrong in both direction and magnitude.)
+
+What rounding does not do is make the arrangement safe. Measured over all 9990 of `s0`'s write
+instants in the staged seed-1 series: the drift envelope is **-4.164 ps to +14.248 ps**, and
+**2558 of 9990 (25.6 %)** are printed more than 0.5 ps early. A warm-up of 50, 60 or 70 s would
+each have dropped its edge sample and read ~99980 against 100000.
+
+Rule for every case after this one: **a window edge must never coincide with a source write
+instant** - so the warm-up must not be an exact multiple of the source interval, and for a case
+whose numbers are sums or counts the duration must be offset by the same amount so the window
+length stays a whole number of intervals (10.005 / 100.005 for a 10 ms source). It is step 4 of
+"adding a case" in `sim/docs/validation.md`. This case is not re-windowed - that would mean
+re-running the reference side - but the reliance is no longer incidental: `Window::edge_tolerance`
+is explicit, `build_reference` sets it to 1 ns for reference series (70x the measured envelope),
+it is recorded in `opnet.ref` as `meta edge-tolerance`, and re-deriving the file with it in place
+reproduces every number unchanged.
+
+### What unblocked it: the scenario is a PROGRAM
+
+The blocker was never the VM and in the end it was not the GUI either. The installation ships
+`op_mkema`, the compiler of its External Model Access (EMA) API, and a C compiler is installed, so
+the scenario is written in C and compiled. Three programs, all **outside** this repository in
+`~/netlab-oracles/opnet/ema/` with a README:
+
+* `nlgen.em.c` - reads any model (network / node / process / probe list) and emits an EMA program
+  that recreates it. This is the learning tool: every attribute name, type code and value form
+  used below was read out of generated code instead of guessed.
+* `nlfix.em.c` - writes repaired copies of two installed models into the model directory.
+* `nlcoax.em.c` - builds `NETLAB-ethcoax4.nt.m` (the network) and `NETLAB-ethcoax4.pb.m` (the probe
+  list), parameterised by station count, bus geometry, interarrival and packet size.
+
+The recipe in our own words is `sim/docs/validation.md` section 13. The six facts that cost the
+most time:
+
+1. the API's initialisation call parses the `argc`/`argv` it is given as *preferences*; an EMA
+   program with its own command line must initialise with an empty preference list and read
+   `argv` itself.
+2. a network model's model-level attributes (the one naming the view subnet among them) are
+   **required** at write time - without them the write fails, naming the one it is missing.
+3. the generator's `Packet Size` is in **BYTES**, not bits as the station model's own documentation
+   says: `constant (1000)` gives an 8208-bit frame, `constant (125)` the 1208-bit one we wanted.
+   `nlcoax.em.c` therefore takes its payload argument in **bits** - the case's own `payload_bits`,
+   passed verbatim on both sides - and divides by 8 itself, refusing a payload that is not a whole
+   number of bytes.
+4. a probe's `capture mode` takes `"normal"`, which records **every sample**. The 101-point bucket
+   grid of the earlier session was the shipped probe file's own `bucket/.../time average`, not a
+   property of the probe route - so local statistics are fully comparable and the caveat that hung
+   over three of the four statistics is gone.
+5. a local statistic is named `<subnet>.<node>.<module>.<group>.<statistic>` - the module is in it
+   when the probe names one.
+6. `-vector_patterns` takes exactly **one** pattern per invocation. A comma-separated value exports
+   nothing at all, silently. `fetch_reference.sh` now runs one conversion per pattern and
+   concatenates the bodies, which is byte for byte the layout of a multi-statistic export.
+
+### A defect on the reference side (issue E-V4, `sim/docs/ethernet.md`)
+
+The installed `sink` process model is damaged: two stray states and a second *unconditional*
+transition out of `DISCARD`, so every node containing a `sink` module aborts the run,
+reporting more than one true transition out of that state. `std/base/sink.pr.m` is the only process model in
+the library whose header names this machine and revision 2 instead of the vendor's build host and
+revision 1, and no shipped scenario uses a node model containing a `sink`, which is why nothing had
+hit it before. `nlfix.em.c` writes repaired **copies** (`nl_sink`, and `nl_ethcoax_station` =
+`ethcoax_station_adv` pointed at it) and never writes to the installation. The sink registers
+nothing the case compares, so it cannot move a compared number - but a future case that compares
+`Traffic Sink.*` on a coax station would depend on the repair being faithful.
+
+### Where the artefacts are
+
+* in the repo: `sim/validation/reference/eth-coax-bus-csmacd/opnet.ref` (numbers + provenance),
+  the case definition, the tooling fix, the docs and a test that pins the captured file to the
+  case's own seed list and to the closed form.
+* outside the repo: `~/netlab-oracles/opnet/ema/` - the EMA programs, the manual text we read, the
+  EMA code generated from installed models, `refroot/.../staging/` (the converter's own output, ten
+  files) and the verdict as printed.
+
 ## Next steps
-1. **Build the comparable scenario on the reference side.** The recipe is in
-   `eth-coax-bus-csmacd`'s `opnet_note`: one `Eth_Coax` bus, four `ethcoax_station` nodes at equal
-   spacing, the bus delay set so adjacent taps are 250 ns apart, a constant 0.01 s interarrival of
-   constant 1000-bit packets with the start times staggered by 2.5 ms, each destination range
-   pinned to the neighbour. A few Rapid Configuration steps in the GUI (`~/bin/winkeys` types into
-   the console, `~/bin/vmstep` photographs it). Then `netlab-validate capture-reference
-   eth-coax-bus-csmacd` writes the first real `opnet.ref` and the first real verdict. Everything
-   else for that is already in place and tested.
-2. **Measure the probe's capture mode.** The probe route works and reaches every local statistic
-   (E-V3 withdrawn), but the one probe-collected vector read end to end came back as a bucket grid
-   (one value every 3 s, empty buckets printed `Undefined`) rather than the raw sample series.
-   Whether a probe can be set to record every sample decides whether a local statistic can be
-   reduced with the same arithmetic as ours. That is the next reference-side question.
+1. **The loaded coax operating point.** It is the case the reference simulator is actually needed
+   for - backoff, jam, the collision counter and the deference timer have still never been
+   compared - and it costs one command on each side now: `nlcoax.em.x` takes the interarrival as
+   an argument, and lowering `interval_s` towards `stations * frame_time` (about 0.5 ms for these
+   parameters) reaches contention. Write it as a second case rather than changing this one, since
+   this one's exactness is what makes it a regression gate.
+2. **The other three ready cases have no reference scenario yet.** The same program route applies:
+   `ptp-link-throughput-delay` and `mm1-queue` need their reference-side statistic names confirmed
+   first (`Traffic Sink.*` is attested; the link throughput's direction suffix is not), and
+   `aloha-bus-collisions` needs a bus of transmit-only stations, which is `nlcoax.em.c` with a
+   different node model.
 3. Wave 4: routing protocols (OSPF, RIP, BGP, then IS-IS, EIGRP, MPLS, multicast) through the
    route-installation interface the ip module exposes.
 4. Wave 5: ATM/Frame Relay/wireless, Qt 6 desktop UI, then SDN (S1 OpenFlow switch model,

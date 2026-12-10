@@ -25,7 +25,13 @@ every step here is a command string:
 2. `cd <model dir> && op_cvov -m <name> -vector_data -vector_data_format HOS#
    -vector_patterns "<statistic>" -output_file_path <path>` converts that container to
    tab-separated text. `-m` is a *base* name, also without a directory or extension. The pattern
-   is mandatory: the converter aborts when asked for every vector. (Or `-vector_header` with
+   is mandatory: the converter aborts when asked for every vector. It also takes exactly **one**
+   pattern per invocation (MEASURED 2026-12-10): a comma-separated value exports nothing at all
+   and says nothing about it, a repeated `-vector_patterns` flag keeps only the last pattern, and
+   a pattern with both a leading and a trailing `...` exports nothing either. So `fetch_reference.sh`
+   runs one conversion per pattern of the same container and concatenates the bodies - a series
+   export is one block per statistic, so that is byte for byte the layout of one multi-statistic
+   export. (Or `-vector_header` with
    `-vector_header_format HOSF#tT-vsmM` for one summary row per statistic, which does work for all
    vectors at once; or `op_cvov -scalar` for the scalars, which live in the same container -
    `op_cvos` reads a separate `.os` file that a batch run never produces.)
@@ -74,12 +80,20 @@ how the command construction is tested without a VM
   match is a parse error with a line number rather than numbers read out of the wrong column, and
   three of the fixtures are excerpts of real exports.
 * Both hierarchical name shapes are measured: a **global** statistic is `<group>.<statistic>` with
-  no node path (`-record_gstats TRUE`, 37 rows), a **local** one is
-  `<network>.<node>.<group>.<statistic>` with the annotation `<node> of <network>` (`-probe <name>`,
-  315 rows on the same scenario). What is still unmeasured is whether a probe can record every
-  sample instead of a bucket grid - the one bucketed series read end to end prints `Undefined` for
-  an empty bucket and ends with a `Vector end` row (`sim/docs/validation.md` section 12).
-* A scenario of ours has to exist in the reference simulator before a case can be captured. The
-  case definitions carry the description of the scenario to build in their `opnet_note`.
+  no node path (`-record_gstats TRUE`, 37 rows), and a **local** one is
+  `<subnet>.<node>.<module>.<group>.<statistic>` with the annotation `<module> of <subnet>.<node>`
+  (`-probe <name>`). The module is in the name when the probe names one; a probe file that names no
+  module - the shipped ones do not - gives `<network>.<node>.<group>.<statistic>`, which is where
+  the 2026-12-10 reading came from.
+* A probe's **capture mode** decides the shape of the data, and `"normal"` records every sample.
+  The bucket grid seen on 2026-12-10 (a value every 3 s, `Undefined` for an empty bucket, a
+  `Vector end` terminator) was the shipped probe file's own `bucket/default total/time average`,
+  not a property of the probe route. A probe list written with `capture mode "normal"` yields a
+  raw series that reduces with exactly our own arithmetic.
+* A scenario of ours has to exist in the reference simulator before a case can be captured - and
+  it can be **written as a program** rather than clicked together: `op_mkema` compiles External
+  Model Access programs, and `sim/docs/validation.md` section 13 is the recipe. The first case
+  captured that way is `eth-coax-bus-csmacd`. The case definitions carry the description of their
+  scenario in `opnet_note`.
 * Nothing from the VM except numbers may enter this repository: no model, no project, no result
   container, no documentation text.

@@ -225,72 +225,132 @@ ValidationCase eth_coax_bus() {
                       {"payload_bits", 1000.0},
                       {"interval_s", 0.01},
                       {"start_s", 0.1}};
-    // Deterministic at this operating point: three seeds, and the suite checks they agree
-    // bit for bit (the same reason the point-to-point case uses three).
-    c.seeds = seed_range(5001, 3);
+    // Deterministic at this operating point on both sides, and the suite checks that our ten runs
+    // agree bit for bit. Ten *widely separated* seeds rather than a consecutive block: the
+    // reference simulator's own seed stream was checked for an ordering effect on 2026-12-10
+    // (sim/docs/validation.md section 12) and separated seeds are the form that check settled on.
+    // The reference side is captured over exactly this list, so the two samples are paired.
+    c.seeds = {1, 9001, 17001, 25001, 33001, 41001, 49001, 57001, 65001, 73001};
     c.duration_s = 100.0;
+    // KNOWN WEAKNESS, measured and deliberately not changed here: a warm-up that is an exact
+    // multiple of `interval_s` puts a statistic write exactly on the window edge for every
+    // station, and the reference converter's printed times carry its own clock drift there -
+    // measured over this run's 9990 write instants: -4.164 ps to +14.248 ps.
+    // SimTime::from_seconds is llround(s * 1e12), so a printed instant is included whenever it is
+    // no more than 0.5 ps BELOW the edge; the instant at 10 s is printed 0.169 ps early, so it is
+    // in with a factor-three margin (and 0.17 ps the OTHER way would have been in as well - the
+    // first write-up of this had the direction backwards). What the rounding does NOT do is make
+    // the arrangement safe: 2558 of those 9990 instants (25.6 %) are printed more than 0.5 ps
+    // early, and a warm-up of 50, 60 or 70 s would each have dropped its edge sample and made the
+    // offered load read ~99980 against 100000.
+    // Not changed: re-windowing would mean re-running the reference side. Two things guard it
+    // instead - build_reference reduces a reference series with kReferenceEdgeTolerance (1 ns,
+    // 70x the measured envelope), and the rule is now a step in "adding a case": offset the
+    // warm-up off the write instants AND offset the duration by the same amount so the window
+    // length stays a whole number of intervals (10.005 / 100.005 here). See
+    // sim/docs/validation.md section 6, "The window edge".
     c.warmup_s = 10.0;
     // The medium and every tap must share a partition - the lookahead between two taps is the tap
     // distance - so this case is single-partition by construction, like the other bus case.
     c.partitions = 1;
     c.threads = 1;
     c.stats = {
-        // The one statistic the reference side can actually supply today. MEASURED: the ethcoax MAC
-        // of the installed library registers exactly one global statistic, `Ethcoax.Delay (sec)`,
-        // and a real `-record_gstats TRUE` export carries it under the hierarchical name
-        // "Ethcoax.Delay (sec)" with no node path. That pattern is attested, not guessed.
+        // The only GLOBAL statistic of the four. MEASURED: the ethcoax MAC of the installed library
+        // registers exactly one global statistic, `Ethcoax.Delay (sec)`, and a real export carries
+        // it under the bare hierarchical name "Ethcoax.Delay (sec)" with no node path - on the
+        // probe route as well as under `-record_gstats TRUE`. That pattern is attested, not guessed.
+        // CAPTURED 2026-12-10: the reference simulator's mean over ten runs is
+        // 0.00012105000000066155 s against our 0.00012104999999996998 s - a difference of 6.9e-16 s,
+        // 5.7 parts in 10^12. Both sides are deterministic here, so the verdict is the exact check
+        // and not a t-test, and the two means bracket the closed form.
+        // BAND, sized from the arithmetic and not from the margin (see sim/docs/validation.md
+        // section 6, "Where the 6.9e-16 s comes from"): both sides compute the delay as the
+        // difference of two absolute simulation times held as DOUBLES, so a sample lands on the
+        // double grid at its own instant and carries up to ulp(t) of error - which is 1.42e-14 s
+        // for t near 100 s, twenty times the 1e-15 this case declared at first. The bound on the
+        // difference of the two window means is therefore 2 * ulp(duration_s) = 2.84e-14 s,
+        // rounded up to 3e-14. It is a function of the duration, so test_cases.cpp pins it to
+        // 2 * ulp(duration_s); a longer run needs a wider band. No relative term: the noise is
+        // ulp(TIME), which has nothing to do with the size of the delay. It still refuses
+        // everything this case exists to catch - 1 ps, the finest difference our own time grid can
+        // represent, is 33x the band, and one bit of frame size is 1e-7 s.
         stat("(global)", "Ethcoax.Delay (sec)", Reduction::Mean, "frame delay", "sec",
-             EquivalenceBand{.absolute = 1e-15, .relative = 1e-12}, "Ethcoax.Delay (sec)",
+             EquivalenceBand{.absolute = 3e-14}, "Ethcoax.Delay (sec)",
              "exact: (payload + 208)/rate + one tap spacing = 120.8 us + 0.25 us. The 208 bits are the MAC header "
              "including the 64-bit preamble; the delay is measured from the instant the frame is built at the "
              "sending MAC to the instant it is decapsulated at the receiving one, so it contains the whole "
              "transmission time and exactly one tap-to-tap propagation."),
-        // MEASURED 2026-12-10: these three ARE capturable on the reference side. The first version
+        // These three are CAPTURED on the reference side, not merely capturable. The first version
         // of this case marked them `opnet_unreachable` because `-probe` was believed to abort the
-        // run; it does not - it takes a result-set NAME, and a probe-collected container holds
-        // local statistics under the hierarchical name <network>.<node>.<group>.<statistic>, which
-        // is where the patterns below come from (the annotation column reads "<node> of
-        // <network>"). What they still need is the scenario itself plus a probe file that selects
-        // them, which is part of building it. One caveat IS still open and is written into each
-        // comment: the one probe-collected vector we read came out as a 101-point bucket grid (a
-        // value every 3 s, empty buckets printed as "Undefined"), not as the raw sample series, so
-        // whether these reductions apply unchanged to the reference side depends on the probe's
-        // capture mode - a setting on the probe, not a tooling limit.
+        // run; it does not - it takes a result-set NAME, and a probe-collected container holds the
+        // local statistics. MEASURED on our own scenario: a local name is
+        // <subnet>.<node>.<module>.<group>.<statistic> when the probe names a module (annotation
+        // "<module> of <subnet>.<node>"), which is where the patterns below come from and why they
+        // carry `.mac.` - the 2026-12-10 reading without the module came from a probe file that
+        // names none. The bucket-grid caveat this block used to carry is withdrawn: `capture mode`
+        // is an attribute of each probe and "normal" records every sample, so these reductions are
+        // the same arithmetic on both sides.
         stat("s1.mac", "Ethcoax.Traffic Received (bits/sec)", Reduction::SumPerTime, "carried load", "bits/sec",
-             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s1.Ethcoax.Traffic Received (bits/sec)",
+             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s1.mac.Ethcoax.Traffic Received (bits/sec)",
              "exact: payload/interval = 100 kbit/s. s1 receives from s0 alone, and the statistic counts the "
              "decapsulated payload, so this is the offered load arriving unchanged - nothing lost, nothing "
-             "duplicated. On the reference side this is an OPC_STAT_LOCAL statistic of the ethcoax MAC, so it needs "
-             "the probe route (-probe <name>) and a probe that captures every sample rather than a bucket grid."),
+             "duplicated. On the reference side this is a per-module (local) statistic of the ethcoax MAC, so it is "
+             "captured through the probe route (-probe <name>) with capture mode \"normal\". Measured: 100000 on "
+             "both sides, bit-identical over ten seeds."),
         stat("s0.mac", "Ethcoax.Load (bits/sec)", Reduction::SumPerTime, "offered load", "bits/sec",
-             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s0.Ethcoax.Load (bits/sec)",
+             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s0.mac.Ethcoax.Load (bits/sec)",
              "exact: payload/interval = 100 kbit/s. The offered load the MAC was handed, which must equal the load "
-             "that arrives at s1 above. Local on the reference side, so same route and same caveat."),
+             "that arrives at s1 above. Local on the reference side, so the same probe route. Measured: 100000 on "
+             "both sides, bit-identical over ten seeds. The reduction is sum-per-time deliberately and must stay "
+             "so until ethernet issue E-V5 is fixed: the reference writes this statistic's falling edge at the end "
+             "of the frame's transmission and we write it at the accept instant, so sum, count, mean and "
+             "sum-per-time agree exactly while a time-average does not (12.08 bits/s against 0). Adding a "
+             "time-average of this statistic belongs with the fix, not with a wider band."),
         stat("s0.mac", "Ethcoax.Transmission Attempts", Reduction::Mean, "attempts per frame", "attempts",
-             EquivalenceBand{.absolute = 1e-12}, "...s0.Ethcoax.Transmission Attempts",
+             EquivalenceBand{.absolute = 1e-12}, "...s0.mac.Ethcoax.Transmission Attempts",
              "exact: 1. This is what makes the operating point's claim checkable rather than assumed - if the "
              "schedule ever let two transmissions overlap, a frame would cost more than one attempt and this number "
-             "would rise. Local on the reference side, so same route and same caveat."),
+             "would rise. Local on the reference side, so the same probe route. Measured: exactly 1 on both sides, "
+             "which is the reference simulator agreeing that the operating point really is collision-free."),
     };
-    c.opnet_scenario = "";  // the scenario does not exist on the reference side yet
-    c.opnet_record_gstats = true;
+    // The scenario now EXISTS on the reference side: it was built by a program, not by hand
+    // (see sim/docs/validation.md section 13). Both model files live in the simulator's only
+    // model directory.
+    c.opnet_scenario = "NETLAB-ethcoax4";
+    // The probe route, not -record_gstats TRUE: a probe file whose probes are set to capture mode
+    // "normal" collects every sample of a LOCAL statistic, which is what the three local
+    // statistics below need and what -record_gstats TRUE cannot reach. The same probe file also
+    // carries one global statistic probe for the frame delay, so one run per seed supplies all
+    // four numbers.
+    c.opnet_probe = "NETLAB-ethcoax4";
+    c.opnet_record_gstats = false;
     c.opnet_note =
-        "Reference scenario to build: one coaxial Ethernet segment ('Eth_Coax' bus link) with four "
-        "`ethcoax_station` nodes at equal spacing, the bus link's per-length delay set so that two "
-        "adjacent taps are 250 ns apart, each station's traffic generation set to a constant 0.01 s "
-        "interarrival of constant 1000-bit packets with the start times staggered by 2.5 ms, and "
-        "each station's destination address range pinned to its neighbour. Run it with "
-        "-record_gstats TRUE for `Ethcoax.Delay (sec)` and with a probe file (-probe <name>) for "
-        "the three local statistics, whose hierarchical names are <network>.<node>.Ethcoax.<stat>. "
-        "None of the simulator's shipped example scenarios can stand in for this. MEASURED "
-        "2026-12-10: the example_networks directory holds 398 <project>-<scenario>.nt.m files, and "
-        "not one of them uses `ethcoax_station` or `bursty_source`; the only one that uses the coax "
-        "station models at all (`ethcoax_wkstn`/`ethcoax_server`) drives them from the "
-        "application/profile framework. Eight scenarios do drive plain `ethernet_station`/"
-        "`ethernet_station_adv` nodes from the raw traffic generator, but over hubs and switches "
-        "rather than a coax bus, and the nearest of them mixes self-similar and exponential "
-        "generators in one network, so its single global Ethernet delay statistic would merge the "
-        "two arms.";
+        "The reference scenario is built by an EMA program (External Model Access), not in the "
+        "GUI: `nlcoax.em.c` under ~/netlab-oracles/opnet/ema/ writes NETLAB-ethcoax4.nt.m and "
+        "NETLAB-ethcoax4.pb.m straight into the model directory. What it builds: a fixed subnet "
+        "'seg' whose grid unit is METRES, four `nl_ethcoax_station` nodes on the x axis 50 m "
+        "apart, one 'eth_coax' bus link at 10 Mbit/s along y = 0 with per-metre delay 5e-9 s/m "
+        "(so two adjacent taps are 250 ns apart), and one 'eth_tap' per node binding "
+        "s<i>.bus_tx0/s<i>.bus_rx0 to the bus at the node's own position. Each node carries three "
+        "promoted attribute values: Lowest = Highest Destination Address = the neighbour's index, "
+        "and the compound Traffic Generation Parameters set to Start Time constant(0.1 + 0.0025 i), "
+        "ON State Time constant(1e6), OFF State Time constant(0), Interarrival Time "
+        "constant(0.01) and Packet Size constant(125). MEASURED: the generator's Packet Size is in "
+        "BYTES, so 125 is this case's 1000-bit payload - a Packet Size of 1000 produces a 8208-bit "
+        "frame. `nl_ethcoax_station` is `ethcoax_station_adv` with its sink module pointed at a "
+        "repaired copy of the `sink` process model: the installed `sink.pr.m` carries two stray "
+        "states and a second unconditional transition out of DISCARD, so the FSM is ambiguous and "
+        "every node containing it aborts the run on the first packet the sink receives, reporting "
+        "more than one true transition out of that state (sim/docs/ethernet.md, issue E-V4; the "
+        "reference's own message text is quoted only outside this repository). The repair removes "
+        "that one "
+        "transition and nothing else; the sink only discards packets and writes no statistic this "
+        "case compares. The reference statistic names are MEASURED from this scenario: the global "
+        "one is the bare 'Ethcoax.Delay (sec)' and a local one is "
+        "<subnet>.<node>.<module>.<group>.<statistic>, e.g. 'seg.s1.mac.Ethcoax.Traffic Received "
+        "(bits/sec)' - the module name IS in it when the probe names a module, which corrects the "
+        "2026-12-10 reading of <network>.<node>.<group>.<statistic> taken from a probe file that "
+        "named none.";
     return c;
 }
 
@@ -315,6 +375,12 @@ ValidationCase ip_forward_chain() {
                       {"interval_s", 0.02}};
     c.seeds = seed_range(3001, 10);
     c.duration_s = 100.0;
+    // Pending, and the window still has to be placed before it is enabled: 10 s is an exact
+    // multiple of `interval_s`, which is the one arrangement that lets a few picoseconds of the
+    // reference simulator's clock drift decide a whole sample (step 4 of "adding a case" in
+    // sim/docs/validation.md, and section 6, "The window edge"). Offset both ends by the same
+    // amount - 10.01 / 100.01 for a 20 ms source - when the runner lands, while the reference
+    // numbers are still unwritten and nothing has to be re-captured.
     c.warmup_s = 10.0;
     c.stats = {
         stat("h2.ip", "IP.End-to-end Delay (sec)", Reduction::Mean, "end-to-end delay", "sec",

@@ -1,0 +1,66 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case eth-coax-bus-csmacd
+source opnet
+meta tool op_cvov
+meta mode vector_data
+meta net_name NETLAB-ethcoax4
+meta window 10.000000..100.000000 s
+meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
+meta runs 10
+meta selection probe=NETLAB-ethcoax4
+meta exported 2026-12-09T20:28:49Z
+meta command cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NETLAB-ethcoax4-s1" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\NETLAB-ethcoax4-s1.1.txt" -time_precision 17 -data_precision 17 -vector_patterns "Ethcoax.Delay (sec)" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NETLAB-ethcoax4-s1" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\NETLAB-ethcoax4-s1.2.txt" -time_precision 17 -data_precision 17 -vector_patterns "...s1.mac.Ethcoax.Traffic Received (bits/sec)" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NETLAB-ethcoax4-s1" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\NETLAB-ethcoax4-s1.3.txt" -time_precision 17 -data_precision 17 -vector_patterns "...s0.mac.Ethcoax.Load (bits/sec)" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NETLAB-ethcoax4-s1" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\NETLAB-ethcoax4-s1.4.txt" -time_precision 17 -data_precision 17 -vector_patterns "...s0.mac.Ethcoax.Transmission Attempts"
+meta captured-by netlab-validate capture-reference
+meta statistic-selection probe NETLAB-ethcoax4
+meta case-duration 100.000000 s
+
+value "(global)|Ethcoax.Delay (sec)|mean" 0.00012105000000066155
+sample "(global)|Ethcoax.Delay (sec)|mean" 1 0.00012105000000066155
+sample "(global)|Ethcoax.Delay (sec)|mean" 9001 0.00012105000000066155
+sample "(global)|Ethcoax.Delay (sec)|mean" 17001 0.00012105000000066155
+sample "(global)|Ethcoax.Delay (sec)|mean" 25001 0.00012105000000066155
+sample "(global)|Ethcoax.Delay (sec)|mean" 33001 0.00012105000000066155
+sample "(global)|Ethcoax.Delay (sec)|mean" 41001 0.00012105000000066155
+sample "(global)|Ethcoax.Delay (sec)|mean" 49001 0.00012105000000066155
+sample "(global)|Ethcoax.Delay (sec)|mean" 57001 0.00012105000000066155
+sample "(global)|Ethcoax.Delay (sec)|mean" 65001 0.00012105000000066155
+sample "(global)|Ethcoax.Delay (sec)|mean" 73001 0.00012105000000066155
+
+value "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 100000
+sample "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 1 100000
+sample "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 9001 100000
+sample "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 17001 100000
+sample "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 25001 100000
+sample "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 33001 100000
+sample "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 41001 100000
+sample "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 49001 100000
+sample "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 57001 100000
+sample "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 65001 100000
+sample "s0.mac|Ethcoax.Load (bits/sec)|sum-per-time" 73001 100000
+
+value "s0.mac|Ethcoax.Transmission Attempts|mean" 1
+sample "s0.mac|Ethcoax.Transmission Attempts|mean" 1 1
+sample "s0.mac|Ethcoax.Transmission Attempts|mean" 9001 1
+sample "s0.mac|Ethcoax.Transmission Attempts|mean" 17001 1
+sample "s0.mac|Ethcoax.Transmission Attempts|mean" 25001 1
+sample "s0.mac|Ethcoax.Transmission Attempts|mean" 33001 1
+sample "s0.mac|Ethcoax.Transmission Attempts|mean" 41001 1
+sample "s0.mac|Ethcoax.Transmission Attempts|mean" 49001 1
+sample "s0.mac|Ethcoax.Transmission Attempts|mean" 57001 1
+sample "s0.mac|Ethcoax.Transmission Attempts|mean" 65001 1
+sample "s0.mac|Ethcoax.Transmission Attempts|mean" 73001 1
+
+value "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 100000
+sample "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 1 100000
+sample "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 9001 100000
+sample "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 17001 100000
+sample "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 25001 100000
+sample "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 33001 100000
+sample "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 41001 100000
+sample "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 49001 100000
+sample "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 57001 100000
+sample "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 65001 100000
+sample "s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time" 73001 100000

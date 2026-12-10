@@ -212,6 +212,43 @@ TEST_CASE("a rate reduction of an edge-aligned series is unbiased", "[validate][
     CHECK(*reduce(Reduction::Count, s, win(10, 55)) + *reduce(Reduction::Count, s, win(55, 100)) == 90.0);
 }
 
+TEST_CASE("the window edge tolerance snaps an instant printed just short of the edge",
+          "[validate][reduce]") {
+    // MEASURED on the coax capture: the reference's converter prints the instant of a write that
+    // is nominally at 10 s as 9.999999999999831, because its clock accumulates 0.01 s in double
+    // precision. Over a 100 s run those printed instants run from 4.2 ps early to 14.2 ps late and
+    // 25.6 % of them are more than half a picosecond early - past where rounding to our picosecond
+    // grid would put them back. Taken literally, a window edge on a write instant then keeps or
+    // drops a whole sample on the sign of that drift: for this series the sum-per-time is 1.0 with
+    // the sample and 0.98 without it. `Window::edge_tolerance` makes the decision explicit.
+    std::vector<Sample> s;
+    // One sample per second from 10 s to 59 s, but the one at the window start is printed 5 ps
+    // early - well outside the half-picosecond that llround() would absorb.
+    s.push_back(Sample{SimTime::from_ps(10'000'000'000'000 - 5), 1.0});
+    for (int i = 11; i <= 59; ++i) s.push_back(Sample{SimTime::from_seconds(i), 1.0});
+
+    Window literal = win(10, 60);
+    CHECK(*reduce(Reduction::Count, s, literal) == 49.0);  // the edge sample is simply lost
+
+    Window tolerant = literal;
+    tolerant.edge_tolerance = SimTime::from_ns(1);
+    CHECK(*reduce(Reduction::Count, s, tolerant) == 50.0);
+    CHECK_THAT(*reduce(Reduction::SumPerTime, s, tolerant), WithinAbs(1.0, 1e-12));
+    // The snapped sample is treated as written AT the window start, so it contributes no area
+    // before it: a time average is unaffected by the 5 ps and no interval comes out negative.
+    CHECK_THAT(*reduce(Reduction::TimeAverage, s, tolerant), WithinAbs(1.0, 1e-9));
+    // The window stays half-open: a sample printed just short of the END belongs to the next
+    // window, exactly as a sample sitting on it does.
+    std::vector<Sample> t = s;
+    t.push_back(Sample{SimTime::from_ps(60'000'000'000'000 - 5), 1.0});
+    CHECK(*reduce(Reduction::Count, t, tolerant) == 50.0);
+    CHECK(*reduce(Reduction::Count, t, literal) == 50.0);  // 49 in-window + the near-end one
+    // Still a partition of the time line: every sample is counted by exactly one window.
+    Window lo = win(10, 35), hi = win(35, 60);
+    lo.edge_tolerance = hi.edge_tolerance = SimTime::from_ns(1);
+    CHECK(*reduce(Reduction::Count, s, lo) + *reduce(Reduction::Count, s, hi) == 50.0);
+}
+
 TEST_CASE("the verdict rule", "[validate][stats]") {
     const EquivalenceBand band{.relative = 0.05};
 

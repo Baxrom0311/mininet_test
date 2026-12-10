@@ -719,6 +719,12 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
                                                    std::to_string(seeds.size()) +
                                                    "; a single replication cannot be compared");
     }
+    // A reference series is reduced with an explicit edge tolerance rather than with the literal
+    // window: see kReferenceEdgeTolerance. Our own series are reduced with the literal window,
+    // because our sample instants are exact int64 picosecond counts.
+    Window rw = w;
+    rw.edge_tolerance = kReferenceEdgeTolerance;
+
     ReferenceSet out;
     out.case_id = case_id;
     out.kind = ReferenceKind::Opnet;
@@ -726,6 +732,9 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
     out.meta.emplace_back("mode", std::string(to_string(docs.front().header.mode)));
     out.meta.emplace_back("net_name", docs.front().header.net_name);
     out.meta.emplace_back("window", std::to_string(w.start.seconds()) + ".." + std::to_string(w.end.seconds()) + " s");
+    out.meta.emplace_back("edge-tolerance",
+                          std::to_string(kReferenceEdgeTolerance.ps()) +
+                              " ps (a sample printed within this of a window edge is reduced as if it sat on it)");
     out.meta.emplace_back("runs", std::to_string(docs.size()));
     if (!docs.front().header.selection.empty())
         out.meta.emplace_back("selection", docs.front().header.selection);
@@ -746,7 +755,7 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
                 for (const auto& s : doc.series) {
                     if (!hierarchical_match(m.opnet_pattern, s.hierarchical)) continue;
                     ++matches;
-                    auto v = reduce(m.key.reduction, s.samples, w);
+                    auto v = reduce(m.key.reduction, s.samples, rw);
                     if (!v) return fail(v.error().code, "statistic '" + m.opnet_pattern + "': " + v.error().message);
                     value = *v;
                 }

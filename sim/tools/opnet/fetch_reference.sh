@@ -150,7 +150,8 @@ run_cmd="$run_cmd -kernel_type optimized -ov_file \"$tag\" -log_file \"$tag\" -n
 # regardless of probes and is the deliberate default of this harness: it costs one container per
 # run and needs no probe file in the model directory. `-probe <name>` is the other route and the
 # only one that reaches a LOCAL statistic (MEASURED 2026-12-10: a probe-collected container holds
-# rows named <network>.<node>.<group>.<statistic>, which -record_gstats TRUE never produces).
+# rows named <subnet>.<node>.<module>.<group>.<statistic> when the probe names a module, and
+# <network>.<node>.<group>.<statistic> when it names none; -record_gstats TRUE produces neither).
 if [ -n "$probe_file" ]; then
   run_cmd="$run_cmd -probe \"$probe_file\""
 else
@@ -158,27 +159,30 @@ else
 fi
 
 # --- step 2: the conversion ----------------------------------------------------------------------
-pat_args=""
+# MEASURED 2026-12-10: `-vector_patterns` takes exactly ONE pattern per invocation of the
+# converter. Every other form produces an EMPTY export - no error message, no rows:
+#   * a comma-separated value ("a,b"), which is what a <string list> preference was assumed to
+#     take, exports nothing at all (checked with and without a leading '...' in the second item);
+#   * a repeated '-vector_patterns p' pair is a second assignment of the same preference, so only
+#     the last pattern survives - that one does export, but only its own statistic;
+#   * a pattern with BOTH a leading and a trailing '...' ("...Ethcoax...") exports nothing.
+# A leading '...' alone and a fully qualified hierarchical name both work. So a capture of several
+# statistics is several conversions of the SAME result container whose bodies are concatenated:
+# the series layout is one block per statistic (an empty line, the preamble, the column header,
+# then the rows), which is exactly what concatenating single-statistic exports produces.
+pat_count=0
 if [ -n "$patterns" ]; then
-  # `vector_patterns` is a <string list> preference, and a list preference takes ONE
-  # comma-separated value on the command line: a repeated '-vector_patterns p' pair is a second
-  # assignment of the same preference, so only the last pattern would survive and every other
-  # statistic would come back missing. (The help documents the pattern language but not the list
-  # separator, so this is the likelier of the two forms rather than a verified fact - the staging
-  # header records the exact argument, and build_reference() refuses an export in which a mapping
-  # matches nothing, so a wrong guess shows up as a named error and not as silent data loss.)
-  pat_list=""
   old_ifs="$IFS"
   IFS=';'
   for p in $patterns; do
     [ -n "$p" ] || continue
     case "$p" in
-      *,*) IFS="$old_ifs"; nl_die "pattern '$p' contains a comma, which separates the items of the converter's string list" 64 ;;
+      *,*) IFS="$old_ifs"; nl_die "pattern '$p' contains a comma; the converter takes one pattern per invocation and a comma-separated list was measured to export nothing" 64 ;;
     esac
-    if [ -z "$pat_list" ]; then pat_list="$p"; else pat_list="$pat_list,$p"; fi
+    pat_count=$((pat_count + 1))
+    eval "pat_$pat_count=\$p"
   done
   IFS="$old_ifs"
-  [ -n "$pat_list" ] && pat_args=" -vector_patterns \"$pat_list\""
 fi
 
 # A summary or scalar export has to be clipped to the measurement window: its columns describe the
@@ -189,31 +193,48 @@ if [ -n "$win_start" ]; then
   clip_args=" -vector_min_time $win_start -vector_max_time $win_end"
 fi
 
+# nl_conv_cmd <pattern> <vm output path> - the conversion command for one pattern.
+nl_conv_cmd() {
+  pat="$1"; out="$2"; args=""
+  [ -n "$pat" ] && args=" -vector_patterns \"$pat\""
+  case "$mode" in
+    vector_data)
+      # Not clipped on purpose (see the usage note): the harness reduces the series itself.
+      printf '%s %s -m "%s" -vector_data -vector_data_format %s -output_file_path "%s" -time_precision 17 -data_precision 17%s' \
+        "$vm_cd" "$(nl_exe op_cvov)" "$tag" "$format" "$out" "$args" ;;
+    vector_header)
+      printf '%s %s -m "%s" -vector_header -vector_header_format %s -output_file_path "%s" -time_precision 17 -data_precision 17%s%s' \
+        "$vm_cd" "$(nl_exe op_cvov)" "$tag" "$format" "$out" "$clip_args" "$args" ;;
+    *)
+      # Scalars live *in the output-vector container* - no batch tool has an os_file/scalar_file
+      # preference, and op_runsim's own help says it records scalars "in the .ov file". So the
+      # batch route to scalars is op_cvov -scalar, not op_cvos: that converter reads the separate
+      # .os container, which only the GUI's scalar collection produces.
+      printf '%s %s -m "%s" -scalar -output_file_path "%s" -data_precision 17%s%s' \
+        "$vm_cd" "$(nl_exe op_cvov)" "$tag" "$out" "$clip_args" "$args" ;;
+  esac
+}
+
+conv_tool=op_cvov
 case "$mode" in
-  vector_data)
-    # Not clipped on purpose (see the usage note): the harness reduces the series itself.
-    conv_tool=op_cvov
-    conv_cmd="$vm_cd $(nl_exe op_cvov) -m \"$tag\" -vector_data -vector_data_format $format"
-    conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$pat_args"
-    stage_window=""
-    ;;
-  vector_header)
-    conv_tool=op_cvov
-    conv_cmd="$vm_cd $(nl_exe op_cvov) -m \"$tag\" -vector_header -vector_header_format $format"
-    conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$clip_args$pat_args"
-    if [ -n "$win_start" ]; then stage_window="$win_start $win_end"; else stage_window=""; fi
-    ;;
-  *)
-    # Scalars live *in the output-vector container* - no batch tool has an os_file/scalar_file
-    # preference, and op_runsim's own help says it records scalars "in the .ov file". So the batch
-    # route to scalars is op_cvov -scalar, not op_cvos: that converter reads the separate .os
-    # container, which only the GUI's scalar collection produces. See sim/docs/validation.md.
-    conv_tool=op_cvov
-    conv_cmd="$vm_cd $(nl_exe op_cvov) -m \"$tag\" -scalar -output_file_path \"$vm_txt\""
-    conv_cmd="$conv_cmd -data_precision 17$clip_args$pat_args"
-    if [ -n "$win_start" ]; then stage_window="$win_start $win_end"; else stage_window=""; fi
-    ;;
+  vector_data) stage_window="" ;;
+  *)           if [ -n "$win_start" ]; then stage_window="$win_start $win_end"; else stage_window=""; fi ;;
 esac
+
+# One conversion per pattern, and at least one so that a pattern-less summary or scalar export
+# still runs. Each writes its own text file inside the share.
+conv_n=$pat_count
+[ "$conv_n" -eq 0 ] && conv_n=1
+conv_cmd=""
+i=1
+while [ "$i" -le "$conv_n" ]; do
+  eval "this_pat=\${pat_$i:-}"
+  if [ "$conv_n" -eq 1 ]; then part="$vm_txt"; else part="$NETLAB_STAGE_UNC\\$tag.$i.txt"; fi
+  this_cmd=$(nl_conv_cmd "$this_pat" "$part")
+  eval "conv_$i=\$this_cmd"
+  if [ -z "$conv_cmd" ]; then conv_cmd="$this_cmd"; else conv_cmd="$conv_cmd ; $this_cmd"; fi
+  i=$((i + 1))
+done
 
 # A run leaves its container, its log and its tables in the model directory - the only directory
 # the simulator looks in. A capture over a seed list would fill it up, so each seed cleans up after
@@ -226,7 +247,12 @@ clean_cmd="$clean_cmd & rmdir /s /q \"$tag.olf.dir\" 2>nul) & echo CLEANED"
 if [ "$NETLAB_DRY_RUN" = "1" ]; then
   nl_vm "mkdir \"$NETLAB_STAGE_UNC\" 2>nul" 10
   nl_vm "$run_cmd" "$timeout"
-  nl_vm "$conv_cmd" 300
+  i=1
+  while [ "$i" -le "$conv_n" ]; do
+    eval "this_cmd=\$conv_$i"
+    nl_vm "$this_cmd" 300
+    i=$((i + 1))
+  done
   nl_vm "$clean_cmd" 60
   printf 'OUT> %s\n' "$out_file"
   printf 'HEADER>\n'
@@ -236,7 +262,12 @@ fi
 
 nl_need_winrun
 mkdir -p "$NETLAB_STAGE_LINUX" || nl_die "cannot create the staging directory $NETLAB_STAGE_LINUX"
-rm -f "$NETLAB_STAGE_LINUX/$tag.txt"
+nl_part_file() { if [ "$conv_n" -eq 1 ]; then printf '%s/%s.txt' "$NETLAB_STAGE_LINUX" "$tag"; else printf '%s/%s.%s.txt' "$NETLAB_STAGE_LINUX" "$tag" "$1"; fi; }
+i=1
+while [ "$i" -le "$conv_n" ]; do
+  rm -f "$(nl_part_file "$i")"
+  i=$((i + 1))
+done
 
 nl_vm "mkdir \"$NETLAB_STAGE_UNC\" 2>nul" 20 >/dev/null
 
@@ -253,19 +284,37 @@ if [ -z "$run_out" ]; then
   exit 3
 fi
 
-conv_out=$(nl_vm "$conv_cmd" 300)
-if [ ! -s "$NETLAB_STAGE_LINUX/$tag.txt" ]; then
-  printf 'netlab-opnet: the converter produced no text for %s (seed %s):\n%s\n' "$net_name" "$seed" "$conv_out" >&2
-  exit 5
-fi
+# Each conversion is checked on its own: an empty text means that one pattern matched nothing, and
+# naming which pattern is the difference between a fixable mistake and a mystery.
+i=1
+while [ "$i" -le "$conv_n" ]; do
+  eval "this_cmd=\$conv_$i"
+  eval "this_pat=\${pat_$i:-}"
+  conv_out=$(nl_vm "$this_cmd" 300)
+  if [ ! -s "$(nl_part_file "$i")" ]; then
+    printf 'netlab-opnet: the converter produced no text for %s (seed %s), pattern %s of %s (%s):\n%s\n' \
+      "$net_name" "$seed" "$i" "$conv_n" "${this_pat:-<none>}" "$conv_out" >&2
+    exit 5
+  fi
+  i=$((i + 1))
+done
 
 mkdir -p "$(dirname -- "$out_file")" || nl_die "cannot create the output directory for $out_file"
 {
   nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window"
-  # Strip the carriage returns the VM adds; keep everything else byte for byte.
-  tr -d '\r' < "$NETLAB_STAGE_LINUX/$tag.txt"
+  # Strip the carriage returns the VM adds; keep everything else byte for byte. Several
+  # single-statistic exports concatenate into exactly the layout of one multi-statistic export.
+  i=1
+  while [ "$i" -le "$conv_n" ]; do
+    tr -d '\r' < "$(nl_part_file "$i")"
+    i=$((i + 1))
+  done
 } > "$out_file" || nl_die "cannot write $out_file"
 
-rm -f "$NETLAB_STAGE_LINUX/$tag.txt"
+i=1
+while [ "$i" -le "$conv_n" ]; do
+  rm -f "$(nl_part_file "$i")"
+  i=$((i + 1))
+done
 nl_vm "$clean_cmd" 120 >/dev/null
 printf 'wrote %s\n' "$out_file"

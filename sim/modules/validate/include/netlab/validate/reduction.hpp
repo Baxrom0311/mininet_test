@@ -42,6 +42,21 @@ struct Sample {
 struct Window {
     SimTime start;
     SimTime end;
+    // Tolerance for a series whose sample INSTANTS are not exact. A sample whose time lies within
+    // `edge_tolerance` of `start` or of `end` is reduced as if it sat exactly on that edge; the
+    // window stays half-open, so such a sample is counted at `start` and not counted at `end`.
+    //
+    // Zero - the default - takes both edges literally, which is what our own results require: a
+    // netlab sample time is an exact int64 picosecond count, so a sample near an edge really is
+    // near it. It is set only when importing a REFERENCE series, because those sample instants
+    // reach us as decimal renderings of the reference simulator's own double-precision clock and
+    // carry its drift: measured over a 100 s run of the coax scenario, the printed instants of a
+    // periodic 10 ms source run from 4.2 ps early to 14.2 ps late, and 25.6 % of them are printed
+    // more than half a picosecond early - far enough that rounding to the picosecond grid does not
+    // put them back. Without the tolerance a window edge that coincides with a write instant keeps
+    // or drops a whole sample depending on the sign of that drift. See sim/docs/validation.md
+    // section 6, "The window edge".
+    SimTime edge_tolerance{};
     double length_s() const { return (end - start).seconds(); }
 };
 

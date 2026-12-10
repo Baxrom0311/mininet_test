@@ -121,36 +121,157 @@ file written at endsim. The dispatch keeps the hooks (BPDU classification by des
 grouped-port send, the QoS branch in `send_entity`) so they can be added without reshaping the
 module.
 
-## 7. Validation against the reference simulator (status 2026-12-10)
+## 7. Validation against the reference simulator (status 2026-12-10, second session)
 
 `sim/validation` has one Ethernet case, `eth-coax-bus-csmacd`: four stations on one 10Base2
 coaxial segment built through `EthBuilder`, at a deliberately collision-free operating point so
-that all four compared numbers are exact. It passes against closed-form ground truth
-(sim/docs/validation.md). **Nothing in the Ethernet layer has been compared with the reference
-simulator yet.** On 2026-12-09 this section listed three blockers; a second measurement session on
-2026-12-10 showed that two of the three did not exist. What is left is one, and it is a GUI task.
+that all four compared numbers are exact.
 
-### Issue E-V1 (open): no shipped reference scenario is a comparable Ethernet scenario
+**The Ethernet layer is now compared with the reference simulator.** The comparable scenario
+exists on its side - built by an EMA program rather than in the GUI, which is what closed E-V1 -
+and the case's `opnet.ref` holds ten runs of it. The numbers are in
+`sim/docs/validation.md` sections 6 and 13; the short form is that all four statistics agree, each
+of them exactly, and the two sides are deterministic at this operating point so the verdict is the
+exact check `|d| <= Delta` and not a t-test.
 
-Measured 2026-12-10, replacing a weaker claim and a wrong count:
+It also found one real modelling difference of ours, in a part of a statistic that no reduction of
+this case looks at: `Ethcoax.Load` is a held level on the reference side and an impulse on ours
+(issue **E-V5** below). It is quantified and left unfixed.
 
-* the `example_networks` directory holds **398** `<project>-<scenario>.nt.m` files (`dir /b *.nt.m
-  | find /c /v ""`), not the "~45 example projects" this document used to say. All 398 are
-  text-searchable, so a negative search result over them is sound.
-* **no** scenario uses `ethcoax_station` (the simple coax station: generator + MAC + deference +
-  bus transceivers) and **none** uses `bursty_source`. Both searches return zero files.
-* exactly one scenario uses the coax station models at all - the shared-coax LAN that every
-  capture on this branch was taken from - and it uses `ethcoax_wkstn` x10 plus `ethcoax_server`,
-  driven entirely from the application/profile framework (File Transfer, Database Access, Email,
-  Web Browsing, Executive Video) with H.323 call signalling on top.
-* the sentence "every one of them drives its traffic from the application/profile framework or
-  from a self-similar raw generator" was **false** and is withdrawn. Eight scenarios drive plain
-  `ethernet_station` / `ethernet_station_adv` nodes, and the nearest one of those carries two
-  `ethernet_station_adv` nodes with raw "Traffic Generation Parameters" - an exponential
-  interarrival and an exponential packet size - which is a raw-generator Ethernet arm.
+### The first comparison, and what it says
 
-The search was re-run over station and generator names rather than the two names the first version
-checked. Counts over the 398 files:
+`netlab-validate run eth-coax-bus-csmacd`, ten seeds on each side (1, 9001, 17001, ..., 73001),
+window [10, 100) s, reference numbers from `sim/validation/reference/eth-coax-bus-csmacd/opnet.ref`:
+
+| statistic | reduction | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `(global)` `Ethcoax.Delay (sec)` | mean | 0.00012105000000066155 s | 0.00012104999999996998 s | 6.92e-16 s (-5.7e-12 relative) | 3e-14 s | pass |
+| `s0.mac` `Ethcoax.Load (bits/sec)` | sum/time | 100000 | 100000 | 0 (bit-identical) | 1e-7 | pass |
+| `s1.mac` `Ethcoax.Traffic Received (bits/sec)` | sum/time | 100000 | 100000 | 0 (bit-identical) | 1e-7 | pass |
+| `s0.mac` `Ethcoax.Transmission Attempts` | mean | 1 | 1 | 0 (bit-identical) | 1e-12 | pass |
+
+Both sides are **deterministic** at this operating point: all ten runs of ours and all ten runs of
+the reference give the same number to the last bit, so the verdict rule takes the exact branch
+(`|d| <= Delta`) and no t-test is involved. That is the strongest form this harness can report, and
+it is only available because the operating point was chosen to be collision-free.
+
+**No compared number disagrees.** The one non-zero difference among them is the frame delay,
+6.9e-16 s on a 1.2105e-4 s quantity - 5.7 parts in 10^12, and it is arithmetic rather than a
+modelling difference. Both sides compute the delay as the difference of two absolute simulation
+times held as **doubles** (ours in `EthernetMac`: the submit instant goes into the frame as a
+double in seconds and is subtracted at reception), so every sample lands on the double grid at
+its own instant and carries up to `ulp(t)` of error - 1.4e-14 s for t near 100 s. The reference's
+in-window samples take exactly four distinct values, one per binade of t, and the window mean is
+their weighted average; the derivation, the measured values and the re-sized band (3e-14 s, from
+`2 * ulp(duration)`) are in `sim/docs/validation.md` section 6. (A difference that is *not* in any
+of these four numbers did come out of the same capture: E-V5.) The two sides still bracket the
+exact closed form: the reference's mean sits 6.6e-16 s above `(1000 + 208)/1e7 + 2.5e-7` and ours
+3e-17 s below it.
+
+What this does and does not establish:
+
+* it **does** establish, against the reference simulator rather than against our own arithmetic:
+  the frame geometry (payload + 208 bits on the wire, the 64-bit preamble included - counting the
+  preamble or not is a 64-bit difference, which would have shown as 6.4 us on a 121.05 us
+  quantity), that the delay statistic spans MAC
+  encapsulation to MAC decapsulation and contains exactly one tap-to-tap propagation, that the
+  offered load statistic counts the payload the MAC was handed and the received-traffic statistic
+  counts the decapsulated payload, that nothing is lost or duplicated across a bus, that an idle
+  medium costs exactly one transmission attempt, and that a station receives only frames addressed
+  to it (s0 is addressed by nobody and its `Traffic Received` is never written on either side);
+* it does **not** establish anything about the contention mechanisms. Backoff, the jam signal, the
+  collision counter and the deference timer are not exercised at an operating point that is
+  collision-free by construction. That is the next case and it needs no new tooling: the scenario
+  builder takes the interarrival as an argument, so the loaded point is one command on each side;
+* and it does **not** establish that the two sides write these statistics at the same *times*. Four
+  numbers agreeing over a window is not the same claim as four signals agreeing, and the raw
+  series - which the probe route gives us now - says they do not. See E-V5.
+
+### Issue E-V5 (open, OURS): `Ethcoax.Load` is an impulse here and a held level there
+
+This is the one real modelling difference the first comparison found. It does not make the case
+fail - it is invisible to every reduction the case uses - and it is written up rather than fixed,
+because fixing a model to make a comparison look better is the one thing this harness exists to
+prevent. It is a defect of ours all the same.
+
+**What the reference does.** Measured in the raw sample series of
+`seg.s0.mac.Ethcoax.Load (bits/sec)` (capture mode `"normal"`, so these are the writes themselves,
+not a bucket grid):
+
+    0                      Undefined
+    0.10000000000000001    1000
+    0.10012080000000001    0
+    0.1100000000000...     1000
+    0.11012080000000...    0
+    ...
+
+The rising edge is written when the MAC accepts the payload from the layer above; the falling edge
+is written **120.8 us later**, which is `(1000 + 208)/1e7` - exactly the frame's transmission time -
+and is the same instant at which that frame's `Ethcoax.Transmission Attempts` is written. So on the
+reference side `Ethcoax.Load` is a *level*, held for as long as the frame occupies the medium.
+
+**What we do.** `EthernetMac::write_load_stats` (`sim/modules/ethernet/src/mac.cpp`) writes the
+value and the 0 back to back at the accept instant, for all four `Load` statistics:
+
+    op_stat_write (load_bitsec_, bits);
+    op_stat_write (load_bitsec_, 0.0);
+
+so our `Ethcoax.Load` is an *impulse* of zero width. `sim/docs/spec-ethernet-arp.md` section 5.3
+specifies it that way ("write 1.0 then 0.0", "size-of-payload then 0.0"), so the spec is what is
+wrong, not just the code - and the spec row says in its own header that the write sequence "matters
+for OPNET's bucket/sum-time capture modes", which is exactly the sensitivity it then gets wrong.
+
+**Which reductions it changes, with the numbers at this operating point** (4 stations, 1000-bit
+payloads every 10 ms, 10 Mbit/s, window [10, 100) s, so 9000 frames and 120.8 us of transmission
+each):
+
+| reduction of `s0.mac Ethcoax.Load (bits/sec)` | reference | ours | difference |
+|---|---|---|---|
+| `sum` | 9e6 | 9e6 | none - the same values are written, only at different times |
+| `count` | 18000 | 18000 | none (after the window-edge rounding of `sim/docs/validation.md` section 6 - the raw text holds 17999) |
+| `mean` | 500 | 500 | none - equally many 1000s and 0s either way |
+| `sum-per-time` (what the case compares) | 100000 | 100000 | **none** |
+| `time-average` | 1000 x 9000 x 120.8e-6 / 90 = **12.08** | **0** | 100 %, and it is the whole quantity |
+| any bucket capture mode with `time average` | 12.08 | 0 | the same 100 % |
+
+The case compares `sum-per-time`, which is why its verdict is `pass` and why that verdict is not
+papering over anything: the two statistics really do carry the same values with the same multiplicity
+in the same window. What they do not carry is the same *signal*, and the moment a case asks for a
+time average - or reads a scalar the reference collected with a `time average` capture mode, which
+is the default capture mode of the shipped probe files - the two sides disagree completely.
+
+**Smallest reproduction.** One station and one frame. A single 1000-bit payload handed to a coax MAC
+at 10 Mbit/s produces, on the reference side, two rows 120.8 us apart, and on ours two rows at the
+same instant. No bus, no second station and no traffic pattern are needed; `test_bus.cpp` could
+assert the 120.8 us gap directly from a one-frame scenario.
+
+**What is not measured.** Only `Load (bits/sec)` was probed. Whether `Load (bits)`,
+`(packets)` and `(packets/sec)` have the same shape on the reference side is untested - the
+scenario's probe list does not carry probes for them - and so is the corresponding
+`Ethernet.Load` of the non-coax MAC, which is a different process model. Both are one probe each
+to settle, and the fix should not be applied to the three unmeasured statistics on the assumption
+that they behave like the measured one.
+
+**Also measured, and NOT a difference:** `Ethcoax.Traffic Received (bits/sec)` is an impulse on
+both sides (the reference writes its 1000 and its 0 at the same timestamp, `0.10012105` twice), and
+`Ethcoax.Transmission Attempts` is written at the end of transmission on both sides. So this is
+specific to `Load`, not a general disagreement about how statistics are written.
+
+### A capture-boundary artifact, measured so it is not mistaken for a model difference
+
+In the 100 s runs the reference's last `Load` sample is at t = 99.99 and ours at t = 100.0 exactly,
+which looks like our generator firing one extra time. It is not. Re-run with `-duration 100.01`
+and the reference's generator does fire at `100.00000000001425`; in the 100 s run the probe simply
+records no sample at exactly t = duration, because that instant carries the series' `Vector end`
+terminator. Either way it is outside the half-open measurement window `[warmup, duration)` and
+cannot reach a compared number. Worth knowing because the first reading of it was "their generator
+stops early", which would have been a real difference if true.
+
+### Issue E-V1 (closed 2026-12-10): no shipped scenario is a comparable Ethernet scenario - so one was written
+
+The search result that produced this issue still stands and is worth keeping, because it is the
+justification for building a scenario at all. Measured over the 398 `<project>-<scenario>.nt.m`
+files of the installed `example_networks` directory:
 
 | search | files |
 |---|---|
@@ -163,24 +284,21 @@ checked. Counts over the 398 files:
 | `eth.*_station` (regex) | 11 |
 | raw `Traffic Generation Parameters` | 35 |
 
-None of the 35 raw-generator scenarios is on a coaxial bus: the two files that mention `ethcoax` at
-all are not among them, and no file uses the `Eth_Coax` link model.
+None of the 35 raw-generator scenarios is on a coaxial bus, and the one scenario that drives coax
+station models drives them from the application/profile framework. The eight `ethernet_station`
+scenarios sit on 10BaseT links into hubs and switches: a different MAC, a different statistic group
+(`Ethernet.*`, not `Ethcoax.*`) and no tap geometry. A hub-based `ethernet_station` scenario stays
+a *different* candidate case for later, once this module has a hub model worth comparing.
 
-That arm still cannot stand in for this case, for reasons that are about the model and not about
-the search: those stations sit on 10BaseT links into hubs and a switch rather than on a shared
-coaxial bus, so they are a different MAC, a different statistic group (`Ethernet.*`, not
-`Ethcoax.*`) and a different medium with no tap geometry; and the one scenario that mixes a
-self-similar and an exponential generator mixes them in **one** network, so its single global
-Ethernet delay statistic merges the two arms and could not be attributed to either.
+What closed the issue is that the scenario did not have to be clicked together. `op_mkema`
+compiles External Model Access programs and a C compiler is installed, so the scenario is a
+program: `nlcoax.em.c`, outside this repository with the reference tooling, writes both the network
+model and its probe list into the simulator's model directory. The recipe is in
+`sim/docs/validation.md` section 13 and in the case's `opnet_note`; it is parameterised, so the
+loaded operating point (lower `interval_s`) is now one command away rather than another GUI
+session.
 
-So the first comparable Ethernet case still needs a scenario *built* on the reference side. The
-recipe is in the case's `opnet_note`, and it is a few GUI steps (Rapid Configuration, a bus of
-`ethcoax_station` nodes, one attribute edit applied to the selection), not a modelling exercise.
-Until it exists, every Ethernet number in this project is checked against theory only. A
-hub-based `ethernet_station` scenario is a *different* candidate case for later, once this module
-has a hub model worth comparing.
-
-### Issue E-V2 (withdrawn): local statistics ARE capturable
+### Issue E-V2 (withdrawn): local statistics ARE capturable, and as raw samples
 
 What this document said on 2026-12-09: "only `Ethcoax.Delay (sec)` can be captured at all", because
 `-record_gstats TRUE` records global statistics only and the probe route was believed to crash.
@@ -188,26 +306,23 @@ The first half is still true and measured - all 37 rows of a `-record_gstats TRU
 `<group>.<statistic>` with no node path. The conclusion was wrong, because the probe route works
 (E-V3).
 
-Measured 2026-12-10, with `-probe <name>` on the same shipped scenario: the container holds **315**
-statistic rows instead of 37, and the local ones carry their full hierarchical name. So the
-composition of a local name is no longer unknown either:
+The caveat this issue carried until today - that the one probe-collected vector read end to end was
+a 101-point **bucket grid** rather than a sample series - is also gone, and it was never a property
+of the route. `capture mode` is an attribute of each probe; its values are `"normal"`,
+`"sample/<n>"`, `"bucket/<n>/<mode>"` and `"glitch removal"`, and **`"normal"` records every
+sample**. The grid came from the shipped probe file, whose probes are set to
+`bucket/default total/time average`. Our probe list sets `"normal"`, and a probe-collected vector
+is then the raw series, reducible with exactly our own arithmetic. None of the three local
+statistics of `eth-coax-bus-csmacd` carries a caveat any more.
 
-    <network>.<node>.<group>.<statistic>        e.g. ...Ethcoax.Load (bits/sec), ...Ethcoax.Deference Time (sec)
-    annotation column: "<node> of <network>"
+The composition of a local hierarchical name is also corrected by measurement on our own scenario:
 
-and link statistics appear the same way (`<network>.<link>.bus.utilization`,
-`<network>.<link>.bus.throughput (bits/sec)`). The split our module makes - the delay registered
-both locally and globally, the other eleven locally only - is unchanged and still matches the
-installed model; what changes is that "locally only" no longer means "not capturable". The three
-local statistics of `eth-coax-bus-csmacd` therefore no longer carry `opnet_unreachable`; they carry
-the pattern they will be captured with and one honest caveat, below.
+    <subnet>.<node>.<module>.<group>.<statistic>     seg.s1.mac.Ethcoax.Traffic Received (bits/sec)
+    annotation column:  "<module> of <subnet>.<node>"
 
-One caveat IS open, and it is about the shape of the data rather than the route: the one
-probe-collected vector read end to end came out as a **bucket grid** - 101 points three seconds
-apart over [0, 300] s - and not as the raw sample series. Buckets with no data print the word
-`Undefined` and the last grid point prints `Vector end`. Whether a probe can instead be set to
-record every sample is a setting on the probe and has not been measured; until it is, a local
-statistic captured this way cannot be reduced with the same arithmetic as our own samples.
+The module **is** in the name when the probe names a module; the earlier reading
+(`<network>.<node>.<group>.<statistic>`) came from a probe file that named none. A global statistic
+keeps its bare `<group>.<statistic>`.
 
 ### Issue E-V3 (withdrawn): `-probe` takes a NAME, not a path
 
@@ -224,15 +339,48 @@ abort. It prints
 and then completes normally - 319,787 events, "Simulation Completed", 0.08 s - having recorded
 nothing. Re-run with `-probe LANs-coaxial_ethernet` and nothing else changed, it records the 315
 rows of E-V2. The expensive failure mode is therefore silence, not a crash, which is why
-`fetch_reference.sh` now refuses a `-probe` argument carrying a directory separator, a drive letter
-or the `.pb.m` extension *before* a simulation is paid for, and passes a bare name with the current
+`fetch_reference.sh` refuses a `-probe` argument carrying a directory separator, a drive letter or
+the `.pb.m` extension *before* a simulation is paid for, and passes a bare name with the current
 directory set to the model directory.
 
 The "Invalid Memory Access" abort that was attributed to `-probe` is real, but it belongs to
 `op_cvov -vector_data` asked for every vector; that one reproduces, and the capture script refuses
 it (section 12 of sim/docs/validation.md).
 
-### A difference worth knowing before the first comparison
+### Issue E-V4 (open, on the reference side): the installed `sink` process model is damaged
+
+This is not a defect of ours and not one we can fix in place, but it is in the path of every coax
+station scenario, so it is written down here.
+
+`ethcoax_station_adv` - the only shipped coax station node model - contains a module whose process
+model is `sink`. The installed `sink.pr.m` carries two states no sink needs (`st_12`, `st_13`) and
+a second **unconditional** transition out of `DISCARD` beside the original `DISCARD -> DISCARD`
+self transition. Two transitions with an empty condition leave the same state, so the FSM is
+ambiguous and the run aborts on the first packet the sink receives. The abort reports that more
+than one transition out of `DISCARD` was true, and names the instant (t = 0.100821 s), the event
+number, the module (the `sink` of s1) and the kernel procedure that caught it. (That is our
+wording: the reference's own message text is quoted only outside this repository, in
+`~/netlab-oracles/opnet/ema/README.md`.)
+
+Evidence that the file was modified in place rather than shipped this way: of every process model
+in the installed `std/base` library, `sink.pr.m` is the only one whose tfile header names this
+machine and user (`DOCKERW-5LKQBAQ` / `Docker`), format `145A` and revision `2`; all the others
+name the vendor's build host and revision 1. No shipped example scenario uses a node model
+containing a `sink` module, which is why nothing had hit it before.
+
+Workaround, explicit rather than silent: `nlfix.em.c` writes two repaired **copies** into the model
+directory and never writes to the installation - `nl_sink` (the same process model with that one
+transition destroyed, nothing else changed) and `nl_ethcoax_station` (`ethcoax_station_adv` with
+its sink module's `process model` attribute pointed at `nl_sink`). The scenario uses
+`nl_ethcoax_station`. The sink discards packets and registers nothing this case compares
+(`Traffic Sink.*`, none of which is in the case), so the repair cannot move a compared number.
+
+The remaining risk this leaves is narrow and worth naming: if the damaged edit touched anything
+else in that file, the repair restores a model that is *not* the vendor's. The only compared
+quantities are written by the MAC, which was not touched, so the comparison below does not depend
+on it; a future case that compares `Traffic Sink.*` on a coax station would.
+
+### A difference worth knowing before the next comparison
 
 A statistic that a model *registers* but never *writes* behaves differently on the two sides. The
 reference's summary export still has a row for it; our results run directory simply has no vector
@@ -243,3 +391,8 @@ ours. `build_reference` refuses those rows by name instead of turning one into a
 other column *empty*; every column empty, the count included. The count itself cannot be part of
 the test, because a summary export cannot distinguish "never written" from "one sample of value 0
 at t = 0" - only the series export can, so that statistic has to be captured as a series.
+
+This case met that shape immediately and it is a fidelity result rather than a nuisance:
+`seg.s0.mac.Ethcoax.Traffic Received (bits/sec)` has an **empty** summary row, because s0 receives
+from nobody - exactly the asymmetry the case was built around. The statistic the case compares is
+s1's, which does receive.

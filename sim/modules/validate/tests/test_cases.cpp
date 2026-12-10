@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -171,6 +172,86 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
         }
     }
     CHECK(checked == 12);
+}
+
+TEST_CASE("the coax case's captured reference is paired with our seeds and exact",
+          "[validate][cases][opnet]") {
+    const CaseCatalogue cat = builtin_cases();
+    const ValidationCase* c = cat.find("eth-coax-bus-csmacd");
+    REQUIRE(c != nullptr);
+
+    // This is the first case whose reference numbers come from the reference simulator instead of
+    // from a closed form, and the capture route is part of the claim rather than an implementation
+    // detail: one run per seed of the case's OWN seed list, recorded through a probe file - the
+    // only route that reaches a statistic the reference registers locally.
+    CHECK(c->opnet_scenario == "NETLAB-ethcoax4");
+    CHECK(c->opnet_probe == "NETLAB-ethcoax4");
+    CHECK_FALSE(c->opnet_record_gstats);
+    for (const auto& t : c->stats) {
+        INFO(t.key.to_string());
+        // MEASURED: a local statistic is named <subnet>.<node>.<module>.<group>.<statistic> when
+        // the probe names a module, so a pattern for a local statistic has to carry the module.
+        // Dropping it is the one mistake that makes a pattern match nothing, and a pattern that
+        // matches nothing is where a silent zero would come from.
+        if (t.opnet_pattern.rfind("...", 0) == 0)
+            CHECK(t.opnet_pattern.find(".mac.Ethcoax.") != std::string::npos);
+        else
+            CHECK(t.opnet_pattern == "Ethcoax.Delay (sec)");
+    }
+
+    // The delay band is sized from the ARITHMETIC and not from the margin the capture happened to
+    // leave: both sides form the frame delay as the difference of two absolute simulation times
+    // held as doubles, so one sample carries up to ulp(t) of rounding error and the difference of
+    // the two window means at most 2 * ulp(duration_s). Pinned here because the bound grows with
+    // the run: a case that is later lengthened must not keep a band derived for a shorter one.
+    // See sim/docs/validation.md section 6, "Where the 6.9e-16 s comes from".
+    {
+        const StatTarget* delay = c->find_stat("(global)|Ethcoax.Delay (sec)|mean");
+        REQUIRE(delay != nullptr);
+        const double ulp_t =
+            std::nextafter(c->duration_s, std::numeric_limits<double>::infinity()) - c->duration_s;
+        CHECK(ulp_t > 0);
+        CHECK(delay->band.absolute >= 2 * ulp_t);
+        // No relative term: the noise is ulp(TIME) and has nothing to do with the size of the
+        // delay, so a relative band would be the wrong shape even where it is numerically inert.
+        CHECK(delay->band.relative == 0.0);
+        // ... and it still refuses a difference our own picosecond time grid could represent.
+        CHECK(delay->band.absolute < 1e-12);
+    }
+
+    auto bundle = load_reference_bundle(reference_root(), c->id);
+    REQUIRE(bundle.has_value());
+    // The captured file is the evidence this case now rests on: if it is renamed, deleted or
+    // emptied the case silently falls back to its analytic reference, which is exactly the
+    // regression this check exists for.
+    REQUIRE(bundle->opnet.has_value());
+    CHECK(bundle->opnet->kind == ReferenceKind::Opnet);
+
+    const auto forms = closed_forms(*c);
+    REQUIRE(forms.size() == c->stats.size());
+    for (const auto& t : c->stats) {
+        const std::string key = t.key.to_string();
+        INFO(key);
+        const ReferenceEntry* e = bundle->opnet->find(key);
+        REQUIRE(e != nullptr);
+        // Paired replications: one reference run per seed of ours, the same seeds in the same
+        // order. Unpaired samples would still compare, but the claim would be weaker than it
+        // reads.
+        std::vector<std::uint64_t> seeds;
+        for (const auto& [seed, v] : e->samples) seeds.push_back(seed);
+        CHECK(seeds == c->seeds);
+        // Every captured replication is inside the case's own equivalence band of the number the
+        // case derives from its parameters. This is the 1:1 claim for this operating point, and
+        // it is checked per seed rather than on the mean so that a single disagreeing run cannot
+        // be averaged away.
+        const double expect = forms.at(key);
+        const double tol = t.band.half_width(expect);
+        REQUIRE(tol > 0);
+        for (const auto& [seed, v] : e->samples) {
+            INFO("seed " << seed << ": reference " << v << " vs closed form " << expect);
+            CHECK(std::abs(v - expect) <= tol);
+        }
+    }
 }
 
 TEST_CASE("a case definition that cannot be compared is refused", "[validate][cases]") {

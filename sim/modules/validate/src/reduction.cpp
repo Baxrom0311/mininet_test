@@ -71,9 +71,15 @@ Result<double> reduce(Reduction r, const std::vector<Sample>& samples, const Win
     // high by 1/n whenever the series happens to be aligned to a window edge - a periodic source
     // with warmup_s a multiple of its interval, say. The reference simulator's series is reduced
     // by the same function, so both sides count the same set.
-    const auto first = std::lower_bound(samples.begin(), samples.end(), w.start,
+    //
+    // `w.edge_tolerance` (zero unless a reference series set it) snaps an instant printed just
+    // short of an edge onto that edge instead of letting its sign decide a whole sample; the
+    // window is still half-open afterwards, so a snapped `start` sample is in and a snapped `end`
+    // sample is out.
+    const SimTime tol = w.edge_tolerance;
+    const auto first = std::lower_bound(samples.begin(), samples.end(), w.start - tol,
                                         [](const Sample& s, SimTime t) { return s.time < t; });
-    const auto last = std::lower_bound(samples.begin(), samples.end(), w.end,
+    const auto last = std::lower_bound(samples.begin(), samples.end(), w.end - tol,
                                        [](const Sample& s, SimTime t) { return s.time < t; });
     // `last` and `time-average` are about the *level* of the signal rather than about the sample
     // set, and a signal is defined at the closing instant of the window, so they use the closed
@@ -119,9 +125,15 @@ Result<double> reduce(Reduction r, const std::vector<Sample>& samples, const Win
             double area = 0;
             SimTime t = w.start;
             for (auto it = first; it != last_closed; ++it) {
-                area += level * (it->time - t).seconds();
+                // A sample inside the edge tolerance contributes area as if it had been written on
+                // the edge, which is also what keeps `it->time - t` from going negative when the
+                // tolerance pulled `first` back before `w.start`.
+                SimTime ts = it->time;
+                if (ts < w.start) ts = w.start;
+                if (ts > w.start && w.end > ts && w.end - ts <= tol) ts = w.end;
+                area += level * (ts - t).seconds();
                 level = it->value;
-                t = it->time;
+                t = ts;
             }
             area += level * (w.end - t).seconds();
             return area / len;
