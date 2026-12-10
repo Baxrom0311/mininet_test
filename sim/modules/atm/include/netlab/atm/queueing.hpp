@@ -132,9 +132,11 @@ private:
     std::vector<Vc> q_;
     std::vector<VcCounters> vcs_;
     std::map<std::int32_t, std::size_t> by_ref_;
-    // Round-robin cursor per category: index into cat_[c].
-    std::vector<std::vector<std::size_t>> cat_{kServiceCategoryCount};
-    std::vector<std::size_t> cursor_{kServiceCategoryCount, 0};
+    // The VCs of each category, in registration order, and the round-robin cursor into that
+    // list. Both are sized once, with explicit construction: a braced initialiser here would
+    // build a two-element vector holding {5, 0} instead of five zeroes.
+    std::vector<std::vector<std::size_t>> cat_ = std::vector<std::vector<std::size_t>>(kServiceCategoryCount);
+    std::vector<std::size_t> cursor_ = std::vector<std::size_t>(kServiceCategoryCount, 0);
 
     std::uint32_t used_ = 0, peak_ = 0;
     std::uint64_t in_ = 0, out_ = 0, drop_full_ = 0, drop_epd_ = 0, drop_ppd_ = 0, efci_ = 0;

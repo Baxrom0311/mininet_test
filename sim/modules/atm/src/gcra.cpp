@@ -8,14 +8,17 @@ namespace {
 // The two conforming branches of the reference's test both end with X = max(X_1, 0) + I, and
 // "X_1 < 0 or X_1 < L" is "X_1 < max(0, L)". Keeping it in one place makes the strictness of the
 // comparison visible at the single point that decides it.
-inline bool conforms(double x1, double limit) { return x1 < std::max(0.0, limit); }
+inline bool conforms(double x1, double limit, bool inclusive) {
+    const double l = std::max(0.0, limit);
+    return inclusive ? x1 <= l : x1 < l;
+}
 }  // namespace
 
 bool LeakyBucket::conforming(SimTime t, bool commit) {
     if (!active()) return true;  // no rate in the contract: nothing to police
     const double now = t.seconds();
     const double x1 = x_ - (now - lct_);
-    if (!conforms(x1, limit_)) return false;
+    if (!conforms(x1, limit_, inclusive_)) return false;
     if (commit) {
         x_ = std::max(x1, 0.0) + inc_;
         lct_ = now;
@@ -53,7 +56,8 @@ UpcPolicy UpcPolicy::for_category(ServiceCategory c) {
     return p;
 }
 
-Policer::Policer(const TrafficDescriptor& td, UpcPolicy policy, SimTime start, bool scr_limit_includes_cdvt)
+Policer::Policer(const TrafficDescriptor& td, UpcPolicy policy, SimTime start, bool scr_limit_includes_cdvt,
+                 bool inclusive_limit)
     : policy_(policy) {
     // Every connection in this module is a PVC (no signalling), so of the reference's five
     // configuration options only three can differ here: AllOff never polices, SvcOn polices only
@@ -68,8 +72,8 @@ Policer::Policer(const TrafficDescriptor& td, UpcPolicy policy, SimTime start, b
 
     const double pcr = td.pcr, pcr0 = td.effective_pcr0();
     const double scr = td.scr, scr0 = td.effective_scr0();
-    if (pcr > 0) pcr_ = LeakyBucket(1.0 / pcr, td.cdvt, start);
-    if (pcr0 > 0) pcr0_ = LeakyBucket(1.0 / pcr0, td.cdvt, start);
+    if (pcr > 0) pcr_ = LeakyBucket(1.0 / pcr, td.cdvt, start, inclusive_limit);
+    if (pcr0 > 0) pcr0_ = LeakyBucket(1.0 / pcr0, td.cdvt, start, inclusive_limit);
     // Burst tolerance, ATM Forum TM 4.0: BT = (MBS - 1) * (1/SCR - 1/PCR). A misconfigured
     // contract with SCR > PCR would make it negative; clamp to zero rather than let a negative
     // limit turn the bucket into a strictly-conforming-only one by accident.
@@ -77,8 +81,8 @@ Policer::Policer(const TrafficDescriptor& td, UpcPolicy policy, SimTime start, b
     const std::uint32_t mbs0 = td.effective_mbs0();
     if (scr0 > 0 && pcr0 > 0 && mbs0 >= 1) bt0_ = std::max(0.0, (static_cast<double>(mbs0) - 1.0) * (1.0 / scr0 - 1.0 / pcr0));
     const double extra = scr_limit_includes_cdvt ? td.cdvt : 0.0;
-    if (scr > 0) scr_ = LeakyBucket(1.0 / scr, bt_ + extra, start);
-    if (scr0 > 0) scr0_ = LeakyBucket(1.0 / scr0, bt0_ + extra, start);
+    if (scr > 0) scr_ = LeakyBucket(1.0 / scr, bt_ + extra, start, inclusive_limit);
+    if (scr0 > 0) scr0_ = LeakyBucket(1.0 / scr0, bt0_ + extra, start, inclusive_limit);
 }
 
 UpcStatus Policer::assess(SimTime t, Clp clp) {

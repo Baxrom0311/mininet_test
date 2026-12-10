@@ -4,10 +4,17 @@ namespace netlab::atm {
 
 bool ConnTable::add(ConnEntry e, bool allow_reserved_vci) {
     if (e.in_port < 0) return false;
-    if (e.in_vpi > kMaxVpi || e.out_vpi > kMaxVpi) return false;
+    if (e.in_vpi > kMaxVpi) return false;
+    if (!e.terminates() && e.out_vpi > kMaxVpi) return false;
     if (!e.vp_switched) {
-        if (e.in_vci > kMaxVci || e.out_vci > kMaxVci) return false;
-        if (!allow_reserved_vci && (e.in_vci < kFirstUserVci || e.out_vci < kFirstUserVci)) return false;
+        if (e.in_vci > kMaxVci) return false;
+        if (!allow_reserved_vci && e.in_vci < kFirstUserVci) return false;
+        // The egress key only has to make sense when the entry forwards: a terminating entry's
+        // out_vpi / out_vci are never used.
+        if (!e.terminates()) {
+            if (e.out_vci > kMaxVci) return false;
+            if (!allow_reserved_vci && e.out_vci < kFirstUserVci) return false;
+        }
         if (vc_.contains(VcKey{e.in_port, e.in_vpi, e.in_vci})) return false;
     } else {
         if (vp_.contains(VpKey{e.in_port, e.in_vpi})) return false;

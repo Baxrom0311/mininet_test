@@ -51,76 +51,93 @@ EnqueueResult PortQueues::enqueue(std::int32_t conn_ref, packet::Packet cell, Si
     const bool last = h && pt_is_last(h->pt);
     const bool clp0 = !h || h->clp == Clp::High;
 
+    // The AUU cell ends the PDU, whatever happened to the rest of it: both discard states and
+    // the "a PDU is in progress" flag clear together. Forgetting one of them is how a single
+    // congested instant turns into an endlessly broken VC.
+    auto end_of_pdu = [&] {
+        v.epd_active = false;
+        v.ppd_active = false;
+        v.mid_pdu = false;
+    };
     auto drop = [&](EnqueueOutcome o, std::uint64_t& counter) {
         ++counter;
         ++c.dropped;
         r.outcome = o;
-        // Once a cell of this PDU is gone the rest of it is useless; keep dropping until the
-        // AUU cell, which is what partial packet discard means.
-        if (user && !last) v.ppd_active = true;
-        if (last) {
-            v.ppd_active = false;
-            v.epd_active = false;
-            v.mid_pdu = false;
-        }
         return r;
     };
 
-    // A PDU already given up on: every cell goes, the AUU cell included, and the flag clears
-    // when that AUU cell is seen.
-    if (user && v.epd_active) {
-        if (last) {
-            ++drop_epd_;
-            ++c.dropped;
-            v.epd_active = false;
-            v.mid_pdu = false;
-            r.outcome = EnqueueOutcome::DroppedEpd;
-            return r;
-        }
-        return drop(EnqueueOutcome::DroppedEpd, drop_epd_);
+    // A management cell (OAM, RM) is not part of any PDU: it is never marked, never subject to
+    // the discard thresholds, and never touches the PDU state. Only a full buffer stops it.
+    if (!user) {
+        if (used_ >= cfg_.capacity_cells) return drop(EnqueueOutcome::DroppedFull, drop_full_);
+        v.cells.emplace_back(std::move(cell), now);
+        ++used_;
+        if (used_ > peak_) peak_ = used_;
+        ++in_;
+        ++c.cells_in;
+        r.outcome = EnqueueOutcome::Queued;
+        return r;
     }
-    // Partial discard keeps the AUU cell so the receiver still sees a boundary.
-    if (user && v.ppd_active && !last) return drop(EnqueueOutcome::DroppedPpd, drop_ppd_);
 
     const double occ = occupancy();
-    const bool pdu_start = user && !v.mid_pdu;
     const double epd_t = clp0 ? cfg_.thresholds.clp0_epd : cfg_.thresholds.clp1_epd;
     const double ppd_t = clp0 ? cfg_.thresholds.clp0_ppd : cfg_.thresholds.clp1_ppd;
 
-    // Early discard only ever starts at the first cell of a PDU: giving up in the middle is
-    // partial discard, which is the next test.
-    if (pdu_start && occ >= epd_t) {
-        v.epd_active = true;
-        v.mid_pdu = !last;
+    // 1. A PDU already given up on by early discard: every cell goes, the AUU cell included.
+    if (v.epd_active) {
         if (last) {
-            ++drop_epd_;
-            ++c.dropped;
-            v.epd_active = false;
-            v.mid_pdu = false;
-            r.outcome = EnqueueOutcome::DroppedEpd;
-            return r;
+            end_of_pdu();
+        } else {
+            v.mid_pdu = true;
         }
         return drop(EnqueueOutcome::DroppedEpd, drop_epd_);
     }
-    if (user && !last && occ >= ppd_t) {
+    // 2. A PDU already damaged: drop the rest of it but keep the AUU cell, so the receiver still
+    //    sees where the PDU ended instead of merging it with the next one.
+    if (v.ppd_active && !last) {
         v.mid_pdu = true;
         return drop(EnqueueOutcome::DroppedPpd, drop_ppd_);
     }
+    // 3. Early discard starts only at the first cell of a PDU: giving up in the middle is
+    //    partial discard, which is the next test.
+    if (!v.mid_pdu && occ >= epd_t) {
+        if (last) {
+            end_of_pdu();
+        } else {
+            v.epd_active = true;
+            v.mid_pdu = true;
+        }
+        return drop(EnqueueOutcome::DroppedEpd, drop_epd_);
+    }
+    // 4. Partial discard threshold, mid-PDU and never on the AUU cell.
+    if (!last && occ >= ppd_t) {
+        v.ppd_active = true;
+        v.mid_pdu = true;
+        return drop(EnqueueOutcome::DroppedPpd, drop_ppd_);
+    }
+    // 5. A genuinely full buffer. The rest of this PDU is useless, so it goes too.
     if (used_ >= cfg_.capacity_cells) {
-        if (user) v.mid_pdu = !last;
+        if (last) {
+            end_of_pdu();
+        } else {
+            v.ppd_active = true;
+            v.mid_pdu = true;
+        }
         return drop(EnqueueOutcome::DroppedFull, drop_full_);
     }
 
-    if (user) {
-        // Mark congestion on the way in, which is where the queue the cell will wait in is known.
-        if (occ >= cfg_.thresholds.efci && cfg_.thresholds.efci < 1.0 && !pt_is_congested(h->pt)) {
-            CellHeader marked = *h;
-            marked.pt = pt_set_efci(marked.pt);
-            (void)write_cell(cell, marked);
-            r.efci_marked = true;
-            ++efci_;
-        }
-        v.mid_pdu = !last;
+    // Mark congestion on the way in, which is where the queue the cell will wait in is known.
+    if (occ >= cfg_.thresholds.efci && cfg_.thresholds.efci < 1.0 && !pt_is_congested(h->pt)) {
+        CellHeader marked = *h;
+        marked.pt = pt_set_efci(marked.pt);
+        (void)write_cell(cell, marked);
+        r.efci_marked = true;
+        ++efci_;
+    }
+    if (last) {
+        end_of_pdu();
+    } else {
+        v.mid_pdu = true;
     }
 
     v.cells.emplace_back(std::move(cell), now);

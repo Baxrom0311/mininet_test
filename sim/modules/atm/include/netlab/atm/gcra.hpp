@@ -9,9 +9,12 @@
 //     X_1 < 0   -> conforming, X  = I,        LCT = t
 //     X_1 < L   -> conforming, X  = X_1 + I,  LCT = t
 //     otherwise -> non-conforming, state unchanged
-// A strict `<` means a cell arriving exactly L late is already non-conforming; with L = 0 only
-// the first branch can conform, so a cell exactly one emission interval apart conforms and one
-// a picosecond early does not.
+// The `<` is STRICT, and that is not what ITU-T I.371 and TM 4.0 say: the standard declares a
+// cell non-conforming when X_1 > L, so a cell with X_1 exactly L conforms. The difference is
+// invisible unless a comparison lands exactly on the limit, and with CDVT = 0 it lands there on
+// every cell of a source paced at exactly the PCR - which the reference then rejects every
+// second cell of. `inclusive_limit` switches to the standard's form; the default reproduces the
+// reference. See atm.md section 6.3, which measures both.
 #include <cstdint>
 
 #include "netlab/atm/types.hpp"
@@ -25,8 +28,8 @@ namespace netlab::atm {
 class LeakyBucket {
 public:
     LeakyBucket() = default;
-    LeakyBucket(double increment, double limit, SimTime start)
-        : inc_(increment), limit_(limit), lct_(start.seconds()) {}
+    LeakyBucket(double increment, double limit, SimTime start, bool inclusive_limit = false)
+        : inc_(increment), limit_(limit), lct_(start.seconds()), inclusive_(inclusive_limit) {}
 
     bool active() const { return inc_ > 0; }
     double increment() const { return inc_; }
@@ -39,6 +42,7 @@ public:
 
 private:
     double inc_ = 0, limit_ = 0, x_ = 0, lct_ = 0;
+    bool inclusive_ = false;
 };
 
 // The UPC action a non-conforming cell gets, per bucket. Named after what it does, with the same
@@ -83,8 +87,11 @@ enum class UpcStatus : std::uint8_t { Accepted, Tagged, Discarded };
 class Policer {
 public:
     Policer() = default;
+    // `scr_limit_includes_cdvt` switches the SCR bucket's limit from BT (the reference) to
+    // BT + CDVT (TM 4.0); `inclusive_limit` switches the conformance comparison from the
+    // reference's strict `<` to the standard's `<=`.
     Policer(const TrafficDescriptor& td, UpcPolicy policy, SimTime start,
-            bool scr_limit_includes_cdvt = false);
+            bool scr_limit_includes_cdvt = false, bool inclusive_limit = false);
 
     // Assesses one cell arriving at `t` with cell loss priority `clp`, applying the scheme's
     // bucket assignment and actions. Tagging is reported, not applied: the caller owns the cell.

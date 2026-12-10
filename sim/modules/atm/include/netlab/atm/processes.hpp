@@ -1,0 +1,190 @@
+#pragma once
+// The ATM process models (sim/docs/atm.md section 8), written in the house FSM style: a table of
+// states and transitions plus executives bound by name, driven through the op_* layer.
+//
+// Two models, which between them cover the module graph of an ATM switch and of an ATM-attached
+// host:
+//
+//   atm_switch  N ports. Cells arrive on input stream p, are looked up in the connection table,
+//               policed, translated and queued on the output port's per-VC queue; each port
+//               clocks cells out at its own rate.
+//   atm_uni     one port and the AAL5 service above it. Takes SDUs from the higher layer on
+//               input stream 0, segments them and clocks the cells out of its single port;
+//               reassembles cells arriving on input stream 1 and delivers SDUs up on output
+//               stream 0.
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "netlab/atm/aal5.hpp"
+#include "netlab/atm/stats.hpp"
+#include "netlab/atm/switch.hpp"
+#include "netlab/netaddr/ipv4.hpp"
+#include "netlab/process/kp.hpp"
+#include "netlab/process/module.hpp"
+#include "netlab/process/process.hpp"
+
+namespace netlab::atm {
+
+namespace model {
+inline constexpr std::string_view atm_switch = "atm_switch";
+inline constexpr std::string_view atm_uni = "atm_uni";
+}  // namespace model
+
+// Self-interrupt codes. They are module-local, so they only have to be distinct from each other.
+namespace intrpt_code {
+inline constexpr int kPortTransmitDone = 0x41'00;  // + port index
+inline constexpr int kSegmentReady = 0x42'00;
+inline constexpr int kReassemblyTimer = 0x43'00;
+}  // namespace intrpt_code
+
+// ---- what a scenario hands the switch process -------------------------------------------------
+struct SwitchSetup {
+    std::vector<SwitchPortConfig> ports;
+    std::vector<ConnEntry> connections;
+    SwitchDelays delays{};
+    // Round-robin weight per connection, by conn_ref; absent means 1.
+    std::map<std::int32_t, std::uint32_t> weights;
+    // Input stream index of port p is in_strm[p]; output stream index is out_strm[p].
+    std::vector<int> in_strm;
+    std::vector<int> out_strm;
+};
+
+// ---- what a scenario hands a host ------------------------------------------------------------
+// An outgoing connection of a host: where an SDU goes when the higher layer asks for this
+// destination. With no signalling the mapping is static, which is what the reference's own
+// IP-over-ATM example does with a text mapping table (atm.md fact F18).
+struct HostConnection {
+    std::int32_t conn_ref = -1;
+    std::uint32_t vpi = 0;
+    std::uint32_t vci = kFirstUserVci;
+    ServiceCategory category = ServiceCategory::Ubr;
+    TrafficDescriptor contract{};
+    UpcPolicy policy{};
+    std::uint32_t weight = 1;
+    // The IP next hop this connection serves. An unset address makes it the default connection.
+    netaddr::Ipv4Address next_hop{};
+    bool is_default = false;
+};
+
+struct HostSetup {
+    SwitchPortConfig port{};
+    std::vector<HostConnection> connections;
+    // Incoming VCs this host terminates: (vpi, vci) -> conn_ref, used to pick the reassembler.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> terminating;
+    int higher_in_strm = 0;   // SDUs from the higher layer arrive here
+    int line_in_strm = 1;     // cells from the line arrive here
+    int higher_out_strm = 0;  // reassembled SDUs leave here
+    int line_out_strm = 1;    // cells leave here
+    SimTime reassembly_timeout = SimTime::from_seconds(600.0);
+    Aal5SendOptions aal5{};
+};
+
+// ---- atm_switch -------------------------------------------------------------------------------
+class AtmSwitchProcess : public process::Process {
+public:
+    const process::FsmDef& fsm() const override;
+    void bind(process::Binder& b) override;
+
+    const AtmSwitch& fabric() const { return sw_; }
+    AtmSwitch& fabric() { return sw_; }
+
+private:
+    void init_enter();
+    void idle_exit();
+    void arrival_enter();
+    void transmit_enter();
+    bool cond_transmit();
+    bool cond_arrival();
+
+    void start_port_if_idle(PortId p);
+    void register_statistics();
+    void write_port_statistics(PortId p);
+
+    const SwitchSetup* setup_ = nullptr;
+    AtmSwitch sw_;
+    std::vector<bool> port_busy_;
+    std::vector<process::Stathandle> st_sent_pkts_, st_sent_bits_, st_rcvd_pkts_, st_rcvd_bits_;
+    std::vector<process::Stathandle> st_drop_pkts_, st_drop_bits_, st_buf_pkts_, st_buf_bytes_;
+    std::vector<process::Stathandle> st_qdelay_, st_qdev_, st_latency_;
+    std::array<process::Stathandle, kServiceCategoryCount> st_clr_{};
+    // Set by the exit executive of `idle`, read by the enter executives that follow it.
+    int intrpt_strm_ = -1;
+    int intrpt_code_ = 0;
+    bool is_transmit_ = false;
+    PortId transmit_port_ = kNoPort;
+    std::map<packet::PacketId, SimTime> arrival_time_;
+};
+
+// ---- atm_uni ----------------------------------------------------------------------------------
+class AtmUniProcess : public process::Process {
+public:
+    const process::FsmDef& fsm() const override;
+    void bind(process::Binder& b) override;
+
+    std::uint64_t sdus_sent() const { return sdus_sent_; }
+    std::uint64_t sdus_delivered() const { return sdus_delivered_; }
+    std::uint64_t cells_sent() const { return cells_sent_; }
+    std::uint64_t cells_received() const { return cells_received_; }
+    std::uint64_t reassembly_errors() const { return reassembly_errors_; }
+    const PortQueues& queues() const { return q_; }
+    const DelayAccumulator& cell_delay() const { return cell_delay_; }
+    const DelayAccumulator& aal5_delay() const { return aal5_delay_; }
+
+private:
+    void init_enter();
+    void idle_exit();
+    void from_higher_enter();
+    void from_line_enter();
+    void transmit_enter();
+    bool cond_from_higher();
+    bool cond_from_line();
+    bool cond_transmit();
+
+    void start_if_idle();
+    const HostConnection* connection_for(const packet::Packet& sdu) const;
+
+    const HostSetup* setup_ = nullptr;
+    PortQueues q_;
+    std::map<std::int32_t, Policer> policers_;
+    // One reassembly context per incoming VC, keyed by (vpi, vci) so the order is deterministic.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, Aal5Reassembler> rsm_;
+    std::shared_ptr<const packet::Format> cell_fmt_, pdu_fmt_;
+    bool busy_ = false;
+    int intrpt_strm_ = -1;
+    int intrpt_code_ = 0;
+    bool is_transmit_ = false;
+    std::uint64_t sdus_sent_ = 0, sdus_delivered_ = 0, cells_sent_ = 0, cells_received_ = 0;
+    std::uint64_t reassembly_errors_ = 0;
+    DelayAccumulator cell_delay_, aal5_delay_;
+    std::array<DelayAccumulator, kServiceCategoryCount> class_delay_{};
+    process::Stathandle st_cell_delay_{}, st_cdv_{}, st_aal5_delay_{}, st_aal5_dv_{};
+    std::array<process::Stathandle, kServiceCategoryCount> st_class_delay_{}, st_class_cdv_{};
+    // The connection a cell was received on, so the delay can be charged to its class.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, ServiceCategory> in_class_;
+};
+
+// ---- the setup registries ---------------------------------------------------------------------
+// A process picks its configuration up when it initialises, from a registry keyed by the network
+// and the module. Written before the run and read-only while it runs, so nothing about it can
+// vary with the partition or thread count. `clear_atm_setups` drops every entry, which a test
+// that builds a second network in the same process calls first.
+void set_switch_setup(const process::Network& net, process::ObjId module, SwitchSetup setup);
+void set_host_setup(const process::Network& net, process::ObjId module, HostSetup setup);
+const SwitchSetup* switch_setup_of(const process::Network& net, process::ObjId module);
+const HostSetup* host_setup_of(const process::Network& net, process::ObjId module);
+void clear_atm_setups();
+
+// The live switch fabric / host process of a module, for a test that wants its counters after a
+// run. Null until the process has initialised.
+AtmSwitchProcess* switch_process_of(process::Network& net, process::ObjId module);
+AtmUniProcess* uni_process_of(process::Network& net, process::ObjId module);
+
+// Registers both models and every ATM format in `net`. Idempotent.
+void register_models(process::Network& net);
+
+}  // namespace netlab::atm
