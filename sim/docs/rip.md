@@ -267,13 +267,21 @@ connected interface with the reference model's own defaults, link 2 broken at 60
 **52 pass, 0 fail, 0 inconclusive**. The full argument is
 `sim/validation/cases/rip-convergence.md`; what matters here is what it says about this module.
 
-**What agreed, exactly.** All 40 forwarding-table metrics - five routers x four prefixes x two
+**What agreed, exactly.** All 60 forwarding-table metrics - five routers x four prefixes x three
 snapshots - are identical on both sides, on every seed, including every "no route" after the
 partition. So this port agrees with the reference on: the hop count it installs for every prefix;
 that a failed interface's own connected route leaves the forwarding table; that the learned routes
 on the far side of a partition are poisoned and flushed rather than left to age out; and that the
 break is not over-propagated (the two multi-hop routes that should survive on the far side of the
 break do survive, at the metric they had).
+
+The third snapshot - read at 95 s, while the poisoned routes are still held - is what makes the
+re-convergence itself comparable, because the final table has already thrown the evidence away.
+Both simulators show the same thing there, and it is an asymmetry worth naming: a router that
+**hears** about the break holds the prefix at metric 16 for the route timeout and only then
+drops it, while the two routers that own an end of the dead link **detected** the failure
+themselves and deleted everything they had learned through that interface without poisoning
+their own tables. Twenty of the sixty metrics say that, and they say it on both sides.
 
 The update traffic agreed exactly too - 99.2 bit/s sent and 70.4 bit/s delivered, and message
 counts of 6, 12, 12 sent and 6, 6 received - which pins three things together: the message size
@@ -318,6 +326,58 @@ of both the mean and the variance comparison falls as `1/sqrt(n)`, a reference r
 scenario costs about 0.02 s of VM time, and the case's seed list must not be extended after a
 result has been looked at - a fresh, larger, pre-declared list is the honest way to do it. Until
 then this is an observation with its numbers written down, not a finding.
+
+### R-V2. A poisoned route keeps its original install time on our side (open)
+
+**MEASURED 2026-12-10**, and it is the reason the case compares the re-convergence *table* but
+not the re-convergence *time*.
+
+When a triggered update arrives carrying metric 16 for a prefix a router already holds, the
+reference treats the replacement as a new install and **re-stamps** the forwarding table's
+`InsertTime`. Our FIB updates the entry in place and keeps the stamp of the original install.
+The clearest single demonstration, seed 1, the same route of the same router in two tables of the
+same run family:
+
+| | reference | ours |
+|---|---|---|
+| `r0 -> 192.0.2.0/24` at the 50 s snapshot | metric 2, installed 10.576 s | metric 2 |
+| the same route at the 95 s snapshot | metric **16**, installed **61.807 s** | metric 16, installed 13.111 s |
+
+Both sides agree on the metric. They disagree on what the install time of a *changed* route
+means: theirs answers "when did this entry last change", ours answers "when did this prefix first
+enter the table". Each is self-consistent; they are not the same quantity.
+
+**What it costs.** The reference's number is exactly the re-convergence instant - the moment the
+news reached that router - and over the 20 seeds it is a clean measurement of the propagation:
+
+| router | hops from the break | measured mean | measured sd | theory (sum of *h* uniform(1, 5) draws) |
+|---|---|---|---|---|
+| `r0` | 1 | 63.047 s | 1.206 | 63.000, sd 1.155 |
+| `r3` | 1 | 63.050 s | 1.117 | 63.000, sd 1.155 |
+| `r4` | 2 | 65.691 s | 1.665 | 66.000, sd 1.633 |
+
+Every mean is inside 0.9 standard errors of the closed form and both standard deviations within
+5 % of it, so the reference's shipped triggered-update delay **is** uniform(1, 5) s with one
+independent draw per hop - until now a default this spec asserted and no case had checked. Our
+side cannot produce the matching number at all, because our column does not record that event, so
+the harness compares the poisoned *metrics* (exact, and they agree) and leaves the timing out.
+Comparing a re-stamped time against an original one would be comparing two definitions.
+
+**Which behaviour is right is not obvious, and that is why it is open.** Re-stamping loses the age
+of the prefix, which is what a route-timeout implementation needs; not re-stamping loses the age
+of the *entry*, which is what an operator reading a forwarding table expects. For 1:1 parity the
+reference's choice is the one to match, and matching it means giving `ip::RouteEntry` a
+last-changed time rather than redefining `insert_time` - nothing else in the FIB should start
+meaning something different. It is deliberately **not** fixed here: this case was built to find
+disagreements, and tuning our model the moment one appears would destroy the evidence.
+
+**What it does not touch.** Nothing about the converged result. The 60 exact metrics rule out any
+difference in *what* each router learns, before the break, during it and after it; R-V2 is purely
+about the timestamp a changed entry carries. It also does not affect R-V1's numbers, which are
+read from the pre-break table where no route has been poisoned and the two definitions coincide -
+though it does narrow R-V1's list of candidate causes: "a different support for one of the two
+uniforms" can now be ruled out for the triggered-update delay, whose support and per-hop
+independence are measured above.
 
 ### What this case does NOT test about RIP
 

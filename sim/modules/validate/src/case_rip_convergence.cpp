@@ -500,7 +500,11 @@ ValidationCase rip_convergence_case() {
         "and under split horizon with poison reverse that message carries every entry of its "
         "route table, so the bits per round are a closed form of the converged tables. The random "
         "start times decide only WHERE in the window each round falls, not how many there are - "
-        "the window is a whole number of update intervals.";
+        "the window is a whole number of update intervals. The mid-break snapshot is what makes "
+        "the re-convergence comparable: a router that HEARS about the break holds the prefix at "
+        "metric 16 until its route timeout, while the two routers that own an end of the dead "
+        "link detected the failure themselves and deleted what they had learned through it, and "
+        "the final table - which shows no route either way - has lost that distinction.";
     c.model.kind = ModelKind::Builtin;
     c.model.builder = "rip-convergence";
     // Every parameter and why it has this value: sim/validation/cases/rip-convergence.md.

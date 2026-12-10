@@ -325,7 +325,7 @@ ones and the parsers now check their own column labels against the declared form
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
-| `rip-convergence` | the project's first routing-protocol comparison. Five pure serial routers in a line, RIP on every connected interface with the reference model's own defaults, link 2 broken at 60 s. Compares the converged forwarding table of every router before the break and after it (40 hop counts, each of which must agree exactly), the update traffic the network generates and the part of it that is delivered, the message counts of three senders and two receivers, and - as a distribution - when each router's table reached the converged state | **the reference simulator, 20 seeds** (`opnet.ref`, two channels: probes and the OT routing-table report), and analytic underneath | **pass**, 52 of 52 - see section 14 and `sim/validation/cases/rip-convergence.md` |
+| `rip-convergence` | the project's first routing-protocol comparison. Five pure serial routers in a line, RIP on every connected interface with the reference model's own defaults, link 2 broken at 60 s. Compares the forwarding table of every router at **three** instants - converged, mid-break with the poisoned routes still held, and final (60 metrics, each of which must agree exactly) - the update traffic the network generates and the part of it that is delivered, the message counts of three senders and two receivers, and - as a distribution - when each router's table reached the converged state | **the reference simulator, 20 seeds** (`opnet.ref`, two channels: probes and the OT routing-table report), and analytic underneath | **pass**, 72 of 72 - see section 14 and `sim/validation/cases/rip-convergence.md`. Found two open disagreements: R-V1 and R-V2 in `sim/docs/rip.md` |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
 
@@ -368,8 +368,9 @@ which pattern produced it.
 reference side, built by an EMA program rather than by hand (section 13). The second is
 `rip-convergence`, from twenty runs of a five-router scenario built the same way, and it is the
 first comparison in the project that is about a *protocol's decisions* rather than a link's
-arithmetic: 40 of its 52 compared numbers are hop counts in a forwarding table, which have to
-agree exactly or not at all (section 14). The other three cases are still checked against closed-form theory only, which is a
+arithmetic: 60 of its 72 compared numbers are metrics in a forwarding table, read at three
+instants - converged, mid-break while the poisoned routes are still held, and final - and they
+have to agree exactly or not at all (section 14). The other three cases are still checked against closed-form theory only, which is a
 strong check of our arithmetic and of the mechanisms (transmission and propagation delay, queueing,
 collision detection, the random streams) but says nothing about *fidelity to OPNET's choices* where
 OPNET had a choice. The reports say which of the two each line rests on.
@@ -1362,10 +1363,11 @@ reference run needs, the VM driver appends them last (so nothing the harness set
 overridden by accident) and the captured file records them in its header.
 
 **MEASURED: the report is written at the END of the simulation and nowhere else.** There is no
-periodic export and no way to ask for one mid-run. A case that wants the table at two instants -
-`rip-convergence` wants one before its link break and one after - must therefore run each seed
-**twice**, at the two durations, with every other preference identical. The short run is bit-for-
-bit the first part of the long one.
+periodic export and no way to ask for one mid-run. A case that wants the table at *n* instants -
+`rip-convergence` wants three: before its link break, while the break is still propagating, and
+at the end - must therefore run each seed *n* times, at those durations, with every other
+preference identical. Each shorter run is bit-for-bit the first part of the longest one, which is
+what makes the snapshots comparable with each other as well as with ours.
 
 **MEASURED: what a row carries.** `DestAddr`, `RouteMetric`, `NextHopAddr`, `NextHopNode`,
 `OutgoingIfc`, `SrcProto`, `AdminDist`, `InsertTime` - which is the whole of what a routing
@@ -1380,13 +1382,26 @@ rows one protocol owns - it is the instant that node's table last changed, i.e. 
 the converged state the snapshot shows, and `rip-convergence` compares exactly that against our
 own FIB's insert times.
 
-It does **not** timestamp withdrawals, and after a link break re-convergence is almost entirely
-withdrawal. So the instant a *post*-break table was reached is not published by this channel at
-all: a router that lost every learned route has no install time to read, and one that kept its
-routes still shows the time it installed them before the break. Reading a missing install time as
-0 would drag a timing distribution towards zero, so `add_rtable_time_samples` refuses it instead.
-What a case can still establish about re-convergence without it is in
-`sim/validation/cases/rip-convergence.md`.
+It does **not** timestamp withdrawals. That looked at first like the end of the matter for a link
+break - re-convergence is mostly withdrawal - and it is not, because **a poisoning is an
+install**. MEASURED 2026-12-10 with a duration grid: when a triggered update arrives carrying
+metric 16 for a prefix a router already holds, the reference re-installs that row at metric 16 and
+re-stamps its `InsertTime` with the instant the update arrived, then flushes it exactly one route
+timeout (60 s) later. So for the whole of that timeout the propagation of the break is in the
+table *and* timestamped, and the way to read it is a third snapshot taken inside the interval -
+which is what `rip-convergence` does, and how it came to measure the reference's own
+triggered-update delay distribution instead of assuming it. **A snapshot is cheap**: one run per
+seed at the chosen duration, about 0.8 s of VM time each, so a case wanting a mid-run table should
+take one rather than reason around its absence.
+
+Two limits remain. A router that **detected** the failure itself deletes what it had learned
+through the dead interface without poisoning anything, so it publishes no instant at all - and a
+missing install time must be refused rather than read as 0, which `add_rtable_time_samples` does,
+because a zero would drag a timing distribution towards the start of the run. And the column is
+only comparable where both simulators mean the same thing by it: ours keeps a changed route's
+original stamp (issue R-V2 in `sim/docs/rip.md`), so for that one statistic `rip-convergence`
+compares the metrics and not the times. What it establishes about re-convergence with and without
+them is in `sim/validation/cases/rip-convergence.md`.
 
 ### The trap: a result-set name can make the converter write nothing
 

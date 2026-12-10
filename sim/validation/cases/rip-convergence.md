@@ -19,16 +19,23 @@ only.
 
 Four things are compared, which is what the case exists to do:
 
-1. **the final metric for every prefix on every router**, before the break and after it - 40
-   numbers, each a hop count, each of which has to agree **exactly**;
+1. **the metric for every prefix on every router at three instants** - converged before the
+   break, mid-break while the poisoned routes are still held, and final - 60 numbers, each a
+   metric in a forwarding table, each of which has to agree **exactly**;
 2. **the number of RIP updates sent and received** in the window, per router;
 3. **the traffic RIP generates**, in bits/s, globally and as delivered;
 4. **when each router's table reached the converged state** - the only statistic of this case
    that is a distribution rather than an exact number.
 
+The middle snapshot is the one that makes the **re-convergence** comparable, and it was added
+second (2026-12-10) after the first version of this case concluded, wrongly, that the reference
+publishes nothing about it. It does: a router that hears about the break re-installs the prefix at
+metric 16 and holds it for the route timeout, so for 60 s after the break the propagation of the
+failure is visible as a *table* rather than only as an event. See "the poisoned snapshot" below.
+
 ## Verdict (2026-12-10, 20 seeds a side)
 
-`netlab-validate run rip-convergence`: **52 pass, 0 fail, 0 inconclusive, 0 without reference.**
+`netlab-validate run rip-convergence`: **72 pass, 0 fail, 0 inconclusive, 0 without reference.**
 
 | quantity | theory | reference | ours |
 |---|---|---|---|
@@ -36,16 +43,16 @@ Four things are compared, which is what the case exists to do:
 | RIP traffic delivered | 70.4 bit/s | 70.4 | 70.4 |
 | messages sent, `r0` / `r1` / `r3` | 6 / 12 / 12 | 6 / 12 / 12 | 6 / 12 / 12 |
 | messages received, `r0` / `r4` | 6 / 6 | 6 / 6 | 6 / 6 |
-| 40 routing-table metrics | see `analytic.ref` | identical | identical |
+| 60 routing-table metrics, three snapshots | see `analytic.ref` | identical | identical |
 
-Every one of those 47 numbers has **zero variance on both sides across all 20 seeds**, so each is
+Every one of those 67 numbers has **zero variance on both sides across all 20 seeds**, so each is
 an exact comparison against the band and not a statistical one. They also equal the closed form:
-all 47 `value` lines of `analytic.ref` match the reference simulator's own measured numbers to
+all 67 `value` lines of `analytic.ref` match the reference simulator's own measured numbers to
 within 1e-9 on every seed (checked by
 `sim/modules/validate/tests/test_cases.cpp` for the theory side and by the script in this case's
 capture notes for the reference side). Theory, them and us are the same numbers.
 
-The 48th to 52nd are the convergence times, below.
+The 68th to 72nd are the convergence times, below.
 
 ## Every parameter, and why it has that value
 
@@ -60,6 +67,7 @@ The 48th to 52nd are the convergence times, below.
 | RIP parameters | set explicitly: Version 1, split horizon with poison reverse, cost 1, update interval 30 s, start time uniform(5, 10) s, triggered-update delay uniform(1, 5) s | **nothing is configured**: every RIP and IP attribute is a shipped default | this is the point of the case, not a shortcut. The reference side is deliberately left untouched so that what is compared is its own defaults; our side writes those same values down explicitly, where they can be read and argued with |
 | break | `break_link` 2, `break_time_s` 60 | one `Failure Recovery` controller node, one Link Failure/Recovery row: link `l1` fails at 60 s | `l1` is the second link created, which is our link 2 (`r1`-`r2`). A duplex link failure takes both interfaces down at the same instant, which is what our two `post_iface_event` calls do |
 | pre-break snapshot | `snapshot_s` 50 | a **second run** of the same seed at `-duration 50` | the OT report is written at the end of the simulation and nowhere else, so the pre-break table needs its own run. The short run is bit-for-bit the first 50 s of the long one: every preference is identical but the duration. 50 s is after convergence (the latest install time measured over 20 seeds is 18.3 s) and before the break |
+| poisoned snapshot | `poison_snapshot_s` 95 | a **third run** of the same seed at `-duration 95` | the centre of the interval in which every router, on every seed, holds the full poisoned state. Its lower edge is `break + 2 x 5` = 70 s, the latest the news can reach the furthest router (two hops, each delayed by at most the 5 s triggered-update bound); its upper edge is `break + 1 + 60` = 121 s, the earliest a flush timer can fire (the fastest possible arrival plus the 60 s route timeout). Both edges are **measured**, not assumed - see below - and `tests/test_cases.cpp` asserts that 95 lies between them, so a later change to the timers cannot quietly move the snapshot out of the window |
 | window | `warmup_s` 150.005, `duration_s` 330.005 | `-duration 330.005`, the harness reduces | 180 s = exactly six update intervals, so the message count per router is exact however the random start times fall; the break is at 60 s and the last poisoned route is flushed by about 130 s, so the window sees the post-break steady state only. Neither edge can fall on an update instant (those are `start_i + 30k` with `start_i` continuous), and the 5 ms offset keeps both edges off whole seconds |
 | seeds | 20, fixed in the case | the same 20, passed as `-seed` | chosen before any result was looked at and never changed since. For the 47 exact numbers they prove there is no seed on which either side differs; for the convergence times they are the sample |
 
@@ -74,6 +82,13 @@ The 48th to 52nd are the convergence times, below.
   were wrong in our spec, this case would not detect it through the exact numbers - the hop counts
   and the message sizes do not depend on the timers. It *would* show in the convergence times,
   which is a second reason to compare them even though the band is weak.
+  **Two of them are no longer assumed.** The poisoned snapshot measures the reference's own
+  **triggered-update delay** - uniform(1, 5) s, one independent draw per hop, confirmed to within
+  0.9 standard errors on the mean and 5 % on the standard deviation (table below) - and its
+  **route timeout**: a route poisoned at 61.807 s on seed 1 is in the table at 120 s and gone at
+  122 s, so the timer is 60 s to better than 2 s, and `r3`'s and `r4`'s flushes land where the
+  same 60 s predicts. Both are values our side sets explicitly, and both now have a measurement
+  behind them rather than a spec assertion.
 * **`RIP Sim Efficiency` must be disabled on the reference side** (`-"RIP Sim Efficiency" 0`).
   Enabled - its shipped default - it sets both route timers to 1e100 and stops the update chain at
   65 s, so a 330 s capture would come back silent. Our side has no such mode, so there is nothing
@@ -82,6 +97,69 @@ The 48th to 52nd are the convergence times, below.
 * **The reference's `ip` module writes nothing anywhere a batch run can read unless
   `IP Routing Table Export/Import` is 1.** That is a capture preference, not a model parameter;
   it does not change the simulation.
+
+## The poisoned snapshot: what the break looks like while it is still visible
+
+The first version of this case compared the table before the break and the table at the end of the
+run, and concluded that the re-convergence itself could not be timed because it is "almost
+entirely withdrawal". That was wrong, and a duration grid on the reference side is what showed it.
+Seed 1, durations 68, 100, 112, 116, 118, 120, 122, 124, 126, one run each (about 0.8 s of VM time
+apiece), reading the forwarding table of all five routers out of every run:
+
+* a router that **hears** about the break installs the prefix **again**, at metric 16, and the OT
+  report's `InsertTime` is the instant the triggered update arrived - `r0` 61.807 s, `r3`
+  64.828 s, `r4` 67.557 s, i.e. the break plus one delay per hop;
+* that entry is flushed **exactly 60 s after it was poisoned**: `r0`'s is present at 120 s and
+  absent at 122 s, `r3`'s absent at 126 s, `r4`'s still present at 126 s;
+* the two routers that own an end of the broken link - `r1` and `r2` - never show a metric-16 row
+  at all. They saw their own interface go down and **deleted** what they had learned through it.
+
+So for the whole interval `[70, 121]` s every router holds a complete, static, poisoned table, and
+a snapshot inside it can be read on both sides. That is 20 more exact comparisons, and they are
+the strongest statement this case makes about the re-convergence, because the final table has
+already lost the distinction they rest on: **16 means the table still holds the prefix and knows
+it is unreachable, -1 means the table does not hold it at all.** The final table shows -1 either
+way.
+
+What both sides show at 95 s, on all 20 seeds, with no variance on either side:
+
+| router | `192.0.0.0/24` | `192.0.1.0/24` | `192.0.2.0/24` | `192.0.3.0/24` |
+|---|---|---|---|---|
+| `r0` | 0 | 16 | 16 | 16 |
+| `r1` | 0 | - | - | - |
+| `r2` | - | - | 0 | 1 |
+| `r3` | 16 | 16 | 0 | 0 |
+| `r4` | 16 | 16 | 1 | 0 |
+
+(`-` is "no route", reported as -1.) The shape of that table is the whole of RIP's reaction to a
+failure in one picture: the dead link's own prefix gone at both of its routers, the far side
+poisoned at everyone who was told and simply gone at the two who found out for themselves, and
+`r2 -> 192.0.3.0/24` and `r4 -> 192.0.2.0/24` untouched at metric 1 because the break was
+localised. It is a closed form (`rip_metric_poisoned`), recomputed a second way by
+`tests/test_cases.cpp`, measured on the reference side and reproduced by ours.
+
+### The re-convergence jitter, measured
+
+The same capture measures the distribution the re-convergence time is drawn from, which is worth
+stating on its own because it is what any future comparison of that time would be judged against.
+The quantity is the latest post-break install time minus the break instant; the update start times
+drop out of it entirely, because the detector reacts to its own interface going down and every hop
+after that adds one triggered-update delay:
+
+| router | hops | measured mean | measured sd | observed range | theory: sum of *h* uniform(1, 5) |
+|---|---|---|---|---|---|
+| `r0` | 1 | 3.047 s | 1.206 | [1.019, 4.970] | mean 3.000, sd 1.155, support [1, 5] |
+| `r3` | 1 | 3.050 s | 1.117 | [1.277, 4.828] | mean 3.000, sd 1.155, support [1, 5] |
+| `r4` | 2 | 5.691 s | 1.665 | [2.900, 8.436] | mean 6.000, sd 1.633, triangular on [2, 10] |
+
+Every mean is within 0.9 standard errors of the closed form, both one-hop standard deviations are
+within 5 % of it, and the one-hop samples nearly span `[1, 5]` without leaving it. So the
+distribution is identified, not merely bounded: **the jitter at *h* hops is the sum of *h*
+independent uniform(1, 5) s draws.** `r4`'s mean sits 0.83 standard errors low, which is what a
+sample of 20 from a triangular distribution does.
+
+Our side cannot be put in that table, and the reason is a disagreement rather than a missing
+measurement: issue **R-V2** in `sim/docs/rip.md`. See "what is NOT compared" below.
 
 ## The convergence times: the one statistic that is a distribution
 
@@ -135,7 +213,10 @@ shared with other agents.
 The capture is `~/netlab-oracles/opnet/ema/src/nlrip_capture.sh`, which builds one batch file per
 group of seeds instead of one VM round trip per conversion, and runs **each seed twice** - at
 330.005 s for the statistics and the post-break table, at 50 s for the pre-break table - because
-the OT report is written at the end of the simulation and nowhere else.
+the OT report is written at the end of the simulation and nowhere else. The third snapshot is
+`nlrip_poison_capture.sh` beside it: one more run per seed at 95 s, 20 runs in two batches, about
+0.8 s of VM time each. Its header comment records the duration grid that fixed 95 s and what that
+grid measured.
 
 Two channels, because a routing table is not a statistic:
 
@@ -148,7 +229,7 @@ Two channels, because a routing table is not a statistic:
 Re-deriving the numbers needs no VM:
 
     netlab-validate parse-export  --case rip-convergence --out <f> <the 20 seed-*.txt>
-    netlab-validate parse-rtables --case rip-convergence --merge --out <f> <the 40 rtable-*.txt>
+    netlab-validate parse-rtables --case rip-convergence --merge --out <f> <the 60 rtable-*.txt>
 
 reproduces every line of the checked-in `opnet.ref`, so a parser fix re-applies to the old capture
 for free.
@@ -167,26 +248,32 @@ hyphen is not the whole rule and the trigger is **not** characterised - see
 
 ## What is NOT compared, and why
 
-* **The re-convergence *time*.** The OT report timestamps route *installs*, not *withdrawals*, and
-  re-convergence here is almost entirely withdrawal: the poisoned routes leave the tables and
-  nothing new is installed. After the break `r0`, `r1` and `r3` hold **no** RIP route at all, so
-  there is no install time to read, and `r2` and `r4` still carry the ones they installed before
-  the break (at 7.60 s mean - the same number as their pre-break convergence, as it must be).
-  There is therefore no instant in this channel that marks when the post-break table was reached.
+* **The re-convergence *time*.** It is published on the reference side, it is measured above, and
+  it is still not compared - because of a disagreement in what the number *means*, written up as
+  issue **R-V2** in `sim/docs/rip.md`. In one line: when a triggered update replaces a route with
+  a poisoned copy of itself, the reference treats that as a new install and re-stamps
+  `InsertTime`, while our FIB updates the entry in place and keeps the original stamp. Seed 1,
+  `r0 -> 192.0.2.0/24`, the same route of the same router: their 95 s table says 61.807 s, ours
+  says 13.111 s - and 13.111 s is exactly what our own 50 s table says, which is the proof that
+  ours is answering the other question. Both sides are self-consistent; the two numbers are not
+  the same quantity, and running a t-test between them would be testing two definitions against
+  each other rather than two simulators.
 
-  What the case *does* establish about the re-convergence, and it is not nothing: both simulators
-  reach the **same** post-break table, and both are in the post-break *steady state* for the whole
-  180 s window - the traffic figure 99.2 bit/s is a closed form **of the post-break tables** (the
-  bits in a round are 32 + 160 x entries per message), and it is exactly reproduced on both sides
-  over six whole update rounds. A router whose table was still settling after 150 s would send a
-  message of a different size and the figure would not be 99.2 on that side. So both had finished
-  re-converging before 150.005 s, i.e. within 90 s of the break, and they finished at the same
-  table.
+  So the harness compares the poisoned **metrics** - all 20, exact, and they agree - and leaves
+  the timing out. Making it comparable means giving `ip::RouteEntry` a last-changed time beside
+  its install time, which is a change to the IP module and not to this case; it is deliberately
+  not done here, because a disagreement found by a validation case must not be filed away by
+  editing the thing it was found in.
 
-  Measuring it finer would mean running the reference at a grid of durations and finding the first
-  at which its table equals the final one (the runs cost about 0.02 s each, so this is affordable)
-  and adding the matching snapshot grid to our runner. That is the obvious next increment of this
-  case.
+  What the case *does* establish about the re-convergence, and it is now a good deal more than
+  nothing: both simulators pass through the **same** intermediate table while the break is
+  propagating, including which routers poison and which delete; both reach the **same** final
+  table; and both are in the post-break *steady state* for the whole 180 s window - the traffic
+  figure 99.2 bit/s is a closed form **of the post-break tables** (the bits in a round are
+  32 + 160 x entries per message), exactly reproduced on both sides over six whole update rounds.
+  A router whose table was still settling after 150 s would send a message of a different size and
+  the figure would not be 99.2 on that side. So the sequence of events agrees, the result agrees,
+  and what is missing is one clock reading on our side.
 * **The reference's own `RIP.Router Convergence Duration` and `RIP.Router Convergence Activity`
   statistics.** They exist, they are collected by the probe list, and they are not compared,
   because what they count is not established: over a 330 s run the duration series carries 3 to 4
