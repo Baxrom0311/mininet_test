@@ -1,0 +1,90 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case eth-switched-lan
+source opnet
+meta tool op_cvov
+meta mode vector_data
+meta net_name NLSW-lan4
+meta window 10.000500..100.000500 s
+meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
+meta runs 10
+meta selection probe=NLSW-lan4
+meta exported 2026-12-10T08:40:15Z
+meta command cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_runsim.exe" -net_name "NLSW-lan4" -duration 100.000500 -seed 17001 -kernel_type optimized -ov_file "NLSW-lan4-s17001" -log_file "NLSW-lan4-s17001" -noprompt -probe "NLSW-lan4" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLSW-lan4-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\NLSW-lan4-s17001.1.txt" -time_precision 17 -data_precision 17 -vector_patterns "Ethernet.Delay (sec)" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLSW-lan4-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\NLSW-lan4-s17001.2.txt" -time_precision 17 -data_precision 17 -vector_patterns "...s0.mac.Ethernet.Load (bits/sec)" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLSW-lan4-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\NLSW-lan4-s17001.3.txt" -time_precision 17 -data_precision 17 -vector_patterns "...s1.mac.Ethernet.Traffic Received (bits/sec)" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLSW-lan4-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\NLSW-lan4-s17001.4.txt" -time_precision 17 -data_precision 17 -vector_patterns "...sw.mac_1.Ethernet.Load (bits/sec)" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLSW-lan4-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\NLSW-lan4-s17001.5.txt" -time_precision 17 -data_precision 17 -vector_patterns "...sw.eth_switch.Bridge.Traffic Forwarded (packets/sec)" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLSW-lan4-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\NLSW-lan4-s17001.6.txt" -time_precision 17 -data_precision 17 -vector_patterns "...sw.eth_switch.Bridge.Traffic Forwarded (bits/sec)"
+meta captured-by ~/netlab-oracles/opnet/ema/capture-eth-switched-lan.sh (the same commands fetch_reference.sh builds, in vector_data mode unclipped, submitted as ONE VM batch per seed because the poller is shared with other agents) then netlab-validate parse-export
+meta statistic-selection probe NLSW-lan4
+meta case-duration 100.000500 s
+
+value "(global)|Ethernet.Delay (sec)|mean" 0.00024459999999876112
+sample "(global)|Ethernet.Delay (sec)|mean" 1 0.00024459999999876112
+sample "(global)|Ethernet.Delay (sec)|mean" 9001 0.00024459999999876112
+sample "(global)|Ethernet.Delay (sec)|mean" 17001 0.00024459999999876112
+sample "(global)|Ethernet.Delay (sec)|mean" 25001 0.00024459999999876112
+sample "(global)|Ethernet.Delay (sec)|mean" 33001 0.00024459999999876112
+sample "(global)|Ethernet.Delay (sec)|mean" 41001 0.00024459999999876112
+sample "(global)|Ethernet.Delay (sec)|mean" 49001 0.00024459999999876112
+sample "(global)|Ethernet.Delay (sec)|mean" 57001 0.00024459999999876112
+sample "(global)|Ethernet.Delay (sec)|mean" 65001 0.00024459999999876112
+sample "(global)|Ethernet.Delay (sec)|mean" 73001 0.00024459999999876112
+
+value "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 100000
+sample "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 1 100000
+sample "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 9001 100000
+sample "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 17001 100000
+sample "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 25001 100000
+sample "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 33001 100000
+sample "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 41001 100000
+sample "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 49001 100000
+sample "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 57001 100000
+sample "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 65001 100000
+sample "s0.mac|Ethernet.Load (bits/sec)|sum-per-time" 73001 100000
+
+value "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 100000
+sample "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 1 100000
+sample "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 9001 100000
+sample "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 17001 100000
+sample "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 25001 100000
+sample "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 33001 100000
+sample "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 41001 100000
+sample "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 49001 100000
+sample "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 57001 100000
+sample "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 65001 100000
+sample "s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time" 73001 100000
+
+value "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 483200
+sample "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 1 483200
+sample "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 9001 483200
+sample "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 17001 483200
+sample "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 25001 483200
+sample "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 33001 483200
+sample "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 41001 483200
+sample "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 49001 483200
+sample "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 57001 483200
+sample "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 65001 483200
+sample "sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time" 73001 483200
+
+value "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 400
+sample "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 1 400
+sample "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 9001 400
+sample "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 17001 400
+sample "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 25001 400
+sample "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 33001 400
+sample "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 41001 400
+sample "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 49001 400
+sample "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 57001 400
+sample "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 65001 400
+sample "sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time" 73001 400
+
+value "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 120800
+sample "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 1 120800
+sample "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 9001 120800
+sample "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 17001 120800
+sample "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 25001 120800
+sample "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 33001 120800
+sample "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 41001 120800
+sample "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 49001 120800
+sample "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 57001 120800
+sample "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 65001 120800
+sample "sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time" 73001 120800
