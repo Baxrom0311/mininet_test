@@ -11,8 +11,10 @@
 //     every receiver's counters.
 //  2. Its cross-partition load is a REAL one. The load in `test_determinism.cpp` put each
 //     filler source and its sink in the same node, so the network it built had no cross-partition
-//     link at all: `min_cross_lookahead()` stayed at SimTime::max(), every partition ran the whole
-//     simulation in a single window and no YAWNS window ever interacted with another. Here the
+//     link at all: `min_cross_lookahead()` stayed at SimTime::max() (measured at 1, 2, 4 and 8
+//     partitions), no message ever crossed a partition, and so the outbox, the message handover,
+//     the remote-handle table and the cross-partition cancellation rule were never touched and no
+//     window boundary was ever decided by another partition's work. Here the
 //     source and the sink of each filler pair sit in DIFFERENT nodes with a declared stream delay,
 //     so for every partition count above one there are genuine cross-partition links, and the test
 //     asserts that there are (see `kFillerDelay` and the REQUIREs in `run_once`).
