@@ -378,7 +378,7 @@ is about what a run produces; this is about when a window repaints.
 
 ## 7. Tests
 
-`netlab_ui_core_tests`, one ctest suite, **105 test cases / 1019 assertions** at this revision
+`netlab_ui_core_tests`, one ctest suite, **106 test cases / 1033 assertions** at this revision
 (2.4 s wall under GCC 15 with ASan and UBSan on an idle machine; 2.8 s under Clang 21). `tests/sample.hpp` holds the
 model they edit: lists in an order that is not the order their references are in, two subnets one
 inside the other, a node model with four modules wired in both directions, a packet format that
