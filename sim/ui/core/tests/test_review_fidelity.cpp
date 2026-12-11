@@ -48,6 +48,28 @@ bool same_transitions(const std::vector<process::TransitionDef>& a,
     return true;
 }
 
+// A command that applies once and refuses ever after: the one shape of command whose redo can
+// fail. Nothing in the catalogue behaves like this today, which is exactly why what the document
+// does when it happens is worth pinning down rather than leaving to be discovered.
+class OnceOnly final : public Command {
+public:
+    explicit OnceOnly(std::string name) : name_(std::move(name)) {}
+    std::string describe() const override { return "add subnet " + name_; }
+    EditError apply(model::Model& m) override {
+        if (applied_) return EditError::NoSuchObject;
+        applied_ = true;
+        model::Subnet s;
+        s.name = name_;
+        m.subnets.push_back(s);
+        return EditError::Ok;
+    }
+    void revert(model::Model& m) override { m.subnets.pop_back(); }
+
+private:
+    std::string name_;
+    bool applied_ = false;
+};
+
 }  // namespace
 
 // --- a delete owns what would otherwise dangle -------------------------------------------
@@ -277,6 +299,34 @@ TEST_CASE("transition order is the order the document carries, and a reorder is 
         CHECK(back->transitions[i].name == def.transitions[i].name);
         CHECK(back->transitions[i].condition == def.transitions[i].condition);
     }
+}
+
+// --- the document's own two flags --------------------------------------------------------
+
+TEST_CASE("an empty document reports the invalidity of the empty model it holds") {
+    // `model::validate` requires a model name, so an empty model is invalid - and a document
+    // that has not been touched is the moment a user is most likely to believe its status area.
+    Document fresh;
+    CHECK_FALSE(fresh.validity().valid);
+    CHECK_FALSE(fresh.validity().message.empty());
+    CHECK_FALSE(fresh.modified());
+    // The two ways of asking for the same empty document have to agree.
+    Document also_empty(model::Model{});
+    CHECK(fresh.validity() == also_empty.validity());
+}
+
+TEST_CASE("a redo that cannot apply empties the redo stack rather than skipping an entry") {
+    Document doc(test::sample());
+    REQUIRE(doc.run(std::make_unique<OnceOnly>("ghost")) == EditError::Ok);
+    REQUIRE(doc.run(std::make_unique<AddNode>("f", "station", 1.0, 2.0)) == EditError::Ok);
+    REQUIRE(doc.undo());
+    REQUIRE(doc.undo());
+    REQUIRE(doc.can_redo());
+
+    CHECK_FALSE(doc.redo());      // the older command refuses a second apply
+    CHECK_FALSE(doc.can_redo());  // so the command recorded AFTER it must not be applied alone
+    CHECK(doc.model() == test::sample());
+    CHECK(doc.validity().valid);
 }
 
 }  // namespace netlab::ui
