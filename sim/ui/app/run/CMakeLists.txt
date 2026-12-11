@@ -47,8 +47,10 @@ add_executable(netlab_ui_run_tests
   tests/test_results_view.cpp
   tests/test_run_dialog.cpp
   tests/test_review_fidelity.cpp
+  tests/test_cost.cpp
   tests/qt_events.hpp
-  tests/run_fixture.hpp)
+  tests/run_fixture.hpp
+  tests/cost_fixture.hpp)
 target_include_directories(netlab_ui_run_tests PRIVATE tests)
 target_link_libraries(netlab_ui_run_tests
   PRIVATE netlab_ui_run netlab_ui_core netlab_warnings Catch2::Catch2)
@@ -61,9 +63,12 @@ target_compile_definitions(netlab_ui_run_tests PRIVATE NETLAB_UI_RUN_SIM_EXE="$<
 add_test(NAME netlab_ui_run_tests COMMAND netlab_ui_run_tests)
 set_tests_properties(netlab_ui_run_tests PROPERTIES
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-  # It starts four real simulations (one to the end, three cancelled) and writes a
-  # 2.5-million-sample results file. MEASURED, whole binary, by running it: 4.4 s in the
-  # development build (unoptimised, ASan+UBSan) and 0.9 s at -O2 with the sanitizers off.
+  # It starts the four real simulations it always did (one to the end, three cancelled) plus
+  # four more for the cost suite's outlived-run and determinism cases, writes a
+  # 2.5-million-sample results file, and builds about twenty campus-sized models for the cost
+  # suite, the largest of them 4000 nodes. MEASURED, whole binary, by running it: 21 s in the
+  # development build (unoptimised, ASan+UBSan) and 8 s at -O2 with the sanitizers off. Before
+  # the cost suite was added it was 4.4 s and 0.9 s.
   #
   # The budget is far above both on purpose, and not by doubling a measurement: three of those
   # simulations are CHILD PROCESSES this test asks to stop, and each wait for one is bounded at

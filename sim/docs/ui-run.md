@@ -1,7 +1,16 @@
 # The run dialog and the results viewer
 
-Status: built and tested, 2026-12-11, branch `sim/ui-run`. Directory `sim/ui/app/run`, library
-`netlab_ui_run`, tests `netlab_ui_run_tests` (headless, `QT_QPA_PLATFORM=offscreen`).
+Status: built and tested, 2026-12-11, branch `sim/ui-run`; reviewed for cost and lifetime on the
+same day on `sim/ui-run-review-cost`, which found six defects and fixed them. Directory
+`sim/ui/app/run`, library `netlab_ui_run`, tests `netlab_ui_run_tests` (headless,
+`QT_QPA_PLATFORM=offscreen`).
+
+**Section 7.4 is the review's own section** and is the thing to read first if the question is what
+this piece costs on a document the size of a campus model: it was 875 ms per edit and essentially
+quadratic in the document, it leaked 800 combo boxes and 25 MB per edit-undo-redo-reload cycle,
+one pixel of a resize drag cost a pass over the whole series, and the dialog's destructor ran
+against a controller that had already gone - which is a segmentation fault in an optimised build
+and invisible to ASan in the development one.
 
 This is the piece that turns the interface into something that can be used end to end: edit a
 network, run it, look at what came out. It is written against the contract in
@@ -100,6 +109,17 @@ Three smaller decisions inside that, each one load-bearing:
   now clears `default` and `autoDefault` on **every** button in the dialog; a button is activated
   by clicking it, or by Space while it has the keyboard focus. This was found by a test and the
   second half of it by that test's first failure — not by reading.
+- **A widget that would come out the same is not rebuilt.** The frame calls `document_changed` on
+  every editor after EVERY accepted edit (`ui-frame.md` 3.1), and three of this dialog's widgets
+  are as big as the document: the statistic table (a row, with a combo box in it, per
+  `StatSelection`), the override target combo (every node and every link, by name) and the
+  attribute combo (every promoted attribute of the chosen object). Each one is now compared
+  against a copy of what it was last built from and left alone when the answer has not moved; the
+  statistic table updates the rows that differ rather than all of them. This is not an
+  optimisation of a corner - on a 2000-node model with a selection per node, rebuilding them cost
+  **875 ms per edit in the development build and 772 ms optimised**, and the cost per object was
+  still climbing with the size of the document. Section 7.5 has the figures and
+  `tests/test_cost.cpp` is what keeps them honest.
 
 ### 1.2 The document is saved before a run, and the run does not start if it is not
 
@@ -297,6 +317,15 @@ reduces nothing.
 - More: one vertical segment per pixel column, from the smallest value in that column to the
   largest, so a spike one sample wide survives instead of being averaged away or skipped by a
   stride.
+- **The pass over the samples happens once, not on every resize.** The envelope a column needs
+  depends on how many columns there are, so a plot that bucketed straight from the samples
+  re-walked the whole series for every pixel the widget's width changed by - 75 ms per step at
+  400 000 samples in the development build, which is a window that cannot be dragged. The samples
+  are reduced once into `kEnvelopeBuckets` (4096) buckets, and a width change re-projects those.
+  The cost of a resize step is then independent of the series: 1.0 ms rather than 75 ms (7.4).
+  What it costs in fidelity is at most one bucket of horizontal position, and 4096 buckets across
+  a plot a few hundred pixels wide is less than a pixel, so the extremes a column shows are still
+  the real extremes of the samples in it - which is the whole point of drawing an envelope.
 - A sample whose value is not finite is counted (`non_finite()`) and drawn nowhere: a NaN turned
   into a pixel coordinate is undefined behaviour in the widget rather than a wrong picture, and a
   model that wrote one is something the user has to be told about.
@@ -325,7 +354,29 @@ one observation: closing a window is not asking for a simulation to stop.
 | the run dialog (Close, or the window's close button) | nothing. The run goes on, the timer keeps polling, and reopening the dialog shows it again with Cancel still live. The tab's banner reports how it ended. |
 | the tab / the editor | the run is killed and reaped. `RunProcess`'s destructor sends SIGKILL and waits, because a simulation still writing into a results directory that nothing is watching any more is worse than one that stops. |
 | the application | the same thing, by the same destructor: the editor is a child of the window. |
-| the document is replaced (`File > Open`, `File > New`) | the **results** are closed — the numbers on screen belong to the document that was just closed, and leaving them under a new document's name is the one thing a results viewer must not do. A run that is in flight is NOT stopped; it is a run of a file, and that file is still on disk. |
+| the document is replaced (`File > Open`, `File > New`) | the **results** are closed — the numbers on screen belong to the document that was just closed, and leaving them under a new document's name is the one thing a results viewer must not do. A run that is in flight is NOT stopped; it is a run of a file, and that file is still on disk. **It is also not opened when it ends**: see below. |
+
+Closing the viewer at the moment of the reload is not enough on its own, and that was a defect
+until the cost review found it. A run that was still going when the document was replaced goes on
+to finish and write a complete results directory, and the editor used to open it — so the numbers
+appeared in the viewer a minute after the reload, under the new document's name, which is exactly
+the thing the table above says must not happen. The editor now remembers that the run outlived its
+document, reports where the results are in the tab's banner ("It was a run of the document that has
+since been closed…") and does not open them. `tests/test_cost.cpp` drives it with a real
+simulation, a real `File > Open` while it runs, and then opens the directory by hand to show that
+it really is one the viewer would have shown.
+
+`~RunEditor` deletes the dialog itself rather than leaving it to Qt, and that is a lifetime fix
+rather than tidiness. `~RunDialog` has a body that drops its connections to the run controller;
+the controller is a **member** of the editor and the dialog is a Qt **child** of it, so Qt deleted
+the dialog in `~QObject` — after every member had gone — and the dialog's destructor then called
+`QObject::disconnect` on a `RunController` whose `QObjectPrivate` had already been freed. In the
+development build with ASan that is invisible (a use-after-destruction of a sub-object inside an
+allocation that is still live is not something ASan can see, and the suite passed); **in the
+optimised build with the sanitizers off it is a segmentation fault**, reproduced with a backtrace
+through `QObjectData::dynamicMetaObject` → `QObject::disconnect` → `RunDialog::~RunDialog` →
+`QObjectPrivate::deleteChildren`. The test asserts the destruction ORDER, because that is the
+defect; waiting for a sanitizer to report the consequence is what let it through the first time.
 
 A run therefore cannot outlive the editor, and the project has no background-run story. That is
 listed as a limit in section 9 rather than argued for: it is the conservative end, and the
@@ -375,9 +426,13 @@ Three, each because an edit this editor needs could not be expressed. They are i
 
 `netlab_ui_run_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
 first widget), `QT_QPA_PLATFORM=offscreen` on the ctest test and defaulted in the binary.
-**33 test cases, 1477 assertions**, measured by running the binary. (22 cases and 985 assertions
-as first written; the review of 2026-12-11 added `tests/test_review_fidelity.cpp`, which is
-section 10.)
+**46 test cases, 9823 assertions**, measured by running the binary on the merged
+tree. 22 cases and 985 assertions as first written; the correctness review added
+`tests/test_review_fidelity.cpp` (section 10) and the cost review added
+`tests/test_cost.cpp` with `tests/cost_fixture.hpp` (section 7.4) - ten of its cases tagged
+`[cost]`, which measure, and three untagged, which are about what happens when something
+goes wrong. Both are in the ordinary run rather than behind a tag filter, because a
+measurement nobody runs is a measurement that stops being true.
 
 They are driven by **posting real Qt events** — `tests/qt_events.hpp` has `click`, `click_at`,
 `press_key` and `type_into`, built from `QMouseEvent` and `QKeyEvent` — and not by calling slots.
@@ -419,6 +474,16 @@ What they cover:
   tab, the menu, `File > Save` as the dialog's save path and `File > Open` dropping the results.
 - `test_review_fidelity.cpp`: section 10. Each of its cases failed before the change beside it.
 
+- `test_cost.cpp`: section 7.4. One notification, one click, one undo and one scope change on a
+  2000-node document; where that cost is, dimension by dimension; whether the cost per object
+  grows with the document, with the statistic selection or with the size of the schema; the
+  statistic list of a run against the number of series in it; one pixel of a resize drag of the
+  plot against one repaint at the same size; a hundred open-edit-undo-redo-reload cycles against
+  resident size and against the number of combo boxes left behind; a run that outlives the
+  document it was of; a 100 000-deep subnet chain; the two things this dialog can set that the
+  document does not carry, against byte-identical results; and the destruction order of the
+  dialog and the controller.
+
 One defect was found by the sanitizers on the **first** run of this directory's tests, and it is
 the kind that no amount of reading finds: `~QDialog` hides the window, hiding the active window
 moves the keyboard focus off the `QLineEdit` that had it, and a `QLineEdit` losing focus emits
@@ -433,9 +498,17 @@ Everything below was run on the project server (32 cores, shared with other agen
 development build is unoptimised with ASan and UBSan on and an interface ships optimised:
 
 - **development**: GCC 15, `-DNETLAB_BUILD_UI=ON`, ASan+UBSan, `-Wall -Wextra -Wpedantic -Wshadow
-  -Wconversion -Werror`, no `-O` flag (`sim/build-run`).
+  -Wconversion -Werror`, no `-O` flag (`sim/build-run`; the cost review's copy is
+  `sim/build-cost`).
 - **optimised**: the same tree with `-DNETLAB_SANITIZE=OFF -DCMAKE_CXX_FLAGS=-O2`
-  (`sim/build-run-opt`).
+  (`sim/build-run-opt`; the review's copy is `sim/build-cost-opt`).
+
+**The "about thirty times" rule does not hold for everything in this piece, and 7.5 is why.**
+The ratio holds for work this project's own code does over data - reading samples and reducing
+them (7.1) - but most of what an interaction here costs happens inside Qt, which is the same
+optimised shared library in both builds. One notification of an edit on a campus document cost
+875 ms in the development build and 772 ms optimised: a ratio of 1.1, not 30. A reviewer who
+divides a development figure by thirty to guess what a user will see will be wrong by that much.
 
 ### 7.1 Opening a results file with a long series
 
@@ -466,13 +539,16 @@ Nothing is paid per row displayed: the table is virtual.
 
 | | development (GCC) | optimised (GCC) | development (Clang) |
 |---|---|---|---|
-| `netlab_ui_run_tests` (22 cases, 985 assertions, 4 real simulations asked for — and, before the review of section 10, several more that nobody asked for) | **5.3 s** | **1.2 s** | 3.7 s |
-| `netlab_ui_frame_tests` | 47.6 s | — | 33.5 s |
-| `netlab_ui_core_tests` (128 cases, 6728 assertions) | 32 s | — | 31 s |
+| `netlab_ui_run_tests` (22 cases, 985 assertions, 4 real simulations asked for - and, before the correctness review of section 10, several more that nobody asked for) | **5.3 s** | **1.2 s** | 3.7 s |
+| the same, with the cost suite (35 cases, 9323 assertions, 7 real simulations) | **21.3 s** | **8.0 s** | 18.8 s |
+| `netlab_ui_frame_tests` | 47.6 s (44.2 s) | — | 33.5 s (31.5 s) |
+| `netlab_ui_core_tests` (128 cases, 6728 assertions) | 32 s (27.3 s) | — | 31 s (19.3 s) |
 
-Run through `ctest -R netlab_ui` in both compilers' build directories: 3 of 3 passed in each. The
-frame's and the core's suites were re-run because this branch touches both — `main.cpp` to put the
-editor in the application, and `sim/ui/core` for the three commands.
+Run through `ctest -R netlab_ui` in both compilers' build directories: 3 of 3 passed in each,
+both before the cost review and after it (the figures in brackets are the review's own run, in
+`sim/build-cost` and `sim/build-cost-clang`). The frame's and the core's suites were re-run
+because this branch touches both — `main.cpp` to put the editor in the application, and
+`sim/ui/core` for the three commands; the cost review touches neither and re-ran them anyway.
 
 **Re-measured after the review of section 10**, in its own clean build directories on the same
 machine, `ctest -R netlab_ui` again, 3 of 3 passed with each compiler:
@@ -495,8 +571,13 @@ tag — with no failure and no flake, and `netlab-studio --version` still prints
 exits 0.
 
 `netlab_ui_run_tests` was run **20 times consecutively**, plus `--order decl` and `--order rand`
-twice: no failure and no flake. It is leak-free under LeakSanitizer, which is on in the
-development build — every widget here is either on the stack or parented.
+twice: no failure and no flake. With the cost suite added: 8 consecutive runs plus both orders,
+no failure — and one of the review's own assertions was found flaky before that and rewritten
+(7.5). It is leak-free under LeakSanitizer, which is on in the development build — every widget
+here is either on the stack or parented. **LeakSanitizer did not catch the widget leak of 7.4**,
+and could not have: those 80 000 combo boxes are parented to a `QTableWidget` that is parented to
+the dialog, so they are reachable at exit and are freed with it. A leak the allocator can account
+for is still a leak of the user's memory while the window is open.
 
 ### 7.3 By hand, against a real model and a real run
 
@@ -522,7 +603,119 @@ and the scenario's one statistic selection produced a 194-sample series.
 - What is still NOT known is anything about a real display or a real pointer: everything here ran
   under `QT_QPA_PLATFORM=offscreen`.
 
-### 7.4 What was not run
+### 7.4 What one interaction costs on a campus document
+
+Added by the cost review, 2026-12-11, and measured by `tests/test_cost.cpp` on the project server
+while other agents were building. **The document is 2000 nodes, 4000 links, 2000 statistic
+selections and 500 attribute overrides** - a campus model whose scenario records something on
+every node, which is how a user asks for a throughput figure per building. Both builds are given
+and all four columns are real runs of this machine; `before` is this branch as it was reviewed,
+`after` is the same tree with the six defects of that review fixed.
+
+| one of these | dev before | dev after | opt before | opt after |
+|---|---|---|---|---|
+| a notification of one edit (`document_changed(Edited)`) — one per drag step of a node anywhere in the document | **852–876 ms** | **5.1–10.2 ms** | **772–787 ms** | **1.0–1.2 ms** |
+| a notification of `Metadata` (the file moved or was saved) | 0.10 ms | 0.10–0.24 ms | 0.05 ms | 0.05 ms |
+| a notification of `Reloaded` (`File > Open`) | 1627–1720 ms | 31–69 ms | 1776–1856 ms | 6.2 ms |
+| one click: add a statistic, end to end — the command, the frame's validation and every rebuild | 682–756 ms | 59–69 ms | 357 ms | 18–22 ms |
+| one `Edit > Undo` of that click | 403–455 ms | 22–28 ms | 195 ms | 4.1–4.8 ms |
+| one scope change: selecting the document's other scenario | 582–638 ms | 12–16 ms | 343 ms | 2.8–3.5 ms |
+| one pixel of a resize drag of the plot, 400 000 samples | 75 ms | 1.0–1.2 ms | 1.8 ms | 0.7 ms |
+| one repaint of the plot at an unchanged size | 0.73 ms | 0.73–0.76 ms | 0.40 ms | 0.65 ms |
+
+Where an interval is given it is the range over the runs on this machine; a single figure is one
+run. Each cell is a median of five to nine timings inside one run, which is what keeps another
+agent's link step out of the number - but not out of the range.
+
+**Where the cost was**, same notification against documents that are big in one dimension at a
+time (development build, before → after):
+
+| the document | before | after |
+|---|---|---|
+| nothing big (4 nodes, 1 selection) | 0.7 ms | 0.3 ms |
+| 2000 nodes and 4000 links, no selections | 39 ms | 2.7 ms |
+| 4 nodes, 2000 statistic selections | **638 ms** | 1.5 ms |
+| 500 nodes, 500 overrides | 5.6 ms | 3.7 ms |
+| all of it | 740 ms | 14 ms |
+
+The statistic table was five sixths of it: a `QComboBox` built into every one of 2000 rows, every
+time any part of the document changed.
+
+**Is anything quadratic.** Three dimensions were tried, each over an eight-fold range, and the
+quantity reported is the cost PER OBJECT - flat for a linear cost, multiplied by eight for a
+quadratic:
+
+| dimension | before | after |
+|---|---|---|
+| the document (500 → 4000 nodes, with a selection per node), optimised | 0.128 → 0.983 ms/node, **×7.67** | 1.17 → 11.5 ms total, ×1.23 |
+| the same, development build | 0.265 → 0.946 ms/node, ×3.57 | ×1.23 |
+| the schema (25 → 1600 promoted attributes on a node model) | 11.0 → 20.9 ms per edit | 0.31 → 0.49 ms per edit |
+| the number of series in a run directory (500 → 4000) | 0.064 → 0.048 ms/row, ×0.76 | ×0.69 |
+
+So **yes**: the per-edit cost was essentially quadratic in the document, ×7.67 per object over an
+eight-fold range in the optimised build, and a 4000-node document cost **3.9 seconds per edit**
+there. It is not the kind of quadratic that comes from a nested loop in our own code - it is
+`QHeaderView` in `ResizeToContents` mode re-measuring a table that is rebuilt from scratch on
+every notification - which is exactly why it has to be measured rather than read for.
+
+The schema dimension was linear before and is flat now. **The statistic list of a run directory
+was never quadratic**: the per-row cost falls slightly with size and the list needs no row limit,
+which answers the "a list with no row limit" question in the negative. Opening 4000 series costs
+about 0.01–0.02 ms a row optimised and 0.05–0.08 ms a row in the development build, so a run with
+40 000 statistics in it is about half a second optimised. The incidental change there - building
+the rows into a list and adding them in one call rather than one at a time - is **within the noise
+of this machine** and is kept because one model insertion is cheaper than four thousand, not
+because the figure moved.
+
+**Memory over a long session.** A hundred cycles of edit → undo → redo → open a results directory
+→ `File > Open` a different document, on a 400-node document with 200 statistic selections:
+
+| | dev before | dev after | opt before | opt after |
+|---|---|---|---|---|
+| resident set size | **+2.57 GB** | −33 MB | **+1.47 GB** | **+0** |
+| `QComboBox` children of the dialog | 8203 → **88203** | 203 → 203 | 8203 → 88203 | 203 → 203 |
+
+800 combo boxes a cycle, which is 200 rows times the four notifications a cycle makes.
+`QTableWidget::clearContents` and `setRowCount` take the ITEMS of a row and leave its cell widget
+behind; the old shape of `rebuild_statistics` set a fresh combo into every row each time. The
+figure to notice is that the optimised build leaks it just as hard - this was never a sanitizer
+artefact.
+
+**Unbounded things.** The sample row limit is 2 000 000 and is said twice (2.4). Nothing in this
+library recurses over the document: a subnet chain 100 000 deep - the ~4 MB valid file that
+overflowed the frame's stack - leaves the dialog standing and its table correct, and there is a
+test that says so. The transcript is capped by `ui::kMaxRunOutputBytes` (4 MiB) in the driver
+rather than here. What is still unbounded is listed in section 9.
+
+**Determinism.** Two fields of this dialog are not saved with the document, so they are the two
+things that could make the interface change what a run produces: the thread count, and the fact
+that the dialog always asks for `--progress` (it has a bar to fill), which steps the kernel and
+cuts a run into more windows than a plain command-line run. Both were tried, with real
+simulations of the same saved file started through the dialog:
+
+- threads 1 against threads 4: `scalars.bin` and every file under `vectors/` **byte-identical**;
+- `--progress` against no `--progress`: **byte-identical**.
+
+The manifest is deliberately out of that comparison: `sim/modules/cli/src/run.cpp` records the
+thread count in it on purpose, as a diagnostic of how the run was driven, and says so.
+
+### 7.5 What the cost suite costs
+
+`netlab_ui_run_tests` went from 22 cases / 985 assertions to 35 / 9323, and from 5.3 s to
+**21 s** in the development build and 8.0 s optimised (Clang, development: 19 s). Most of that is
+building campus-sized models - `model::ModelBuilder::build()` validates, and the suite builds
+about twenty of them, the largest 4000 nodes - and three more real simulations for the
+determinism and the outlived-run cases. The ctest timeout of 300 s was already far above both.
+
+Run 8 consecutive times in the development build, plus `--order rand` and `--order decl`: no
+failure. One assertion flaked before that and was changed rather than relaxed: it compared two
+adjacent points of the linearity curve, which on a shared machine is a ratio of two numbers of a
+few milliseconds, and it is now the cost per object across the whole eight-fold range (0.82–0.89
+over eight runs, against a bound of 1.8). The schema case lost its ratio for the same reason - in
+the optimised build those figures are at the clock's resolution - and keeps an absolute bound,
+which is what discriminated anyway.
+
+### 7.6 What was not run
 
 - **Clang 21** was run, and is in 7.2 rather than here: same options, separate build directory,
   all three UI suites pass. It earned its keep immediately — one test case was written with the
@@ -682,3 +875,31 @@ Open, and deliberately not fixed here:
   row edit the first: `SetStatSelection` is keyed by the pair and cannot tell them apart. The
   honest fix is a command that addresses a position, which contradicts the key the rest of the
   scenario commands use, so this is recorded rather than changed.
+
+## 11. What the cost review left open
+
+Left open by the cost review (2026-12-11), with what is known about each:
+
+13. **Opening a statistic blocks the GUI thread**, for about 19 ms optimised and 570 ms in the
+    development build at the two-million-sample limit (7.1). That is a click the user has made,
+    so it is defensible, but it is the one place in this piece where a single interaction is
+    allowed to cost more than a frame and there is no progress of any kind while it does. The
+    read and the five reductions are both one pass each and neither can be made incremental
+    without a second thread.
+14. **`suggested_out_dir` probes the filesystem for up to 999 `run-NNN` directories**, and past
+    999 it always suggests `run-999`. It is now only called when the field is empty, so it is off
+    the path of every edit, but a user on their thousandth run of one scenario gets a suggestion
+    that is already taken - the CLI then refuses to replace it and says so, which is the right
+    failure but not a helpful one.
+15. **The transcript has no block limit of its own.** The driver caps the child's output at
+    `ui::kMaxRunOutputBytes` (4 MiB) and drops the middle, and the dialog appends rather than
+    re-setting - but every time the driver drops a middle, what is on screen stops being a prefix
+    of what the run has said and the whole three megabytes is set into the `QPlainTextEdit`
+    again. That is once per megabyte of child output, so a model with a print per packet arrival
+    pays it repeatedly. **This was not measured**, and is listed rather than fixed for that
+    reason: fixing it wants `setMaximumBlockCount` plus a decision about what the widget then
+    says it is no longer showing, and guessing at the cost first would be the thing this review
+    is against.
+16. **The statistic list of a run has no row limit and does not need one** - it is linear, about
+    0.01–0.02 ms a row optimised (7.4) - but nothing has been run against a real 40 000-series
+    campus run directory. The 4000-series figures are from directories this suite writes.

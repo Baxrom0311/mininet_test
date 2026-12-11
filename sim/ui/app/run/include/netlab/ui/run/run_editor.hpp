@@ -41,6 +41,17 @@ class RunEditor final : public Editor {
 public:
     explicit RunEditor(DocumentHost& host, DocumentFile file = DocumentFile{},
                        QWidget* parent = nullptr);
+    // A destructor with a body, and it is a lifetime fix rather than tidiness. `controller_` is
+    // a MEMBER and the dialog is a Qt CHILD, so Qt deletes the dialog in `~QObject` - after
+    // every member of this class has gone. `~RunDialog` has a body of its own that drops its
+    // connections to the controller, and left to Qt's order that body runs against a
+    // `RunController` whose `QObjectPrivate` has already been freed. Deleting the dialog here
+    // puts the two back in the order each of them was written for.
+    //
+    // ASan does not see it: a use-after-destruction of a sub-object inside an allocation that is
+    // still live is invisible to it, which is why the test for this asserts the ORDER
+    // (tests/test_cost.cpp) rather than waiting for a sanitizer to complain.
+    ~RunEditor() override;
 
     QString tab_title() const override { return QStringLiteral("Run"); }
     QString menu_title() const override { return QStringLiteral("Run"); }
@@ -76,6 +87,12 @@ private:
     QAction* run_action_ = nullptr;
     QAction* open_action_ = nullptr;
     PathChooser results_chooser_;
+    // A run that was in flight when the document was replaced. It is a run of a FILE and it is
+    // left alone (section 3 of sim/docs/ui-run.md), but what it writes belongs to the document
+    // that was closed, so this editor must not open it in the viewer when it ends: that is the
+    // one thing a results viewer must not do, and closing the viewer at the moment of the reload
+    // is not enough on its own.
+    bool run_outlived_document_ = false;
 };
 
 }  // namespace netlab::ui::run
