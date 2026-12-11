@@ -86,6 +86,12 @@ private:
         std::vector<AttrStep> steps;
         model::AttrDef def;      // the definition of THIS row's value, not of the root
         bool editable = false;   // promoted, not derived, and a leaf kind
+        // Whether an instance assignment to this row's ROOT attribute is legal at all. It is the
+        // root's `promoted`/`derived` pair and nothing else, because that is all
+        // `model::validate`'s `check_assignment` reads - it never descends into a compound's
+        // fields. A nested field's own flags therefore say nothing about what may be edited, and
+        // this is the flag the list buttons have to go by.
+        bool writable = false;
         bool is_list = false;
         QTreeWidgetItem* item = nullptr;
         QWidget* editor = nullptr;
