@@ -31,13 +31,47 @@ EditError Document::run(CommandPtr c) {
     // after the push instead is off by one, and the document then calls itself unmodified while
     // holding something no file contains - which the test for it caught.
     const std::ptrdiff_t depth_before = static_cast<std::ptrdiff_t>(done_.size());
+    const std::size_t cost = c->footprint();
     done_.push_back(std::move(c));
+    done_cost_.push_back(cost);
+    history_bytes_ += cost;
+    for (const std::size_t gone : undone_cost_) history_bytes_ -= gone;
     undone_.clear();
+    undone_cost_.clear();
     if (saved_depth_ > depth_before) saved_depth_ = -1;
+    trim_history();
     modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
     revalidate();
     prune_selection();
     return EditError::Ok;
+}
+
+void Document::trim_history() {
+    // The oldest end goes first, and at least one edit always stays: a document that could not
+    // undo the edit just made would be worse than one that forgets this morning's.
+    while (history_bytes_ > history_budget_ && done_.size() > 1) {
+        history_bytes_ -= done_cost_.front();
+        done_.erase(done_.begin());
+        done_cost_.erase(done_cost_.begin());
+        ++forgotten_;
+        // Every depth in the history has just moved down by one. The save point moves with it,
+        // and a save point that falls off the bottom can never be returned to, which is exactly
+        // what `-1` means.
+        if (saved_depth_ >= 0) --saved_depth_;
+    }
+    // Then the far end of the redo branch, which is the least likely to be asked for.
+    while (history_bytes_ > history_budget_ && !undone_.empty()) {
+        history_bytes_ -= undone_cost_.front();
+        undone_.erase(undone_.begin());
+        undone_cost_.erase(undone_cost_.begin());
+        ++forgotten_;
+    }
+}
+
+void Document::set_history_budget(std::size_t bytes) {
+    history_budget_ = bytes;
+    trim_history();
+    modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
 }
 
 std::string Document::undo_text() const {
@@ -52,8 +86,11 @@ bool Document::undo() {
     if (done_.empty()) return false;
     CommandPtr c = std::move(done_.back());
     done_.pop_back();
+    const std::size_t cost = done_cost_.back();
+    done_cost_.pop_back();
     c->revert(model_);
     undone_.push_back(std::move(c));
+    undone_cost_.push_back(cost);  // the same command, on the other stack: the total is unchanged
     modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
     revalidate();
     prune_selection();
@@ -64,14 +101,18 @@ bool Document::redo() {
     if (undone_.empty()) return false;
     CommandPtr c = std::move(undone_.back());
     undone_.pop_back();
+    const std::size_t cost = undone_cost_.back();
+    undone_cost_.pop_back();
     // This command applied once already at this exact point in the history, so it applies again.
     // If it somehow does not, the stack would be lying about what the model holds, so the
     // command is dropped rather than pushed back onto the done stack.
     if (c->apply(model_) != EditError::Ok) {
+        history_bytes_ -= cost;
         revalidate();
         return false;
     }
     done_.push_back(std::move(c));
+    done_cost_.push_back(cost);
     modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
     revalidate();
     prune_selection();

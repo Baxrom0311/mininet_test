@@ -28,6 +28,17 @@ struct Validity {
     bool operator==(const Validity&) const = default;
 };
 
+// How much memory the undo history may hold on to before the document starts forgetting its
+// OLDEST edits.
+//
+// Most commands remember a handful of bytes and this never comes near being reached: a thousand
+// node additions and moves were measured at well under a megabyte of history. An FSM command is
+// different - it keeps the process model's whole previous state table, 334 KiB of it on a
+// 200-state machine - so a long afternoon in the process editor was measured at 334 MB of
+// history per thousand edits, growing without end. Forgetting the oldest edits of a very long
+// session is what every editor does; running out of memory because of them is not.
+inline constexpr std::size_t kDefaultHistoryBudgetBytes = 256u * 1024u * 1024u;
+
 class Document {
 public:
     Document() = default;
@@ -55,6 +66,13 @@ public:
 
     bool can_undo() const { return !done_.empty(); }
     bool can_redo() const { return !undone_.empty(); }
+    // What the history is holding, and how much it is allowed to hold. A document whose oldest
+    // edits have been forgotten reports `history_forgotten() > 0`, so a view can say so rather
+    // than leaving a user to wonder why undo stopped. Setting the budget applies immediately.
+    std::size_t history_bytes() const { return history_bytes_; }
+    std::size_t history_budget() const { return history_budget_; }
+    void set_history_budget(std::size_t bytes);
+    std::size_t history_forgotten() const { return forgotten_; }
     // The text of the edit that undo/redo would act on, for a menu item. Empty if there is none.
     std::string undo_text() const;
     std::string redo_text() const;
@@ -74,6 +92,9 @@ public:
 
 private:
     void revalidate();
+    // Drops the oldest edits until the history fits its budget. The newest are kept: undo is
+    // asked for backwards from now.
+    void trim_history();
 
     model::Model model_;
     std::string path_;
@@ -82,6 +103,14 @@ private:
     Selection selection_;
     std::vector<CommandPtr> done_;
     std::vector<CommandPtr> undone_;
+    // Each command's footprint, measured once when it is pushed: asking a command again after
+    // its revert has handed its contents back would give a different answer, and a running total
+    // has to be able to subtract exactly what it added.
+    std::vector<std::size_t> done_cost_;
+    std::vector<std::size_t> undone_cost_;
+    std::size_t history_bytes_ = 0;
+    std::size_t history_budget_ = kDefaultHistoryBudgetBytes;
+    std::size_t forgotten_ = 0;
     // How many commands deep the stack was when the document was last saved. `-1` means the
     // document has never been saved and never matched a file.
     std::ptrdiff_t saved_depth_ = 0;

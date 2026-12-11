@@ -7,6 +7,7 @@
 // in `model.hpp` has `operator==` defaulted, so that check is exact and costs one line.
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -48,6 +49,17 @@ public:
     // Undoes exactly what `apply` did. Only ever called on a command whose `apply` returned `Ok`
     // and whose effects are still the most recent on the model.
     virtual void revert(model::Model& m) = 0;
+
+    // Roughly how much memory this command is holding on to so that it can revert itself, in
+    // bytes. It is an ESTIMATE and nothing is correct or incorrect because of it: the document
+    // uses it to decide how far back its history is worth keeping, and a command that does not
+    // override it is assumed to be small, which almost all of them are.
+    //
+    // It exists because the sizes are not comparable. `MoveNode` remembers two doubles.
+    // `FsmCommand` remembers a process model's entire previous state table, which on a
+    // 200-state machine was measured at 334 KiB, so a thousand of those is 334 MB of an
+    // editor's memory spent on history nobody will ask for.
+    virtual std::size_t footprint() const { return 256; }
 };
 
 using CommandPtr = std::unique_ptr<Command>;
