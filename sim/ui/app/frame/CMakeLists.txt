@@ -32,8 +32,14 @@ set_target_properties(netlab_ui_frame PROPERTIES AUTOMOC ON)
 
 # Something to run. The executable has no logic of its own: everything it does is reachable from
 # the test suite without it.
+#
+# `netlab_ui_run` is an EDITOR's library and is linked by the executable only. The arrow still
+# points one way - `netlab_ui_frame` does not depend on it, and nothing in this directory
+# includes it - so an editor is still one directory's work. This line and the two in main.cpp are
+# the whole cost of putting an editor in the application; it is defined in a sibling directory
+# that CMake adds after this one, which a target link resolves at generate time.
 add_executable(netlab_studio src/main.cpp)
-target_link_libraries(netlab_studio PRIVATE netlab_ui_frame netlab_warnings)
+target_link_libraries(netlab_studio PRIVATE netlab_ui_frame netlab_ui_run netlab_warnings)
 set_target_properties(netlab_studio PROPERTIES OUTPUT_NAME netlab-studio AUTOMOC ON)
 
 # The tests need a QApplication before any widget exists, so they bring their own main() rather
