@@ -80,9 +80,21 @@ public:
     QString current_path() const;
 
 private:
+    // Which root attribute a row belongs to, and where that attribute sat in the model's two
+    // lists when the row was built. The positions are HINTS, checked against the name before
+    // they are used and falling back to a scan when they miss: without them, reading one row's
+    // value costs a scan of the whole attribute interface, so putting n rows on screen costs
+    // n scans - quadratic, and measurably so (a node model with 4000 attributes took 2.5 s to
+    // show and 1.2 s per refresh, which is per EDIT).
+    struct RootRef {
+        std::string name;
+        std::size_t def_at = 0;   // position in the node/link model's `attributes`
+        std::size_t attr_at = 0;  // position in the object's own `attrs`
+    };
+
     struct Row {
         QString path;
-        std::string root_attr;
+        RootRef root;
         std::vector<AttrStep> steps;
         model::AttrDef def;      // the definition of THIS row's value, not of the root
         bool editable = false;   // promoted, not derived, and a leaf kind
@@ -93,6 +105,9 @@ private:
         // this is the flag the list buttons have to go by.
         bool writable = false;
         bool is_list = false;
+        // For a list row, how many elements the row's children were built from. Not the number
+        // of child items: past the row limit those differ.
+        std::size_t list_items = 0;
         QTreeWidgetItem* item = nullptr;
         QWidget* editor = nullptr;
     };
@@ -104,8 +119,8 @@ private:
     // shrank. The schema is checked separately, by comparing the definitions themselves.
     bool list_shape_changed() const;
     void build_rows(QTreeWidgetItem* parent, const QString& label, const QString& path,
-                    const std::string& root_attr, std::vector<AttrStep> steps,
-                    const model::AttrDef& def, bool editable, int depth);
+                    const RootRef& root, std::vector<AttrStep> steps, const model::AttrDef& def,
+                    bool editable, int depth);
     QWidget* make_editor(std::size_t row_index);
     // Submits a `ui::SetAttr` carrying the root attribute's whole value with this row's value
     // replaced by `leaf`. False when the model's shape does not admit the row's path, which
