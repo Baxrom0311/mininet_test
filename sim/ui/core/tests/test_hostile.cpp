@@ -390,6 +390,42 @@ TEST_CASE("the width of a format graph that shares its sub-formats") {
     CHECK(w.variable == false);
     CHECK(w.bits == (1ull << depth));
 
+    SECTION("and a chain longer than a stack of frames") {
+        // The number of formats in a file is bounded only by its size (256 MiB), so a chain of
+        // 100 000 of them is a document the loader would accept. One stack frame per format in
+        // that chain is megabytes of stack, which is why the walk is iterative and not just
+        // memoised.
+        model::Model deep;
+        deep.name = "deep";
+        const std::size_t count = 100000;
+        for (std::size_t i = 0; i < count; ++i) {
+            model::PacketFormat pf;
+            pf.name = "g" + std::to_string(i);
+            model::PacketField f;
+            if (i + 1 < count) {
+                f.name = "next";
+                f.type = model::FieldType::Packet;
+                f.format_ref = "g" + std::to_string(i + 1);
+            } else {
+                f.name = "leaf";
+                f.type = model::FieldType::Integer;
+                f.bits = 1;
+            }
+            pf.fields.push_back(f);
+            deep.packet_formats.push_back(std::move(pf));
+        }
+        const FormatWidth deep_w = format_width(deep, "g0");
+        CHECK(deep_w.bits == 1);
+        CHECK_FALSE(deep_w.cyclic);
+        // The cycle check behind a field edit walks the same chain.
+        model::PacketField tail;
+        tail.name = "back";
+        tail.type = model::FieldType::Packet;
+        tail.format_ref = "g0";
+        AddField makes_a_cycle("g" + std::to_string(count - 1), tail);
+        CHECK(makes_a_cycle.apply(deep) == EditError::WouldCycle);
+    }
+
     // And the same graph must not make a field edit take exponential time either.
     model::PacketField probe;
     probe.name = "probe";
