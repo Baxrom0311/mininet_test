@@ -477,9 +477,10 @@ to a `.nlm` and opened again. `-O2`, sanitizers off, machine load average 16-22:
 | `objects_in`, the whole sheet | 19.9 ms | 1.9 ms |
 | `Selection::prune` of 6000 refs | 14.7 ms | 0.7 ms |
 | one `MoveNode` through `Document` with the sheet selected | **15.8 ms** | **1.2 ms** |
+| `RenameModule` with every link naming its ports (and its undo) | 9.8 ms | 1.2 ms |
 | `Palette::from_document` of a 4000-model library | 20.6 ms | 1.4 ms |
 
-The first three and the prune were nodes x links or selection x nodes; `ScopeIndex` and the
+Those were nodes x links, selection x nodes, or palette x palette; `ScopeIndex` and the
 by-name index in `edit_detail.hpp` make them one pass plus a binary search. The `MoveNode` number
 matters most: a drag emits a move per mouse event and the document prunes after every one, so
 15.8 ms was a drag that could not keep up with a pointer. What is left of it is the continuous

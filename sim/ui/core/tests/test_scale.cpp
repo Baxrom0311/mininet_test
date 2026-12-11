@@ -11,6 +11,7 @@
 #include "netlab/ui/commands.hpp"
 #include "netlab/ui/packet_commands.hpp"
 #include "netlab/ui/fsm_codec.hpp"
+#include "netlab/ui/node_model_commands.hpp"
 #include "netlab/ui/fsm_commands.hpp"
 #include "netlab/ui/palette.hpp"
 #include "netlab/ui/selection.hpp"
@@ -41,7 +42,10 @@ model::Model big_model(std::size_t nodes, std::size_t links) {
     model::Module mod;
     mod.name = "p";
     mod.kind = model::ModuleKind::Queue;
-    nm.modules = {mod};
+    model::Module tx;
+    tx.name = "tx";
+    tx.kind = model::ModuleKind::Transmitter;
+    nm.modules = {mod, tx};
     m.node_models = {nm};
     model::LinkModel lm;
     lm.name = "ptp";
@@ -63,6 +67,11 @@ model::Model big_model(std::size_t nodes, std::size_t links) {
         l.a = "n" + std::to_string(i % nodes);
         l.b = "n" + std::to_string((i * 7 + 1) % nodes);
         if (l.a == l.b) l.b = "n" + std::to_string((i + 3) % nodes);
+        // Both ends name the module they attach to, which is what a module rename and a module
+        // delete have to follow into - once per link, per node, which is the other place a pair
+        // of lists meet.
+        l.a_module = "tx";
+        l.b_module = "tx";
         m.links.push_back(std::move(l));
     }
     model::Scenario s;
@@ -147,6 +156,15 @@ TEST_CASE("scale: an ordinary project", "[scale]") {
     t0 = Clock::now();
     for (int i = 0; i < kEdits; ++i) REQUIRE(doc->undo());
     std::printf("%d undo: %.1f ms\n", kEdits, ms_since(t0));
+
+    t0 = Clock::now();
+    RenameModule rename("station", "tx", "tx2");
+    REQUIRE(rename.apply(const_cast<model::Model&>(doc->model())) == EditError::Ok);
+    const double rename_ms = ms_since(t0);
+    t0 = Clock::now();
+    rename.revert(const_cast<model::Model&>(doc->model()));
+    std::printf("RenameModule over %zu links x %zu nodes: %.1f ms to apply, %.1f ms to revert\n",
+                doc->model().links.size(), doc->model().nodes.size(), rename_ms, ms_since(t0));
 
     t0 = Clock::now();
     Palette p = Palette::from_document(doc->model());
