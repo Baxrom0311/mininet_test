@@ -17,7 +17,7 @@ using detail::find_by_name;
 // The expensive part of every question on this page is the same: a link is drawn between the
 // objects its two NODES are represented by, so answering anything about links means resolving
 // node -> subnet -> ... -> the child of this scope, for every link. Done with a linear search
-// that is nodes x links, and it was: 20 ms for a single hit test on 2000 nodes and 4000 links.
+// that is nodes x links, and it was: 35 ms for a single hit test on 2000 nodes and 4000 links.
 // Here each node and subnet is indexed once, and each subnet's representative in the scope is
 // computed once for all the links that end in it.
 class ScopeIndex {
@@ -172,7 +172,7 @@ std::size_t Selection::prune(const model::Model& m) {
     if (refs_.empty()) return 0;
     // The document prunes after EVERY command, so this is on the path of a drag: a selection of
     // the whole sheet checked against the model with a linear search each time was measured at
-    // 15 ms per mouse-move event on 2000 nodes and 4000 links. One index per kind that is
+    // 29 ms per mouse-move event on 2000 nodes and 4000 links. One index per kind that is
     // actually selected, built once, and nothing of a kind nobody selected.
     bool want[3] = {false, false, false};
     for (const ObjectRef& r : refs_) want[static_cast<std::size_t>(r.kind)] = true;

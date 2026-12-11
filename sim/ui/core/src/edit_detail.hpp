@@ -32,8 +32,9 @@ const T* find_by_name(const std::vector<T>& v, std::string_view name) {
 // command does a handful of lookups and the model is the thing it is about to change, so an
 // index built beside it could only go stale. A QUERY is different. Hit-testing resolves both
 // ends of every link, so a linear scan there is nodes x links: on a project of 2000 nodes and
-// 4000 links that was measured at 20 ms for one click, which is a pointer that stutters. Every
-// function that walks a whole list against another one builds this first.
+// 4000 links that measured 35 ms for one click, which is a pointer that stutters (the paired
+// before-and-after numbers are in sim/docs/ui-core.md section 9.1). Every function that walks a
+// whole list against another one builds this first.
 //
 // It holds a pointer to the vector, so it must not outlive it, and nothing may change the
 // vector while it exists. Both are easy to honour because it is built inside one query.

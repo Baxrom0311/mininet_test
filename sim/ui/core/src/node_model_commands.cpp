@@ -24,7 +24,7 @@ constexpr std::int32_t kMaxStreamIndex = 65535;
 // follow into every INSTANCE that named the module at a link end, and there may be many.
 //
 // The nodes are passed as an index because this is asked once per END of every link: looking
-// each one up linearly is links x nodes, which measured 9.8 ms for one module rename on 2000
+// each one up linearly is links x nodes, which measured 17.8 ms for one module rename on 2000
 // nodes and 4000 links, and the same again to undo it.
 bool endpoint_names(const detail::ByName<model::Node>& nodes, const std::string& node_model,
                     const std::string& node, const std::string& port, const std::string& module) {

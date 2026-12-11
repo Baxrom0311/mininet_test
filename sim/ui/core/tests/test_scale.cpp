@@ -183,7 +183,7 @@ TEST_CASE("the cost of a click does not grow with the square of the project") {
     // for a number of milliseconds: this machine is shared with other builds and an absolute
     // budget would fail for reasons that have nothing to do with this code. Doubling the project
     // must roughly double the work. Resolving both ends of every link with a linear search made
-    // it quadruple it, and that was 20 ms for one hit test on 2000 nodes and 4000 links.
+    // it quadruple it, and that was 35 ms for one hit test on 2000 nodes and 4000 links.
     //
     // Each size is measured as the MINIMUM over several rounds, which is the part of a timing
     // another process on the machine cannot inflate, and the two sizes are measured ALTERNATELY

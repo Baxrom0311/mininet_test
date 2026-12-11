@@ -292,7 +292,7 @@ is elsewhere. That single rule decides the rest:
 * Every walk up a parent chain is bounded by the subnet count: a cycle is a model the loader
   refuses, but an editor can hold one between two commands and the canvas repaints in between.
 * **Each query indexes the model once.** Resolving both ends of every link is nodes x links if
-  each end is searched for linearly, and that was measured at 20 ms for one `hit_test` on 2000
+  each end is searched for linearly, and that was measured at 35 ms for one `hit_test` on 2000
   nodes and 4000 links. `hit_test_all`, `objects_of_scope` and `objects_in` build a `ScopeIndex`
   first: every node and subnet by name, and every subnet's representative in the scope worked out
   once for all the links that end in it. The index is per call and never cached on the model -
@@ -464,26 +464,29 @@ development build is unoptimised with ASan and UBSan on, and an interface is shi
 
 ### 9.1 What an ordinary project costs
 
-A project of **2000 nodes and 4000 links** in one scope - ordinary for a campus model - written
-to a `.nlm` and opened again. `-O2`, sanitizers off, machine load average 16-22:
+A project of **2000 nodes and 4000 links** in one scope, every link naming the module at each of
+its ends - ordinary for a campus model - written to a `.nlm` and opened again. The two columns
+were measured back to back with the same `tests/test_scale.cpp`, the second with this branch's
+sources and the first with the sources it started from: `-O2`, sanitizers off, machine load
+average 20 (this server is shared, which is why the pair matters more than either number).
 
 | operation | before | after |
 |---|---|---|
-| `Document::open` (load + validate) | 3.6 ms | 3.6 ms |
-| `model::validate` alone (every edit pays this) | 1.1 ms | 1.1 ms |
-| `hit_test` at the top level | **20.5 ms** | **1.4 ms** |
-| `objects_of_scope` (6000 objects) | 10.3 ms | 1.3 ms |
-| `objects_in`, the whole sheet | 19.9 ms | 1.9 ms |
-| `Selection::prune` of 6000 refs | 14.7 ms | 0.7 ms |
-| one `MoveNode` through `Document` with the sheet selected | **15.8 ms** | **1.2 ms** |
-| `RenameModule` with every link naming its ports (and its undo) | 9.8 ms | 1.2 ms |
-| `Palette::from_document` of a 4000-model library | 20.6 ms | 1.4 ms |
+| `Document::open` (load + validate) | 2.3 ms | 2.3 ms |
+| `model::validate` alone (every edit pays this) | 0.7 ms | 0.7 ms |
+| `hit_test` at the top level | **35.5 ms** | **1.7 ms** |
+| `objects_of_scope` (6000 objects) | 19.1 ms | 1.5 ms |
+| `objects_in`, the whole sheet | 35.4 ms | 2.2 ms |
+| `Selection::prune` of 6000 refs | 27.1 ms | 0.7 ms |
+| one `MoveNode` through `Document` with the sheet selected | **29.0 ms** | **1.4 ms** |
+| `RenameModule` with every link naming its ports (and its undo) | 17.8 ms | 0.9 ms |
+| `Palette::from_document` of a 4000-model library | 22.6 ms | 1.1 ms |
 
 Those were nodes x links, selection x nodes, or palette x palette; `ScopeIndex` and the
 by-name index in `edit_detail.hpp` make them one pass plus a binary search. The `MoveNode` number
 matters most: a drag emits a move per mouse event and the document prunes after every one, so
-15.8 ms was a drag that could not keep up with a pointer. What is left of it is the continuous
-`model::validate`, which is 1.1 ms and is the deliberate cost of telling a user about an invalid
+29 ms was a drag that could not keep up with a pointer. What is left of it is mostly the
+continuous `model::validate`, which is the deliberate cost of telling a user about an invalid
 document now rather than at save time.
 
 `tests/test_scale.cpp` keeps both a printed measurement (tagged `[scale]`) and a **regression
@@ -493,9 +496,9 @@ the larger to cost less than three times the smaller. Doubling the project doubl
 (measured 2.0-2.1 across runs); before the index it was 3.6 and 4.1, which is the shape of a
 square.
 
-What was measured and left alone: `visible()` copies the list (49 us for 8000 entries), and
+What was measured and left alone: `visible()` copies the list (52 us for 8000 entries), and
 `hit_test` still rebuilds its index per call. A canvas that hit-tests on every mouse-move at 60 Hz
-would spend about 8% of a core doing it; one that hit-tests on a click would not notice. If hover
+would spend about a tenth of a core doing it; one that hit-tests on a click would not notice. If hover
 highlighting ever needs it, the next step is a `ScopeIndex` the canvas keeps and a way to know the
 model has changed - which is a decision for the canvas, not for this layer.
 
