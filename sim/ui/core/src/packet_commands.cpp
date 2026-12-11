@@ -1,6 +1,7 @@
 #include "netlab/ui/packet_commands.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -35,15 +36,35 @@ EditError check_width(model::FieldType type, std::uint32_t bits) {
 // True when `format` holds, directly or through the formats it carries, a field of type Packet
 // naming `target`. Used to refuse a containment cycle before it is written: such a format has no
 // finite size, and the validator reports it as a format that contains itself.
-bool contains_format(const Model& m, const std::string& format, const std::string& target,
-                     std::size_t depth) {
-    if (depth > m.packet_formats.size()) return true;  // already a cycle, whatever it names
+//
+// A format graph is a GRAPH and not a tree: two fields of one header may carry the same
+// sub-format, and a chain of such headers has 2^n paths through it while having only n formats
+// in it. A walk that follows every path therefore costs exponential time on a model the loader
+// accepts, so every format is visited at most once. `seen` also ends a cycle, which is a state
+// an editor holds between two commands.
+// The walk is iterative for the same reason it is memoised: the number of formats in a file is
+// bounded only by the file's size, so a chain of them that is 100 000 long is a document the
+// loader accepts, and one stack frame per link in that chain is not a stack this process has.
+bool contains_format(const Model& m, const std::string& format, const std::string& target) {
     if (format == target) return true;
-    const model::PacketFormat* pf = find_by_name(m.packet_formats, format);
-    if (pf == nullptr) return false;
-    for (const model::PacketField& f : pf->fields) {
-        if (f.type != model::FieldType::Packet) continue;
-        if (contains_format(m, f.format_ref, target, depth + 1)) return true;
+    const detail::ByName<model::PacketFormat> index(m.packet_formats);
+    const std::size_t count = m.packet_formats.size();
+    const std::size_t start = index.index_of(format);
+    if (start == count) return false;
+    std::vector<bool> seen(count, false);
+    seen[start] = true;
+    std::vector<std::size_t> stack{start};
+    while (!stack.empty()) {
+        const std::size_t i = stack.back();
+        stack.pop_back();
+        for (const model::PacketField& f : m.packet_formats[i].fields) {
+            if (f.type != model::FieldType::Packet) continue;
+            if (f.format_ref == target) return true;
+            const std::size_t j = index.index_of(f.format_ref);
+            if (j == count || seen[j]) continue;
+            seen[j] = true;
+            stack.push_back(j);
+        }
     }
     return false;
 }
@@ -70,7 +91,7 @@ EditError check_field(const Model& m, const model::PacketFormat& pf, const model
         if (find_by_name(m.packet_formats, f.format_ref) == nullptr) return EditError::NoSuchObject;
         // The field is about to live in `pf`, so a cycle is "does the carried format reach back
         // to this one".
-        if (contains_format(m, f.format_ref, pf.name, 0)) return EditError::WouldCycle;
+        if (contains_format(m, f.format_ref, pf.name)) return EditError::WouldCycle;
         if (f.has_default) return EditError::ValueInvalid;
     } else if (!f.format_ref.empty()) {
         return EditError::ValueInvalid;
@@ -234,35 +255,87 @@ void ReorderField::revert(Model& m) {
 
 namespace {
 
-FormatWidth width_of(const Model& m, const std::string& name, std::size_t depth) {
-    FormatWidth w;
-    if (depth > m.packet_formats.size()) {
-        w.cyclic = true;
-        return w;
-    }
-    const model::PacketFormat* pf = find_by_name(m.packet_formats, name);
-    if (pf == nullptr) return w;
-    for (const model::PacketField& f : pf->fields) {
-        if (f.type == model::FieldType::Packet) {
-            const FormatWidth inner = width_of(m, f.format_ref, depth + 1);
-            w.bits += inner.bits;
-            w.variable = w.variable || inner.variable;
-            w.cyclic = w.cyclic || inner.cyclic;
+// Saturating, because a format graph that shares its sub-formats can describe a width no integer
+// holds (a chain of 64 headers each carrying the next twice is 2^64 bits), and a ruler that
+// wrapped round to a small number would be worse than one that says "as big as this can say".
+void add_bits(std::uint64_t* into, std::uint64_t more) {
+    constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+    *into = (*into > kMax - more) ? kMax : *into + more;
+}
+
+// The width of a format and of everything it carries.
+//
+// ONE VISIT PER FORMAT. A format graph is not a tree: a header may carry the same sub-format
+// twice, and n headers chained that way have 2^n paths through them. Walking the paths was
+// measured at 59 ms for 20 such headers and would be hours for 40 - on a model the loader and
+// the validator both accept - so each format's width is computed once and remembered. The walk
+// is also iterative: the number of formats is bounded only by the file's size, and one stack
+// frame per format in a long chain is not a stack this process has.
+//
+// A cycle is reported rather than followed. The loader refuses one, but an editor holds one for
+// the moment between the two commands that make and break it, and the ruler is drawn in between.
+FormatWidth width_of(const Model& m, const std::string& name) {
+    const detail::ByName<model::PacketFormat> index(m.packet_formats);
+    const std::size_t count = m.packet_formats.size();
+    const std::size_t start = index.index_of(name);
+    if (start == count) return FormatWidth{};  // a format that is not there has no width
+
+    enum class Mark : std::uint8_t { Unknown = 0, Walking, Done };
+    std::vector<Mark> mark(count, Mark::Unknown);
+    std::vector<FormatWidth> width(count);
+    struct Frame {
+        std::size_t format;
+        std::size_t field;
+    };
+    std::vector<Frame> stack{Frame{start, 0}};
+    mark[start] = Mark::Walking;
+
+    while (!stack.empty()) {
+        const std::size_t i = stack.back().format;
+        const model::PacketFormat& pf = m.packet_formats[i];
+        if (stack.back().field >= pf.fields.size()) {
+            mark[i] = Mark::Done;
+            stack.pop_back();
             continue;
         }
-        if (f.type == model::FieldType::Bytes && f.bits == 0) {
-            w.variable = true;
+        const model::PacketField& f = pf.fields[stack.back().field];
+        if (f.type != model::FieldType::Packet) {
+            if (f.type == model::FieldType::Bytes && f.bits == 0) {
+                width[i].variable = true;  // the rest of the packet, whatever it turns out to be
+            } else {
+                add_bits(&width[i].bits, f.bits);
+            }
+            ++stack.back().field;
             continue;
         }
-        w.bits += f.bits;
+        const std::size_t j = index.index_of(f.format_ref);
+        if (j != count && mark[j] == Mark::Unknown) {
+            // Work the carried format out first and come back to this field. The cursor does NOT
+            // advance, so the answer is added when we return; `stack` may reallocate here, which
+            // is why nothing above it is held across the push.
+            mark[j] = Mark::Walking;
+            stack.push_back(Frame{j, 0});
+            continue;
+        }
+        if (j == count) {
+            // It names no format at all, which the validator complains about; it contributes
+            // nothing rather than guessing a width.
+        } else if (mark[j] == Mark::Done) {
+            add_bits(&width[i].bits, width[j].bits);
+            width[i].variable = width[i].variable || width[j].variable;
+            width[i].cyclic = width[i].cyclic || width[j].cyclic;
+        } else {
+            width[i].cyclic = true;  // a back edge: this format is inside itself
+        }
+        ++stack.back().field;
     }
-    return w;
+    return width[start];
 }
 
 }  // namespace
 
 FormatWidth format_width(const Model& m, const std::string& packet_format) {
-    return width_of(m, packet_format, 0);
+    return width_of(m, packet_format);
 }
 
 }  // namespace netlab::ui

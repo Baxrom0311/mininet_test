@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <string_view>
@@ -39,6 +40,12 @@ bool parse_double_exact(std::string_view text, double* out) {
     double v = 0.0;
     const auto r = std::from_chars(text.data(), text.data() + text.size(), v);
     if (r.ec != std::errc{} || r.ptr != text.data() + text.size()) return false;
+    // `from_chars` accepts "nan" and "inf", and the child's stdout and stderr share this pipe:
+    // anything a model's own printing puts there is parsed by the same code. A NaN passes every
+    // range check that follows it (a comparison with NaN is false), so it would reach a progress
+    // bar as a width, and converting it to an int there is undefined behaviour. It is refused
+    // here, where there is still a "this is not a progress line" to return.
+    if (!std::isfinite(v)) return false;
     *out = v;
     return true;
 }
@@ -164,6 +171,7 @@ std::expected<void, std::string> RunProcess::start(const RunRequest& request) {
         fd_ = -1;
     }
     output_.clear();
+    elided_ = 0;
     pending_.clear();
     progress_ = RunProgress{};
     exit_code_ = 0;
@@ -224,6 +232,23 @@ std::expected<void, std::string> RunProcess::start(const RunRequest& request) {
 
 void RunProcess::consume(const std::string& line) { parse_progress_line(line, &progress_); }
 
+void RunProcess::cap_output() {
+    if (output_.size() <= kMaxRunOutputBytes) return;
+    // Keep the head, which says what the run is, and the most recent bytes, which say how it is
+    // going or what it died of. Trim well below the cap rather than to it, so that this costs
+    // one copy per megabyte of output and not one per read. The marker is a fixed string, so
+    // what the next trim drops of it is a known number and `elided_` stays a count of the
+    // CHILD's bytes.
+    static constexpr std::string_view kMarker =
+        "\n[... the middle of this run's output is not kept; the beginning and the end are ...]\n";
+    const std::size_t drop_from = kRunOutputHeadBytes;
+    const std::size_t drop_to = output_.size() - kMaxRunOutputBytes / 2;
+    if (drop_to <= drop_from + kMarker.size()) return;
+    const std::size_t dropped = drop_to - drop_from;
+    elided_ += dropped - (elided_ == 0 ? 0 : kMarker.size());
+    output_.replace(drop_from, dropped, kMarker);
+}
+
 void RunProcess::drain() {
     if (fd_ < 0) return;
     std::array<char, 4096> buf{};
@@ -232,7 +257,16 @@ void RunProcess::drain() {
         if (n > 0) {
             const auto count = static_cast<std::size_t>(n);
             output_.append(buf.data(), count);
+            cap_output();
             pending_.append(buf.data(), count);
+            // A progress line is short. Megabytes with no newline in them are not one, and
+            // holding them all would be a second unbounded buffer: keep the recent tail, which
+            // is the only part a line could end in.
+            constexpr std::size_t kMaxPendingBytes = 64u * 1024u;
+            if (pending_.size() > kMaxPendingBytes &&
+                pending_.find('\n') == std::string::npos) {
+                pending_.erase(0, pending_.size() - kMaxPendingBytes);
+            }
             for (;;) {
                 const std::size_t nl = pending_.find('\n');
                 if (nl == std::string::npos) break;

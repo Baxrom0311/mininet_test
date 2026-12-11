@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -86,7 +87,10 @@ public:
     // own list and the next `add_library` invalidates it, so it is for looking at, not for
     // keeping.
     const PaletteEntry* find(PaletteKind kind, const std::string& name) const;
-    // The model an entry came out of, for the import that placement needs.
+    // The model an entry came out of, for the import that placement needs. Unlike `find`, this
+    // pointer SURVIVES a later `add_library`: a view resolves an entry's source when the user
+    // picks it and then collects the import, and a library opened in between must not pull the
+    // ground out from under it. Each source is held separately for that reason.
     const model::Model* source_model(const PaletteEntry& e) const;
 
     std::size_t source_count() const { return sources_.size(); }
@@ -99,7 +103,10 @@ private:
         std::string name;    // empty = the document
         model::Model model;
     };
-    std::vector<Source> sources_;
+    // Held one by one, so that adding a source does not move the ones already there. A plain
+    // `vector<Source>` reallocates, and every `const model::Model*` handed out by
+    // `source_model` would then point into freed memory.
+    std::vector<std::unique_ptr<Source>> sources_;
     std::vector<PaletteEntry> entries_;
 };
 

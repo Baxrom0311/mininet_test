@@ -28,6 +28,17 @@ struct Validity {
     bool operator==(const Validity&) const = default;
 };
 
+// How much memory the undo history may hold on to before the document starts forgetting its
+// OLDEST edits.
+//
+// Most commands remember a handful of bytes and this never comes near being reached: a thousand
+// node additions and moves were measured at well under a megabyte of history. An FSM command is
+// different - it keeps the process model's whole previous state table, 334 KiB of it on a
+// 200-state machine - so a long afternoon in the process editor was measured at 334 MB of
+// history per thousand edits, growing without end. Forgetting the oldest edits of a very long
+// session is what every editor does; running out of memory because of them is not.
+inline constexpr std::size_t kDefaultHistoryBudgetBytes = 256u * 1024u * 1024u;
+
 class Document {
 public:
     // An empty document, which is NOT a valid one: `model::validate` requires a model name, so
@@ -57,8 +68,28 @@ public:
     // the model, not the stacks, not the modified flag - and the reason is returned.
     EditError run(CommandPtr c);
 
+    // The same, for the moves AFTER the first of one gesture: a drag of a node produces a
+    // command per mouse event, and a hundred undo steps for one drag is not what a user means by
+    // "undo that". When the command already on top of the stack can absorb this one
+    // (`Command::absorb`), the two become one entry whose revert goes back to where the gesture
+    // started; otherwise this is exactly `run`.
+    //
+    // It is a SEPARATE entry point rather than something `run` does by itself, because only the
+    // caller knows where a gesture begins: two deliberate drags of one node a minute apart are
+    // two edits, and collapsing them because they happen to be adjacent on the stack would take
+    // an undo step away that the user does want. A canvas calls `run` on mouse-down's first
+    // move and this for the rest of the drag.
+    EditError run_coalescing(CommandPtr c);
+
     bool can_undo() const { return !done_.empty(); }
     bool can_redo() const { return !undone_.empty(); }
+    // What the history is holding, and how much it is allowed to hold. A document whose oldest
+    // edits have been forgotten reports `history_forgotten() > 0`, so a view can say so rather
+    // than leaving a user to wonder why undo stopped. Setting the budget applies immediately.
+    std::size_t history_bytes() const;
+    std::size_t history_budget() const { return history_budget_; }
+    void set_history_budget(std::size_t bytes);
+    std::size_t history_forgotten() const { return forgotten_; }
     // The text of the edit that undo/redo would act on, for a menu item. Empty if there is none.
     std::string undo_text() const;
     std::string redo_text() const;
@@ -78,14 +109,30 @@ public:
 
 private:
     void revalidate();
+    void push(CommandPtr c);                      // an applied command joins the history
+    void after_edit(std::ptrdiff_t depth_before); // what every edit does to the rest of the state
+    // Drops the oldest edits until the history fits its budget. The newest are kept: undo is
+    // asked for backwards from now.
+    void trim_history();
 
     model::Model model_;
     std::string path_;
     bool modified_ = false;
     Validity validity_;
     Selection selection_;
-    std::vector<CommandPtr> done_;
-    std::vector<CommandPtr> undone_;
+    // A command and what it was measured to be holding. They are one object rather than two
+    // parallel lists on purpose: nothing can push to one and forget the other, and what the
+    // history costs is then a sum over the stacks rather than a running total that could drift
+    // away from them. The footprint is taken once, when the command is pushed - asking a command
+    // again after its revert has handed its contents back would give a different answer.
+    struct Entry {
+        CommandPtr command;
+        std::size_t cost = 0;
+    };
+    std::vector<Entry> done_;
+    std::vector<Entry> undone_;
+    std::size_t history_budget_ = kDefaultHistoryBudgetBytes;
+    std::size_t forgotten_ = 0;
     // How many commands deep the stack was when the document was last saved. `-1` means the
     // document has never been saved and never matched a file.
     std::ptrdiff_t saved_depth_ = 0;

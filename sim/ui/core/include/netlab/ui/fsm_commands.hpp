@@ -35,6 +35,10 @@ class FsmCommand : public Command {
 public:
     EditError apply(model::Model& m) final;
     void revert(model::Model& m) final;
+    // The previous state table, which is what this command is carrying. Measured rather than
+    // guessed, because it is the one command in this layer whose cost depends on the size of the
+    // machine being edited rather than on the edit.
+    std::size_t footprint() const final;
 
     const FsmCodecError& codec_error() const { return codec_error_; }
     const std::string& process_model() const { return pm_; }

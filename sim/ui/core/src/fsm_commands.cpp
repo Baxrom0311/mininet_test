@@ -57,6 +57,24 @@ EditError FsmCommand::apply(model::Model& m) {
     return EditError::Ok;
 }
 
+namespace {
+
+// What a value tree costs: its own nodes, the strings in them, and the vectors they hold. The
+// walk is bounded by the nesting the loader allows (32), and a table this layer encoded is four
+// deep.
+std::size_t value_bytes(const model::Value& v) {
+    std::size_t total = sizeof(model::Value) + v.s.capacity();
+    for (const model::Value& item : v.items) total += value_bytes(item);
+    for (const model::NamedValue& nv : v.fields) {
+        total += sizeof(model::NamedValue) + nv.name.capacity() + value_bytes(nv.value);
+    }
+    return total;
+}
+
+}  // namespace
+
+std::size_t FsmCommand::footprint() const { return 256 + value_bytes(old_table_); }
+
 void FsmCommand::revert(model::Model& m) {
     if (model::ProcessModel* pm = find_by_name(m.process_models, pm_); pm != nullptr) {
         pm->state_table = old_table_;

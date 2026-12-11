@@ -9,27 +9,113 @@
 namespace netlab::ui {
 namespace {
 
+using detail::ByName;
 using detail::find_by_name;
 
-bool exists(const model::Model& m, const ObjectRef& r) {
-    switch (r.kind) {
-        case ObjectKind::Node: return find_by_name(m.nodes, r.name) != nullptr;
-        case ObjectKind::Link: return find_by_name(m.links, r.name) != nullptr;
-        case ObjectKind::Subnet: return find_by_name(m.subnets, r.name) != nullptr;
+// Everything a query about one scope needs, worked out in one pass over the model.
+//
+// The expensive part of every question on this page is the same: a link is drawn between the
+// objects its two NODES are represented by, so answering anything about links means resolving
+// node -> subnet -> ... -> the child of this scope, for every link. Done with a linear search
+// that is nodes x links, and it was: 35 ms for a single hit test on 2000 nodes and 4000 links.
+// Here each node and subnet is indexed once, and each subnet's representative in the scope is
+// computed once for all the links that end in it.
+class ScopeIndex {
+public:
+    ScopeIndex(const model::Model& m, std::string_view scope)
+        : m_(m), scope_(scope), nodes_(m.nodes), subnets_(m.subnets) {
+        resolve_subnets();
     }
-    return false;
-}
 
-// The two objects of `scope` that a link is drawn between, if it is drawn there at all.
-std::optional<std::pair<ObjectRef, ObjectRef>> link_ends_in(const model::Model& m,
-                                                            const std::string& scope,
-                                                            const model::Link& l) {
-    const auto a = representative_in(m, scope, l.a);
-    const auto b = representative_in(m, scope, l.b);
-    if (!a || !b) return std::nullopt;
-    if (*a == *b) return std::nullopt;  // internal to a child subnet; drawn inside it instead
-    return std::make_pair(*a, *b);
-}
+    // Which object of the scope a node is DRAWN as; the rule `representative_in` states.
+    std::optional<ObjectRef> representative(const std::string& node) const {
+        const model::Node* n = nodes_.get(node);
+        if (n == nullptr) return std::nullopt;
+        if (n->subnet == scope_) return ObjectRef{ObjectKind::Node, n->name};
+        const std::size_t i = subnets_.index_of(n->subnet);
+        if (i == m_.subnets.size()) return std::nullopt;
+        return rep_of_subnet_[i];
+    }
+
+    // The two objects of the scope a link is drawn between, if it is drawn there at all.
+    std::optional<std::pair<ObjectRef, ObjectRef>> link_ends(const model::Link& l) const {
+        const auto a = representative(l.a);
+        const auto b = representative(l.b);
+        if (!a || !b) return std::nullopt;
+        if (*a == *b) return std::nullopt;  // internal to a child subnet; drawn inside it instead
+        return std::make_pair(*a, *b);
+    }
+
+    // Where an object of this scope is drawn. Only ever asked about a node or a subnet, which is
+    // what `link_ends` reports.
+    std::optional<Point> position(const ObjectRef& r) const {
+        if (r.kind == ObjectKind::Node) {
+            const model::Node* n = nodes_.get(r.name);
+            return n == nullptr ? std::nullopt : std::optional<Point>{Point{n->x, n->y}};
+        }
+        if (r.kind == ObjectKind::Subnet) {
+            const model::Subnet* s = subnets_.get(r.name);
+            return s == nullptr ? std::nullopt : std::optional<Point>{Point{s->x, s->y}};
+        }
+        return position_of(m_, r);
+    }
+
+private:
+    // For every subnet, which object of the scope it is drawn inside - itself when its parent IS
+    // the scope, otherwise whatever its parent resolves to, and nothing when the chain leaves
+    // the scope, names a subnet that is not there, or closes into a cycle. A cycle is a model the
+    // loader refuses, but an editor holds one for the moment between two commands and the canvas
+    // repaints in between, so it must end in an answer rather than in a walk.
+    void resolve_subnets() {
+        enum class Mark : std::uint8_t { Unknown = 0, Walking, Done };
+        const std::size_t count = m_.subnets.size();
+        rep_of_subnet_.assign(count, std::nullopt);
+        std::vector<Mark> mark(count, Mark::Unknown);
+        std::vector<std::size_t> path;
+        for (std::size_t start = 0; start < count; ++start) {
+            if (mark[start] != Mark::Unknown) continue;
+            path.clear();
+            std::size_t cur = start;
+            std::optional<ObjectRef> tail;
+            for (;;) {
+                if (mark[cur] == Mark::Done) {
+                    tail = rep_of_subnet_[cur];
+                    break;
+                }
+                if (mark[cur] == Mark::Walking) {
+                    tail = std::nullopt;  // a cycle: nothing on it is drawn anywhere
+                    break;
+                }
+                const model::Subnet& s = m_.subnets[cur];
+                if (s.parent == scope_) {
+                    rep_of_subnet_[cur] = ObjectRef{ObjectKind::Subnet, s.name};
+                    mark[cur] = Mark::Done;
+                    tail = rep_of_subnet_[cur];
+                    break;
+                }
+                const std::size_t parent = s.parent.empty() ? count : subnets_.index_of(s.parent);
+                if (parent >= count) {
+                    mark[cur] = Mark::Done;  // the chain leaves the scope without entering it
+                    break;
+                }
+                mark[cur] = Mark::Walking;
+                path.push_back(cur);
+                cur = parent;
+            }
+            // Every subnet on the chain is drawn inside whatever the chain ended at.
+            for (const std::size_t i : path) {
+                rep_of_subnet_[i] = tail;
+                mark[i] = Mark::Done;
+            }
+        }
+    }
+
+    const model::Model& m_;
+    std::string_view scope_;
+    ByName<model::Node> nodes_;
+    ByName<model::Subnet> subnets_;
+    std::vector<std::optional<ObjectRef>> rep_of_subnet_;
+};
 
 }  // namespace
 
@@ -83,8 +169,29 @@ std::vector<std::string> Selection::names(ObjectKind kind) const {
 }
 
 std::size_t Selection::prune(const model::Model& m) {
+    if (refs_.empty()) return 0;
+    // The document prunes after EVERY command, so this is on the path of a drag: a selection of
+    // the whole sheet checked against the model with a linear search each time was measured at
+    // 29 ms per mouse-move event on 2000 nodes and 4000 links. One index per kind that is
+    // actually selected, built once, and nothing of a kind nobody selected.
+    bool want[3] = {false, false, false};
+    for (const ObjectRef& r : refs_) want[static_cast<std::size_t>(r.kind)] = true;
+    std::optional<ByName<model::Node>> nodes;
+    std::optional<ByName<model::Link>> links;
+    std::optional<ByName<model::Subnet>> subnets;
+    if (want[static_cast<std::size_t>(ObjectKind::Node)]) nodes.emplace(m.nodes);
+    if (want[static_cast<std::size_t>(ObjectKind::Link)]) links.emplace(m.links);
+    if (want[static_cast<std::size_t>(ObjectKind::Subnet)]) subnets.emplace(m.subnets);
+
     const std::size_t before = refs_.size();
-    std::erase_if(refs_, [&](const ObjectRef& r) { return !exists(m, r); });
+    std::erase_if(refs_, [&](const ObjectRef& r) {
+        switch (r.kind) {
+            case ObjectKind::Node: return nodes->get(r.name) == nullptr;
+            case ObjectKind::Link: return links->get(r.name) == nullptr;
+            case ObjectKind::Subnet: return subnets->get(r.name) == nullptr;
+        }
+        return true;
+    });
     return before - refs_.size();
 }
 
@@ -138,6 +245,7 @@ std::optional<ObjectRef> representative_in(const model::Model& m, const std::str
 }
 
 std::vector<ObjectRef> objects_of_scope(const model::Model& m, const std::string& scope) {
+    const ScopeIndex index(m, scope);
     std::vector<ObjectRef> out;
     for (const model::Node& n : m.nodes) {
         if (n.subnet == scope) out.push_back(ObjectRef{ObjectKind::Node, n.name});
@@ -146,7 +254,7 @@ std::vector<ObjectRef> objects_of_scope(const model::Model& m, const std::string
         if (s.parent == scope) out.push_back(ObjectRef{ObjectKind::Subnet, s.name});
     }
     for (const model::Link& l : m.links) {
-        if (link_ends_in(m, scope, l)) out.push_back(ObjectRef{ObjectKind::Link, l.name});
+        if (index.link_ends(l)) out.push_back(ObjectRef{ObjectKind::Link, l.name});
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -181,6 +289,7 @@ std::optional<Point> position_of(const model::Model& m, const ObjectRef& r) {
 
 std::vector<ObjectRef> hit_test_all(const model::Model& m, const std::string& scope, Point p,
                                     const HitParams& params) {
+    const ScopeIndex index(m, scope);
     std::vector<ObjectRef> nodes, subnets, links;
     for (const model::Node& n : m.nodes) {
         if (n.subnet != scope) continue;
@@ -195,10 +304,10 @@ std::vector<ObjectRef> hit_test_all(const model::Model& m, const std::string& sc
         }
     }
     for (const model::Link& l : m.links) {
-        const auto ends = link_ends_in(m, scope, l);
+        const auto ends = index.link_ends(l);
         if (!ends) continue;
-        const auto a = position_of(m, ends->first);
-        const auto b = position_of(m, ends->second);
+        const auto a = index.position(ends->first);
+        const auto b = index.position(ends->second);
         if (!a || !b) continue;
         if (distance_to_segment(p, *a, *b) <= params.link_tolerance) {
             links.push_back(ObjectRef{ObjectKind::Link, l.name});
@@ -225,6 +334,7 @@ std::optional<ObjectRef> hit_test(const model::Model& m, const std::string& scop
 }
 
 std::vector<ObjectRef> objects_in(const model::Model& m, const std::string& scope, const Rect& r) {
+    const ScopeIndex index(m, scope);
     const Rect box = r.normalized();
     std::vector<ObjectRef> out;
     for (const model::Node& n : m.nodes) {
@@ -238,10 +348,10 @@ std::vector<ObjectRef> objects_in(const model::Model& m, const std::string& scop
         }
     }
     for (const model::Link& l : m.links) {
-        const auto ends = link_ends_in(m, scope, l);
+        const auto ends = index.link_ends(l);
         if (!ends) continue;
-        const auto a = position_of(m, ends->first);
-        const auto b = position_of(m, ends->second);
+        const auto a = index.position(ends->first);
+        const auto b = index.position(ends->second);
         if (!a || !b) continue;
         if (box.contains(*a) && box.contains(*b)) out.push_back(ObjectRef{ObjectKind::Link, l.name});
     }

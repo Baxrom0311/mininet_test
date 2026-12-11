@@ -1,6 +1,8 @@
 #include "netlab/ui/palette.hpp"
 
 #include <algorithm>
+#include <memory>
+#include <set>
 #include <utility>
 
 #include "edit_detail.hpp"
@@ -31,14 +33,14 @@ const char* describe(PaletteKind k) {
 Palette Palette::from_document(const model::Model& m) {
     Palette p;
     std::size_t added = 0;
-    p.sources_.push_back(Source{std::string(), m});
+    p.sources_.push_back(std::make_unique<Source>(Source{std::string(), m}));
     p.add_models(m, 0, std::string(), &added);
     return p;
 }
 
 std::size_t Palette::add_library(const model::Model& library, std::string source) {
     const std::size_t index = sources_.size();
-    sources_.push_back(Source{source, library});
+    sources_.push_back(std::make_unique<Source>(Source{source, library}));
     std::size_t added = 0;
     add_models(library, index, source, &added);
     return added;
@@ -52,6 +54,14 @@ std::expected<std::size_t, model::Error> Palette::add_library(const std::string&
 
 void Palette::add_models(const model::Model& m, std::size_t source_index, const std::string& source,
                          std::size_t* added) {
+    // What is already offered, so that "has this name been taken?" is a lookup and not a scan of
+    // the whole palette for every model in the library. A library of 4000 models cost 20 ms the
+    // other way, and the cost was growing with the square of the palette. Every name added
+    // earlier is in here, which answers the same question `find` does: when an entry of that kind
+    // and name exists at all, exactly one of them is the unshadowed one.
+    std::set<std::pair<PaletteKind, std::string>> taken;
+    for (const PaletteEntry& e : entries_) taken.emplace(e.kind, e.name);
+
     for (const model::NodeModel& nm : m.node_models) {
         PaletteEntry e;
         e.kind = PaletteKind::NodeModel;
@@ -59,7 +69,7 @@ void Palette::add_models(const model::Model& m, std::size_t source_index, const 
         e.description = nm.description;
         e.source = source;
         e.source_index = source_index;
-        e.shadowed = find(PaletteKind::NodeModel, nm.name) != nullptr;
+        e.shadowed = !taken.emplace(PaletteKind::NodeModel, nm.name).second;
         entries_.push_back(std::move(e));
         ++*added;
     }
@@ -70,7 +80,7 @@ void Palette::add_models(const model::Model& m, std::size_t source_index, const 
         e.source = source;
         e.source_index = source_index;
         e.link_kind = lm.kind;
-        e.shadowed = find(PaletteKind::LinkModel, lm.name) != nullptr;
+        e.shadowed = !taken.emplace(PaletteKind::LinkModel, lm.name).second;
         entries_.push_back(std::move(e));
         ++*added;
     }
@@ -94,7 +104,7 @@ const PaletteEntry* Palette::find(PaletteKind kind, const std::string& name) con
 
 const model::Model* Palette::source_model(const PaletteEntry& e) const {
     if (e.source_index >= sources_.size()) return nullptr;
-    return &sources_[e.source_index].model;
+    return &sources_[e.source_index]->model;
 }
 
 // --- collect_node_model ---------------------------------------------------------------------
