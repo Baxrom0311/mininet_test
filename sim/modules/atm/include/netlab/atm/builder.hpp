@@ -87,7 +87,15 @@ public:
     HostNode attach_host(process::ObjId node, const HostOptions& opt = {});
 
     // Duplex attachment: a.out -> b.in and b.out -> a.in, both with `delay`.
-    void connect(const AtmPort& a, const AtmPort& b, SimTime delay);
+    //
+    // Returns false when the kernel refused either direction, and the commonest reason is a
+    // partition boundary: the conservative kernel rejects a cross-partition stream whose delay is
+    // not strictly positive, because it would have no lookahead to work with. The result used to
+    // be discarded here, so a zero-delay link between two nodes that a higher partition count had
+    // put in different partitions left the two ports unconnected - every cell on that link
+    // vanished, and the scenario's answers changed with the partition count without a word.
+    // A caller that cannot handle false should connect with a positive delay.
+    [[nodiscard]] bool connect(const AtmPort& a, const AtmPort& b, SimTime delay);
 
     // Adds a cross-connect to a switch. Returns the connection reference it was given.
     std::int32_t add_cross_connect(SwitchNode& sw, PortId in_port, std::uint32_t in_vpi, std::uint32_t in_vci,

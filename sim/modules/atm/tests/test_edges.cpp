@@ -46,8 +46,8 @@ struct Tiny {
         sw = b.add_switch("sw", 2, so);
         src = b.add_host("src", ho);
         dst = b.add_host("dst", ho);
-        b.connect(src.port, sw.ports[0], SimTime::from_us(10));
-        b.connect(dst.port, sw.ports[1], SimTime::from_us(10));
+        REQUIRE(b.connect(src.port, sw.ports[0], SimTime::from_us(10)));
+        REQUIRE(b.connect(dst.port, sw.ports[1], SimTime::from_us(10)));
 
         process::ModuleAttrs sa;
         sa.process_model = "simple_source";
@@ -474,9 +474,9 @@ TEST_CASE("a next hop that arrives on an ICI rather than in the SDU still choose
     HostNode src = b.add_host("src", ho);
     HostNode first = b.add_host("first", ho);
     HostNode second = b.add_host("second", ho);
-    b.connect(src.port, sw.ports[0], SimTime::from_us(10));
-    b.connect(first.port, sw.ports[1], SimTime::from_us(10));
-    b.connect(second.port, sw.ports[2], SimTime::from_us(10));
+    REQUIRE(b.connect(src.port, sw.ports[0], SimTime::from_us(10)));
+    REQUIRE(b.connect(first.port, sw.ports[1], SimTime::from_us(10)));
+    REQUIRE(b.connect(second.port, sw.ports[2], SimTime::from_us(10)));
 
     process::ModuleAttrs sa;
     sa.process_model = "ici_source";

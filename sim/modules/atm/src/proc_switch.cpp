@@ -25,14 +25,14 @@ const process::FsmDef& AtmSwitchProcess::fsm() const {
         d.states = {
             {"init", true, "init", "", "ports, connection table, policers and statistics"},
             {"idle", false, "", "idle_exit", "the absorbing state: every invocation lands here"},
-            {"arrival", true, "arrival", "", "one cell off a port: look up, police, translate, queue"},
-            {"lookup", true, "lookup", "", "a held cell's VP/VC lookup delay has elapsed"},
+            {"arrival", true, "arrival", "", "one cell off a port: count it and start the lookup"},
+            {"lookup", true, "lookup_done", "", "the lookup finished: police, translate, queue"},
             {"transmit", true, "transmit", "", "a port finished a cell: clock out the next one"},
         };
         d.transitions = {
             {"init", "idle", "default", "", "tr_0"},
-            // Evaluated in this order: a transmit-done self interrupt first, then a lookup-done
-            // self interrupt, then a cell.
+            // Evaluated in this order: a transmit-done self interrupt first, then a finished
+            // lookup, then a cell off a port.
             {"idle", "transmit", "TX_DONE", "", "tr_1"},
             {"idle", "lookup", "LOOKUP_DONE", "", "tr_2"},
             {"idle", "arrival", "CELL_ARRVL", "", "tr_3"},
@@ -53,15 +53,17 @@ void AtmSwitchProcess::bind(process::Binder& b) {
     b.exec("init", &AtmSwitchProcess::init_enter);
     b.exec("idle_exit", &AtmSwitchProcess::idle_exit);
     b.exec("arrival", &AtmSwitchProcess::arrival_enter);
-    b.exec("lookup", &AtmSwitchProcess::lookup_enter);
+    b.exec("lookup_done", &AtmSwitchProcess::lookup_done_enter);
     b.exec("transmit", &AtmSwitchProcess::transmit_enter);
     b.cond("TX_DONE", &AtmSwitchProcess::cond_transmit);
-    b.cond("LOOKUP_DONE", &AtmSwitchProcess::cond_lookup);
+    b.cond("LOOKUP_DONE", &AtmSwitchProcess::cond_lookup_done);
     b.cond("CELL_ARRVL", &AtmSwitchProcess::cond_arrival);
 }
 
 bool AtmSwitchProcess::cond_transmit() { return is_transmit_; }
-bool AtmSwitchProcess::cond_lookup() { return is_lookup_; }
+bool AtmSwitchProcess::cond_lookup_done() {
+    return intrpt().type == IntrptType::Self && intrpt_code_ == intrpt_code::kLookupDone;
+}
 bool AtmSwitchProcess::cond_arrival() { return intrpt().type == IntrptType::Stream; }
 
 void AtmSwitchProcess::register_statistics() {
@@ -127,6 +129,14 @@ void AtmSwitchProcess::init_enter() {
                                      std::format("ATM: connection {} refused (port {} VPI {} VCI {})", e.conn_ref,
                                                  e.in_port, e.in_vpi, e.in_vci));
         }
+    }
+    if (sw_.port_count() > intrpt_code::kMaxSwitchPorts) {
+        // Beyond this a port's transmit-done interrupt code would reach into the lookup-done
+        // code and the switch would mistake one for the other. Say so rather than misbehave.
+        module().network().log_at(module(),
+                                 std::format("ATM: {} ports is more than the {} this switch's "
+                                             "interrupt codes can distinguish",
+                                             sw_.port_count(), intrpt_code::kMaxSwitchPorts));
     }
     port_busy_.assign(sw_.port_count(), false);
     in_flight_.assign(sw_.port_count(), std::nullopt);
@@ -241,39 +251,57 @@ void AtmSwitchProcess::arrival_enter() {
         }
     }
 
-    // The lookup is not free: a VC-switched cell is charged the switch's "VC Lookup Delay" and a
-    // VP-switched one the cheaper "VP Lookup Delay" before it can reach an output queue, which
-    // is how the reference charges it too - it hands the cell on with exactly that delay
-    // (atm.md fact F16). With both delays zero, which is the default, the cell is handled here
-    // and no extra event is created.
-    const SimTime hold = [&] {
-        if (auto h = read_cell(pk)) return sw_.lookup_delay(in_port, h->vpi, h->vci);
-        return sw_.delays().vc_lookup;
-    }();
-    if (hold > SimTime{}) {
-        pending_.push_back(Held{in_port, std::move(pk), now});
-        (void)op_intrpt_schedule_self(now + hold, intrpt_code::kLookupDone);
+    // Looking the connection up costs the switch's configured lookup time, and a VP lookup is
+    // cheaper than a VC lookup. Until that time has passed the cell cannot be on an output queue,
+    // so it waits here. `lookup_delay` existed and was tested as a getter, but nothing ever
+    // charged it to a cell: a switch configured with `vc_lookup=6us` behaved exactly like one
+    // configured with zero. With both delays zero - still the default - the cell is processed at
+    // this instant and the behaviour is what it was.
+    SimTime wait{};
+    // Only ask when a lookup can cost something. Working out WHICH delay applies means reading
+    // the cell header and finding the connection, and `arrive` is about to do both: on the
+    // default configuration, where neither delay is set, that work would be pure overhead on
+    // every cell.
+    const SwitchDelays& ld = sw_.delays();
+    if (ld.vc_lookup > SimTime{} || ld.vp_lookup > SimTime{}) {
+        if (auto h = read_cell(pk)) wait = sw_.lookup_delay(in_port, h->vpi, h->vci);
+    }
+    if (wait <= SimTime{}) {
+        process_cell(std::move(pk), in_port, now, now);
         return;
     }
-    handle_cell(in_port, std::move(pk), now, now);
+    pending_.push_back(PendingLookup{std::move(pk), in_port, now, now + wait});
+    (void)op_intrpt_schedule_self(now + wait, intrpt_code::kLookupDone);
 }
 
-void AtmSwitchProcess::lookup_enter() {
+void AtmSwitchProcess::lookup_done_enter() {
     if (pending_.empty()) return;
-    Held h = std::move(pending_.front());
-    pending_.pop_front();
-    handle_cell(h.in_port, std::move(h.cell), op_sim_time().value_or(SimTime{}), h.arrived_at);
+    const SimTime now = op_sim_time().value_or(SimTime{});
+    // Every cell whose lookup has finished, in arrival order. One interrupt is scheduled per
+    // cell, but a cheap VP lookup started later can finish before an expensive VC lookup started
+    // earlier, so the n-th interrupt need not belong to the n-th cell: take whatever is due.
+    // Arrival order is a fixed order, so this is the same sequence for any partitioning.
+    std::vector<PendingLookup> due, keep;
+    for (PendingLookup& p : pending_) {
+        if (p.due <= now) {
+            due.push_back(std::move(p));
+        } else {
+            keep.push_back(std::move(p));
+        }
+    }
+    pending_ = std::move(keep);
+    for (PendingLookup& p : due) process_cell(std::move(p.cell), p.in_port, p.arrived, now);
 }
 
-void AtmSwitchProcess::handle_cell(PortId in_port, packet::Packet pk, SimTime now, SimTime arrived_at) {
+void AtmSwitchProcess::process_cell(packet::Packet cell, PortId in_port, SimTime arrived, SimTime now) {
     const std::size_t ii = static_cast<std::size_t>(in_port);
-    const packet::PacketId pkid = pk.id();
-    ArrivalResult r = sw_.arrive(in_port, std::move(pk), now);
+    const packet::PacketId pkid = cell.id();
+    ArrivalResult r = sw_.arrive(in_port, std::move(cell), now);
     switch (r.action) {
         case CellAction::Queued:
-            // The latency this switch adds is measured from the cell's arrival on the input
-            // port, so the lookup delay it was held for is part of it.
-            arrival_time_.insert_or_assign(pkid, arrived_at);
+            // The cell latency is measured from the moment the cell arrived on the input port,
+            // the lookup included, not from the moment it reached a queue.
+            arrival_time_.insert_or_assign(pkid, arrived);
             start_port_if_idle(r.out_port);
             write_port_statistics(r.out_port);
             break;

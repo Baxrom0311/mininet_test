@@ -12,6 +12,7 @@
 //               input stream 0, segments them and clocks the cells out of its single port;
 //               reassembles cells arriving on input stream 1 and delivers SDUs up on output
 //               stream 0.
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -41,7 +42,12 @@ namespace intrpt_code {
 inline constexpr int kPortTransmitDone = 0x41'00;  // + port index
 inline constexpr int kSegmentReady = 0x42'00;
 inline constexpr int kReassemblyTimer = 0x43'00;
-inline constexpr int kLookupDone = 0x44'00;  // a cell's VP/VC lookup delay has elapsed
+inline constexpr int kLookupDone = 0x44'00;
+// `kPortTransmitDone + port` must stay below `kLookupDone`, or a high-numbered port's
+// transmit-done interrupt would be read as a finished connection lookup. `atm_switch` checks it
+// when it initialises.
+inline constexpr std::size_t kMaxSwitchPorts =
+    static_cast<std::size_t>(kLookupDone - kPortTransmitDone);
 }  // namespace intrpt_code
 
 // ---- what a scenario hands the switch process -------------------------------------------------
@@ -114,20 +120,25 @@ private:
     void init_enter();
     void idle_exit();
     void arrival_enter();
-    void lookup_enter();
+    void lookup_done_enter();
     void transmit_enter();
     bool cond_transmit();
+    bool cond_lookup_done();
     bool cond_arrival();
     bool cond_lookup();
     // Lookup, policing, translation and queueing of one cell that has already been counted as
     // received on `in_port` at `arrived_at` (which is earlier than `now` by the lookup delay).
     void handle_cell(PortId in_port, packet::Packet cell, SimTime now, SimTime arrived_at);
 
+    // The second half of an arrival: connection lookup, policing, translation and queueing. Split
+    // out of `arrival_enter` because the connection lookup takes the switch's configured lookup
+    // time, after which this runs - at the same instant when that time is zero.
+    void process_cell(packet::Packet cell, PortId in_port, SimTime arrived, SimTime now);
     void start_port_if_idle(PortId p);
     void register_statistics();
     void write_port_statistics(PortId p);
 
-    const SwitchSetup* setup_ = nullptr;
+    std::shared_ptr<const SwitchSetup> setup_;
     AtmSwitch sw_;
     std::vector<bool> port_busy_;
     // The cell a port is clocking out right now. A port is a serialiser: the cell is handed to
@@ -144,15 +155,16 @@ private:
     bool is_lookup_ = false;
     PortId transmit_port_ = kNoPort;
     std::map<packet::PacketId, SimTime> arrival_time_;
-    // Cells waiting out their lookup delay, in arrival order. One self interrupt is scheduled
-    // per cell, so the queue is drained front-first in the order the interrupts were scheduled -
-    // which the kernel's (time, priority, source, sequence) key fixes for any partitioning.
-    struct Held {
-        PortId in_port = kNoPort;
+    // Cells whose connection lookup is still running. In arrival order; a cell is taken out when
+    // its own due time has come, not when the n-th lookup interrupt fires, because a VP lookup is
+    // cheaper than a VC lookup and the two can finish out of order.
+    struct PendingLookup {
         packet::Packet cell;
-        SimTime arrived_at{};
+        PortId in_port = kNoPort;
+        SimTime arrived{};
+        SimTime due{};
     };
-    std::deque<Held> pending_;
+    std::vector<PendingLookup> pending_;
 };
 
 // ---- atm_uni ----------------------------------------------------------------------------------
@@ -189,7 +201,7 @@ private:
     void start_if_idle();
     const HostConnection* connection_for(const packet::Packet& sdu) const;
 
-    const HostSetup* setup_ = nullptr;
+    std::shared_ptr<const HostSetup> setup_;
     PortQueues q_;
     std::map<std::int32_t, Policer> policers_;
     // One reassembly context per incoming VC, keyed by (vpi, vci) so the order is deterministic.
@@ -219,10 +231,17 @@ private:
 // and the module. Written before the run and read-only while it runs, so nothing about it can
 // vary with the partition or thread count. `clear_atm_setups` drops every entry, which a test
 // that builds a second network in the same process calls first.
-void set_switch_setup(const process::Network& net, process::ObjId module, SwitchSetup setup);
-void set_host_setup(const process::Network& net, process::ObjId module, HostSetup setup);
-const SwitchSetup* switch_setup_of(const process::Network& net, process::ObjId module);
-const HostSetup* host_setup_of(const process::Network& net, process::ObjId module);
+//
+// The network half of the key is an epoch stamped into the network's own simulation attributes,
+// not its address: an address can be recycled, and a network built where a destroyed one used to
+// live would otherwise find the dead one's entries and adopt a configuration that was never
+// installed for it. Writing takes a non-const `Network&` for exactly that reason.
+void set_switch_setup(process::Network& net, process::ObjId module, SwitchSetup setup);
+void set_host_setup(process::Network& net, process::ObjId module, HostSetup setup);
+std::shared_ptr<const SwitchSetup> switch_setup_of(const process::Network& net,
+                                                  process::ObjId module);
+std::shared_ptr<const HostSetup> host_setup_of(const process::Network& net,
+                                              process::ObjId module);
 void clear_atm_setups();
 // Forgets just one network's setups, which is what a network about to be destroyed owes the
 // registry: the key holds the network's address and addresses get reused.
