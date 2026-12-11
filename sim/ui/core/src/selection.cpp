@@ -57,7 +57,21 @@ public:
             const model::Subnet* s = subnets_.get(r.name);
             return s == nullptr ? std::nullopt : std::optional<Point>{Point{s->x, s->y}};
         }
-        return position_of(m_, r);
+        // A link is the segment between the two objects `link_ends` reports, so it is never the
+        // thing asked about here; answering with a midpoint would be answering a question this
+        // index is not being asked.
+        return std::nullopt;
+    }
+
+    // Where a link is drawn, as the pair of points its ends resolve to in this scope. Nothing
+    // when the link is not drawn in this scope at all.
+    std::optional<std::pair<Point, Point>> link_segment(const model::Link& l) const {
+        const auto ends = link_ends(l);
+        if (!ends) return std::nullopt;
+        const auto a = position(ends->first);
+        const auto b = position(ends->second);
+        if (!a || !b) return std::nullopt;
+        return std::make_pair(*a, *b);
     }
 
 private:
@@ -260,31 +274,64 @@ std::vector<ObjectRef> objects_of_scope(const model::Model& m, const std::string
     return out;
 }
 
-std::optional<Point> position_of(const model::Model& m, const ObjectRef& r) {
+std::optional<Point> position_of(const model::Model& m, const std::string& scope,
+                                 const ObjectRef& r) {
     switch (r.kind) {
         case ObjectKind::Node:
-            if (const model::Node* n = find_by_name(m.nodes, r.name); n != nullptr) {
+            if (const model::Node* n = find_by_name(m.nodes, r.name);
+                n != nullptr && n->subnet == scope) {
                 return Point{n->x, n->y};
             }
             return std::nullopt;
         case ObjectKind::Subnet:
-            if (const model::Subnet* s = find_by_name(m.subnets, r.name); s != nullptr) {
+            if (const model::Subnet* s = find_by_name(m.subnets, r.name);
+                s != nullptr && s->parent == scope) {
                 return Point{s->x, s->y};
             }
             return std::nullopt;
-        case ObjectKind::Link:
-            // A link has no position of its own: it is the segment between its two ends. The
-            // midpoint is what a view wants when it has to put a label somewhere, so that is
-            // what this reports - and it depends on the scope, so the top-level scope is used.
-            if (const model::Link* l = find_by_name(m.links, r.name); l != nullptr) {
-                const model::Node* a = find_by_name(m.nodes, l->a);
-                const model::Node* b = find_by_name(m.nodes, l->b);
-                if (a == nullptr || b == nullptr) return std::nullopt;
-                return Point{(a->x + b->x) / 2.0, (a->y + b->y) / 2.0};
-            }
-            return std::nullopt;
+        case ObjectKind::Link: {
+            // A link has no position of its own: it is the segment between the two objects it is
+            // DRAWN between in this scope, which is its two nodes only when both of them are in
+            // the scope. The midpoint of that segment is what a view wants when it has to put a
+            // label somewhere, and it is the same geometry the hit test measures against.
+            const model::Link* l = find_by_name(m.links, r.name);
+            if (l == nullptr) return std::nullopt;
+            const ScopeIndex index(m, scope);
+            const auto seg = index.link_segment(*l);
+            if (!seg) return std::nullopt;
+            return Point{(seg->first.x + seg->second.x) / 2.0,
+                         (seg->first.y + seg->second.y) / 2.0};
+        }
     }
     return std::nullopt;
+}
+
+std::vector<ScopeItem> layout_of_scope(const model::Model& m, const std::string& scope) {
+    const ScopeIndex index(m, scope);
+    std::vector<ScopeItem> out;
+    out.reserve(m.nodes.size() + m.subnets.size() + m.links.size());
+    for (const model::Node& n : m.nodes) {
+        if (n.subnet != scope) continue;
+        const Point p{n.x, n.y};
+        out.push_back(ScopeItem{ObjectRef{ObjectKind::Node, n.name}, p, p, p});
+    }
+    for (const model::Subnet& s : m.subnets) {
+        if (s.parent != scope) continue;
+        const Point p{s.x, s.y};
+        out.push_back(ScopeItem{ObjectRef{ObjectKind::Subnet, s.name}, p, p, p});
+    }
+    for (const model::Link& l : m.links) {
+        const auto seg = index.link_segment(l);
+        if (!seg) continue;
+        const Point mid{(seg->first.x + seg->second.x) / 2.0,
+                        (seg->first.y + seg->second.y) / 2.0};
+        out.push_back(ScopeItem{ObjectRef{ObjectKind::Link, l.name}, mid, seg->first, seg->second});
+    }
+    // The same order `objects_of_scope` reports, for the same reason: the answer must not depend
+    // on the order the model happens to hold its lists in.
+    std::sort(out.begin(), out.end(),
+              [](const ScopeItem& x, const ScopeItem& y) { return x.ref < y.ref; });
+    return out;
 }
 
 std::vector<ObjectRef> hit_test_all(const model::Model& m, const std::string& scope, Point p,
@@ -304,12 +351,9 @@ std::vector<ObjectRef> hit_test_all(const model::Model& m, const std::string& sc
         }
     }
     for (const model::Link& l : m.links) {
-        const auto ends = index.link_ends(l);
-        if (!ends) continue;
-        const auto a = index.position(ends->first);
-        const auto b = index.position(ends->second);
-        if (!a || !b) continue;
-        if (distance_to_segment(p, *a, *b) <= params.link_tolerance) {
+        const auto seg = index.link_segment(l);
+        if (!seg) continue;
+        if (distance_to_segment(p, seg->first, seg->second) <= params.link_tolerance) {
             links.push_back(ObjectRef{ObjectKind::Link, l.name});
         }
     }
@@ -348,12 +392,11 @@ std::vector<ObjectRef> objects_in(const model::Model& m, const std::string& scop
         }
     }
     for (const model::Link& l : m.links) {
-        const auto ends = index.link_ends(l);
-        if (!ends) continue;
-        const auto a = index.position(ends->first);
-        const auto b = index.position(ends->second);
-        if (!a || !b) continue;
-        if (box.contains(*a) && box.contains(*b)) out.push_back(ObjectRef{ObjectKind::Link, l.name});
+        const auto seg = index.link_segment(l);
+        if (!seg) continue;
+        if (box.contains(seg->first) && box.contains(seg->second)) {
+            out.push_back(ObjectRef{ObjectKind::Link, l.name});
+        }
     }
     std::sort(out.begin(), out.end());
     return out;

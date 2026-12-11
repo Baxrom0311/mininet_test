@@ -78,6 +78,7 @@ const char* describe(EditError e) {
         case EditError::InUse: return "something else still refers to it";
         case EditError::ValueInvalid: return "that value is not one this field can hold";
         case EditError::DuplicateDefault: return "that state already has a default transition";
+        case EditError::NothingToDo: return "that is already how it is";
     }
     return "unknown";
 }
@@ -164,6 +165,12 @@ std::string MoveNode::describe() const { return "move " + name_; }
 EditError MoveNode::apply(Model& m) {
     model::Node* n = find_by_name(m.nodes, name_);
     if (n == nullptr) return EditError::NoSuchObject;
+    // A click is a press and a release at one place, which is a move to where the node already
+    // is. Without this it would be an undo entry that undoes nothing and a document that claims
+    // unsaved changes. Comparing the bits is right even for a non-finite coordinate: a move from
+    // NaN to NaN is not equal and so is treated as a real edit, which is the honest answer for
+    // an invalid document the user is in the middle of repairing.
+    if (n->x == x_ && n->y == y_) return EditError::NothingToDo;
     old_x_ = n->x;
     old_y_ = n->y;
     n->x = x_;
@@ -355,6 +362,45 @@ void Reparent::revert(Model& m) {
         return;
     }
     if (model::Subnet* s = find_by_name(m.subnets, name_); s != nullptr) s->parent = old_parent_;
+}
+
+// --- MoveSubnet -----------------------------------------------------------------------------
+
+MoveSubnet::MoveSubnet(std::string name, double x, double y)
+    : name_(std::move(name)), x_(x), y_(y) {}
+
+std::string MoveSubnet::describe() const { return "move subnet " + name_; }
+
+EditError MoveSubnet::apply(Model& m) {
+    model::Subnet* s = find_by_name(m.subnets, name_);
+    if (s == nullptr) return EditError::NoSuchObject;
+    if (s->x == x_ && s->y == y_) return EditError::NothingToDo;  // see MoveNode::apply
+    old_x_ = s->x;
+    old_y_ = s->y;
+    s->x = x_;
+    s->y = y_;
+    return EditError::Ok;
+}
+
+void MoveSubnet::revert(Model& m) {
+    if (model::Subnet* s = find_by_name(m.subnets, name_); s != nullptr) {
+        s->x = old_x_;
+        s->y = old_y_;
+    }
+}
+
+bool MoveSubnet::absorb(const Command& next) {
+    const MoveSubnet* s = dynamic_cast<const MoveSubnet*>(&next);
+    return s != nullptr && merge(*s);
+}
+
+bool MoveSubnet::merge(const MoveSubnet& next) {
+    if (next.name_ != name_) return false;
+    // The ORIGINAL old position stays: one undo goes back to where the drag started, not to
+    // wherever the pointer was one event ago.
+    x_ = next.x_;
+    y_ = next.y_;
+    return true;
 }
 
 // --- SetAttr / ClearAttr --------------------------------------------------------------------

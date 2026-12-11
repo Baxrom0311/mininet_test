@@ -4,6 +4,7 @@
 // undo that restores a deleted link to the end of a list instead of to the position it held.
 #include <catch2/catch_test_macros.hpp>
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -115,6 +116,16 @@ TEST_CASE("every command reverts to exactly the model it was given", "[ui][comma
         const model::Model after = round_trip(c);
         CHECK(after.nodes[0].x == 11.0);
         CHECK(after.nodes[0].y == 12.0);
+    }
+    SECTION("move a subnet") {
+        ui::MoveSubnet c("campus", 7.0, 8.0);
+        const model::Model after = round_trip(c);
+        CHECK(after.subnets[0].x == 7.0);
+        CHECK(after.subnets[0].y == 8.0);
+        // Only the subnet moved: what is inside it keeps its own coordinates, which are relative
+        // to the canvas the user sees when they descend into it.
+        CHECK(after.subnets[1].x == 0.0);
+        CHECK(after.nodes[0].x == 1.0);
     }
     SECTION("rename a node, and everything that referred to it") {
         ui::RenameNode c("b", "server");
@@ -233,6 +244,54 @@ TEST_CASE("a subnet cannot be moved below itself at any depth", "[ui][command]")
     CHECK(m == before);
 }
 
+TEST_CASE("an edit with nothing to do is not an edit", "[ui][command]") {
+    // A plain click of a node is a mouse-down and a mouse-up at one place, which a canvas turns
+    // into a move to the position the node already holds. Returning `Ok` for it put an undo
+    // entry that undoes nothing on the stack and marked the document modified, so a user who
+    // clicked a node once was asked whether to save.
+    model::Model m = sample();
+    const model::Model before = m;
+
+    ui::MoveNode click("a", m.nodes[0].x, m.nodes[0].y);
+    CHECK(click.apply(m) == EditError::NothingToDo);
+    CHECK(m == before);  // and, like every refusal, it touched nothing
+
+    ui::MoveSubnet subnet_click("campus", m.subnets[0].x, m.subnets[0].y);
+    CHECK(subnet_click.apply(m) == EditError::NothingToDo);
+    CHECK(m == before);
+
+    SECTION("it is about the position NOW, not the position the command was built from") {
+        ui::MoveNode away("a", 40.0, 40.0);
+        REQUIRE(away.apply(m) == EditError::Ok);
+        // The same command object again: the node is where it asked for, so there is nothing to
+        // do - and the one that moved it is still the one holding the position to revert to.
+        ui::MoveNode again("a", 40.0, 40.0);
+        CHECK(again.apply(m) == EditError::NothingToDo);
+        away.revert(m);
+        CHECK(m == before);
+    }
+
+    SECTION("a node that is not there is still NoSuchObject, not NothingToDo") {
+        ui::MoveNode ghost("nope", 1.0, 2.0);
+        CHECK(ghost.apply(m) == EditError::NoSuchObject);
+        ui::MoveSubnet ghost_subnet("nope", 1.0, 2.0);
+        CHECK(ghost_subnet.apply(m) == EditError::NoSuchObject);
+    }
+
+    SECTION("a move away from a non-finite coordinate is a real edit") {
+        // Equality is what decides, and a NaN is equal to nothing, so a document the user is
+        // repairing by dragging a node back from nowhere is never told there is nothing to do.
+        m.nodes[0].x = std::numeric_limits<double>::quiet_NaN();
+        ui::MoveNode repair("a", 3.0, 4.0);
+        CHECK(repair.apply(m) == EditError::Ok);
+        CHECK(m.nodes[0].x == 3.0);
+    }
+
+    SECTION("and it has a sentence of its own") {
+        CHECK(std::string(ui::describe(EditError::NothingToDo)) != "unknown");
+    }
+}
+
 TEST_CASE("a drag is one undo", "[ui][command]") {
     model::Model m = sample();
     const model::Model before = m;
@@ -253,4 +312,30 @@ TEST_CASE("a drag is one undo", "[ui][command]") {
 
     ui::MoveNode other("b", 1.0, 1.0);
     CHECK_FALSE(drag.merge(other));  // a different node ends the drag
+}
+
+TEST_CASE("a drag of a subnet icon is one undo too", "[ui][command]") {
+    model::Model m = sample();
+    const model::Model before = m;
+
+    ui::MoveSubnet drag("campus", 10.0, 10.0);
+    REQUIRE(drag.apply(m) == EditError::Ok);
+    for (double step = 11.0; step <= 14.0; step += 1.0) {
+        ui::MoveSubnet next("campus", step, step);
+        REQUIRE(drag.merge(next));
+        REQUIRE(next.apply(m) == EditError::Ok);
+    }
+    CHECK(m.subnets[0].x == 14.0);
+    drag.revert(m);
+    CHECK(m == before);
+
+    ui::MoveSubnet other("floor1", 1.0, 1.0);
+    CHECK_FALSE(drag.merge(other));
+    // Nor does a subnet move swallow a node move, or the other way round: `absorb` is reached
+    // through the base class, where the only thing distinguishing them is the type.
+    ui::MoveSubnet s("campus", 20.0, 20.0);
+    ui::MoveNode n("a", 20.0, 20.0);
+    CHECK_FALSE(s.absorb(n));
+    CHECK_FALSE(n.absorb(s));
+    CHECK(s.absorb(ui::MoveSubnet("campus", 21.0, 21.0)));
 }

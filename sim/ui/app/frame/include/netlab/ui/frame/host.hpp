@@ -64,6 +64,24 @@ public:
     // itself: the host calls `Editor::document_changed` on every editor, including the one that
     // submitted, so an edit looks the same whoever made it.
     virtual EditError submit(CommandPtr command) = 0;
+
+    // The same, for every edit of one GESTURE after its first: a drag of a node emits a move per
+    // mouse event, and a hundred undo steps for one drag is not what a user means by "undo
+    // that". When the command already on top of the history can take this one into itself
+    // (`ui::Command::absorb`), the two become one entry whose revert goes back to where the
+    // gesture started.
+    //
+    // It is a second entry point and not something `submit` works out for itself because only
+    // the view knows where a gesture begins: two deliberate drags of one node a minute apart are
+    // two edits, and collapsing them because they are adjacent on the stack would take away an
+    // undo step the user does want. `ui::Document::run_coalescing` is what this reaches, and the
+    // decision about where a gesture starts stays with the editor that is tracking the pointer -
+    // which is the only piece of the undo history an editor has any say over.
+    //
+    // The default is `submit`, so a host that does not want to coalesce (and every host written
+    // before this existed) still compiles and still behaves: a drag is then many undo entries,
+    // which is worse but never wrong.
+    virtual EditError submit_coalescing(CommandPtr command) { return submit(std::move(command)); }
 };
 
 // The frame's implementation, which owns the document. An editor never sees this type: the frame
@@ -83,6 +101,7 @@ public:
     const model::Model& model() const override { return doc_.model(); }
     const Validity& validity() const override { return doc_.validity(); }
     EditError submit(CommandPtr command) override;
+    EditError submit_coalescing(CommandPtr command) override;
 
     // --- the frame's own surface ---------------------------------------------------------
 

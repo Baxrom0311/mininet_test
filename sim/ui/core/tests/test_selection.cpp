@@ -6,6 +6,11 @@
 
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <vector>
+
 #include "netlab/ui/selection.hpp"
 #include "sample.hpp"
 
@@ -182,10 +187,103 @@ TEST_CASE("a rubber band takes what is inside it, and a link only with both ends
 
 TEST_CASE("where an object is drawn") {
     const model::Model m = sample();
-    CHECK(netlab::ui::position_of(m, node("b")) == Point{50.0, 0.0});
-    CHECK(netlab::ui::position_of(m, subnet("campus")) == Point{100.0, 100.0});
-    CHECK(netlab::ui::position_of(m, link("a_b")) == Point{25.0, 0.0});  // the midpoint
-    CHECK_FALSE(netlab::ui::position_of(m, node("nope")).has_value());
+    using netlab::ui::position_of;
+    CHECK(position_of(m, "", node("b")) == Point{50.0, 0.0});
+    CHECK(position_of(m, "", subnet("campus")) == Point{100.0, 100.0});
+    CHECK(position_of(m, "", link("a_b")) == Point{25.0, 0.0});  // the midpoint
+    CHECK_FALSE(position_of(m, "", node("nope")).has_value());
+
+    SECTION("an object that is not drawn in this scope has no position in it") {
+        // `d` is inside floor1 and is drawn at the campus icon at the top level, not at (5,5):
+        // asking for its position in the wrong scope used to answer with its own coordinates,
+        // which is a point nothing on that canvas can be clicked at.
+        CHECK_FALSE(position_of(m, "", node("d")).has_value());
+        CHECK(position_of(m, "floor1", node("d")) == Point{5.0, 5.0});
+        CHECK_FALSE(position_of(m, "", subnet("floor1")).has_value());
+        CHECK(position_of(m, "campus", subnet("floor1")) == Point{20.0, 30.0});
+    }
+
+    SECTION("a link is the midpoint of the objects it is DRAWN between, not of its two nodes") {
+        // The trap this signature exists to close. `b_c` joins b at the top level to c inside
+        // campus, so at the top level it is drawn from b (50,0) to the campus icon (100,100).
+        // The old scope-free answer was the midpoint of b and c, (30,5) - 70 units from the
+        // line the hit test measures against, and nowhere near anything the user can see.
+        CHECK(position_of(m, "", link("b_c")) == Point{75.0, 50.0});
+        CHECK(position_of(m, "", link("a_d")) == Point{50.0, 50.0});
+        // And the midpoint is ON the segment the hit test uses, which is the whole claim: a
+        // click at the reported position finds the link.
+        CHECK(netlab::ui::hit_test(m, "", *position_of(m, "", link("b_c"))) == link("b_c"));
+        CHECK(netlab::ui::hit_test(m, "", *position_of(m, "", link("a_d"))) == link("a_d"));
+        // A link drawn inside a child subnet has no position in the parent scope.
+        CHECK_FALSE(position_of(m, "", link("d_e")).has_value());
+        CHECK(position_of(m, "floor1", link("d_e")) == Point{5.5, 5.5});
+    }
+}
+
+TEST_CASE("the whole scope's drawing geometry comes out in one pass") {
+    const model::Model m = sample();
+    using netlab::ui::layout_of_scope;
+    using netlab::ui::ScopeItem;
+
+    SECTION("it reports exactly what objects_of_scope reports, in the same order") {
+        for (const char* scope : {"", "campus", "floor1", "nowhere"}) {
+            const auto items = layout_of_scope(m, scope);
+            std::vector<ObjectRef> refs;
+            for (const ScopeItem& i : items) refs.push_back(i.ref);
+            CHECK(refs == netlab::ui::objects_of_scope(m, scope));
+        }
+    }
+
+    SECTION("every item carries the same geometry the single-object queries give") {
+        for (const char* scope : {"", "campus", "floor1"}) {
+            for (const ScopeItem& i : layout_of_scope(m, scope)) {
+                CHECK(netlab::ui::position_of(m, scope, i.ref) == i.at);
+                if (i.ref.kind != ObjectKind::Link) {
+                    CHECK(i.a == i.at);
+                    CHECK(i.b == i.at);
+                } else {
+                    // The ends are the objects the link is DRAWN between, so a click at either
+                    // of them hits something of this scope and the midpoint is between them.
+                    CHECK(netlab::ui::hit_test(m, scope, i.a).has_value());
+                    CHECK(netlab::ui::hit_test(m, scope, i.b).has_value());
+                    CHECK(i.at.x == (i.a.x + i.b.x) / 2.0);
+                    CHECK(i.at.y == (i.a.y + i.b.y) / 2.0);
+                }
+            }
+        }
+    }
+
+    SECTION("a link that crosses out of the scope is drawn to the subnet icon") {
+        const auto items = layout_of_scope(m, "");
+        const auto it = std::find_if(items.begin(), items.end(), [](const ScopeItem& i) {
+            return i.ref == link("b_c");
+        });
+        REQUIRE(it != items.end());
+        CHECK(it->a == Point{50.0, 0.0});      // b, at the top level
+        CHECK(it->b == Point{100.0, 100.0});   // the campus icon, NOT c's own (10,10)
+    }
+
+    SECTION("a parent chain that is a cycle answers rather than walking") {
+        model::Model cyclic = sample();
+        cyclic.subnets[0].parent = "floor1";
+        for (const char* scope : {"", "campus", "floor1"}) {
+            const auto items = layout_of_scope(cyclic, scope);
+            std::vector<ObjectRef> refs;
+            for (const ScopeItem& i : items) refs.push_back(i.ref);
+            CHECK(refs == netlab::ui::objects_of_scope(cyclic, scope));
+        }
+    }
+
+    SECTION("a coordinate the model holds is reported as the model holds it") {
+        model::Model broken = sample();
+        broken.nodes[0].x = std::numeric_limits<double>::infinity();
+        const auto items = layout_of_scope(broken, "");
+        const auto it = std::find_if(items.begin(), items.end(), [](const ScopeItem& i) {
+            return i.ref == node("a");
+        });
+        REQUIRE(it != items.end());
+        CHECK(std::isinf(it->at.x));  // a view has to cope; this layer does not invent a number
+    }
 }
 
 TEST_CASE("the distance from a point to a link") {

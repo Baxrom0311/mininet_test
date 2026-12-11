@@ -164,6 +164,29 @@ private:
     model::Subnet subnet_;
 };
 
+// A subnet carries `x` and `y` exactly as a node does, and a canvas draws it as an icon the user
+// drags, so it needs its own move: `MoveNode` moves a node and there was nothing that moved a
+// subnet. Everything else about it is `MoveNode`'s shape, including the collapse of a drag into
+// one undo entry through `Document::run_coalescing`.
+class MoveSubnet final : public Command {
+public:
+    MoveSubnet(std::string name, double x, double y);
+    std::string describe() const override;
+    EditError apply(model::Model& m) override;
+    void revert(model::Model& m) override;
+
+    // Collapses the next move of the SAME subnet into this one, keeping the position the gesture
+    // started from so that one undo goes all the way back. False for a move of anything else,
+    // which the caller reads as "that drag is over".
+    bool merge(const MoveSubnet& next);
+    bool absorb(const Command& next) override;
+
+private:
+    std::string name_;
+    double x_ = 0.0, y_ = 0.0;
+    double old_x_ = 0.0, old_y_ = 0.0;
+};
+
 // Moving an object between subnets is one command whether the object is a node or a subnet,
 // because to a user it is one gesture. A subnet cannot be moved into itself or into any subnet
 // below it; that is `WouldCycle`, and it is checked by walking the parent chain rather than by

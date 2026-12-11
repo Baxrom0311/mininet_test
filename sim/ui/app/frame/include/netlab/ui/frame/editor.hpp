@@ -104,6 +104,14 @@ protected:
     // is untouched and the view should say so rather than pretend.
     EditError submit(CommandPtr command) { return host_.submit(std::move(command)); }
 
+    // Ask for an edit that continues a GESTURE the user is still making - every move of a drag
+    // after its first. The edit happens exactly as `submit`'s does; what differs is the history,
+    // which takes the whole gesture as one entry. Use `submit` for the first edit of the gesture
+    // and this for the rest; see host.hpp for why the editor is the one that gets to decide.
+    EditError submit_coalescing(CommandPtr command) {
+        return host_.submit_coalescing(std::move(command));
+    }
+
     // Report what the user selected. A no-op when it is what was already selected.
     void report_selection(const Selection& s);
     void clear_selection() { report_selection(Selection{}); }
