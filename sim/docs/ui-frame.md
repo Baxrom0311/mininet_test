@@ -322,7 +322,8 @@ equivalent for the frame's own code.
 
 `netlab_ui_frame_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
 first widget), `QT_QPA_PLATFORM=offscreen` set on the ctest test and defaulted in the binary.
-**27 test cases, 378 assertions**, measured by running the binary.
+**41 test cases, 4509 assertions**, measured by running the binary at this revision - 27
+cases when this section was written, the rest added by the robustness review that followed.
 
 They drive the frame the way a user does - find the `QAction`, trigger it, look at what the
 document and the widgets then say - rather than calling internal helpers:
