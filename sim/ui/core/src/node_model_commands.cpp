@@ -1,0 +1,376 @@
+#include "netlab/ui/node_model_commands.hpp"
+
+#include <algorithm>
+#include <utility>
+
+#include "edit_detail.hpp"
+
+namespace netlab::ui {
+namespace {
+
+using model::Model;
+using detail::can_sink_stream;
+using detail::can_source_stream;
+using detail::check_name;
+using detail::find_by_name;
+using detail::index_of;
+using detail::may_have_process;
+using detail::must_have_process;
+
+constexpr std::int32_t kMaxStreamIndex = 65535;
+
+// True when the link end described by (node name, module name) belongs to a node built from
+// `node_model` and names `module`. A node model is a type: renaming one of its modules has to
+// follow into every INSTANCE that named the module at a link end, and there may be many.
+bool endpoint_names(const Model& m, const std::string& node_model, const std::string& node,
+                    const std::string& port, const std::string& module) {
+    if (port != module) return false;
+    const model::Node* n = find_by_name(m.nodes, node);
+    return n != nullptr && n->node_model == node_model;
+}
+
+EditError check_connection(const model::NodeModel& nm, const model::Connection& c) {
+    if (EditError e = check_name(c.name); e != EditError::Ok) return e;
+    if (find_by_name(nm.connections, c.name) != nullptr) return EditError::NameInUse;
+    const model::Module* src = find_by_name(nm.modules, c.src_module);
+    const model::Module* dst = find_by_name(nm.modules, c.dst_module);
+    if (src == nullptr || dst == nullptr) return EditError::NoSuchObject;
+
+    if (c.kind == model::ConnKind::Stream) {
+        if (!c.src_stat.empty() || !c.dst_stat.empty()) return EditError::ValueInvalid;
+        if (c.src_index < 0 || c.src_index > kMaxStreamIndex) return EditError::IndexOutOfRange;
+        if (c.dst_index < 0 || c.dst_index > kMaxStreamIndex) return EditError::IndexOutOfRange;
+        if (!can_source_stream(src->kind) || !can_sink_stream(dst->kind)) return EditError::KindInvalid;
+        // One output stream feeds exactly one input stream. `Network::connect_stream` refuses the
+        // second with Duplicate, so a node model holding two is one that cannot be instantiated.
+        for (const model::Connection& other : nm.connections) {
+            if (other.kind != model::ConnKind::Stream) continue;
+            if (other.src_module == c.src_module && other.src_index == c.src_index) {
+                return EditError::InUse;
+            }
+        }
+        return EditError::Ok;
+    }
+    if (c.src_stat.empty() || c.dst_stat.empty()) return EditError::ValueInvalid;
+    if (EditError e = check_name(c.src_stat); e != EditError::Ok) return e;
+    if (EditError e = check_name(c.dst_stat); e != EditError::Ok) return e;
+    // A .nlm statwire carries no index: the loader numbers them per destination in node-model
+    // order, and the validator rejects a non-zero index outright.
+    if (c.src_index != 0 || c.dst_index != 0) return EditError::IndexOutOfRange;
+    return EditError::Ok;
+}
+
+}  // namespace
+
+// --- AddModule ---------------------------------------------------------------------------
+
+AddModule::AddModule(std::string node_model, model::Module module)
+    : nm_(std::move(node_model)), module_(std::move(module)) {}
+
+std::string AddModule::describe() const { return "add module " + module_.name; }
+
+EditError AddModule::apply(Model& m) {
+    if (EditError e = check_name(module_.name); e != EditError::Ok) return e;
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    if (find_by_name(nm->modules, module_.name) != nullptr) return EditError::NameInUse;
+    if (!module_.process_model.empty()) {
+        if (!may_have_process(module_.kind)) return EditError::KindInvalid;
+        if (find_by_name(m.process_models, module_.process_model) == nullptr) {
+            return EditError::NoSuchObject;
+        }
+    } else if (must_have_process(module_.kind)) {
+        return EditError::KindInvalid;
+    }
+    nm->modules.push_back(module_);
+    return EditError::Ok;
+}
+
+void AddModule::revert(Model& m) {
+    if (model::NodeModel* nm = find_by_name(m.node_models, nm_); nm != nullptr) {
+        nm->modules.pop_back();
+    }
+}
+
+// --- DeleteModule ------------------------------------------------------------------------
+
+DeleteModule::DeleteModule(std::string node_model, std::string module)
+    : nm_(std::move(node_model)), module_(std::move(module)) {}
+
+std::string DeleteModule::describe() const { return "delete module " + module_; }
+
+EditError DeleteModule::apply(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    const std::size_t idx = index_of(nm->modules, module_);
+    if (idx == nm->modules.size()) return EditError::NoSuchObject;
+
+    removed_ = nm->modules[idx];
+    index_ = idx;
+
+    conns_.clear();
+    for (std::size_t i = 0; i < nm->connections.size(); ++i) {
+        const model::Connection& c = nm->connections[i];
+        if (c.src_module == module_ || c.dst_module == module_) conns_.emplace_back(i, c);
+    }
+    // Erase from the back so each recorded index still names the right element as we go.
+    for (auto r = conns_.rbegin(); r != conns_.rend(); ++r) {
+        nm->connections.erase(nm->connections.begin() + static_cast<std::ptrdiff_t>(r->first));
+    }
+    nm->modules.erase(nm->modules.begin() + static_cast<std::ptrdiff_t>(idx));
+
+    endpoints_.clear();
+    for (std::size_t i = 0; i < m.links.size(); ++i) {
+        model::Link& l = m.links[i];
+        if (endpoint_names(m, nm_, l.a, l.a_module, module_)) {
+            endpoints_.emplace_back(i, false);
+            l.a_module.clear();
+        }
+        if (endpoint_names(m, nm_, l.b, l.b_module, module_)) {
+            endpoints_.emplace_back(i, true);
+            l.b_module.clear();
+        }
+    }
+    return EditError::Ok;
+}
+
+void DeleteModule::revert(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return;
+    nm->modules.insert(nm->modules.begin() + static_cast<std::ptrdiff_t>(index_), removed_);
+    // Ascending, so every earlier connection is back before a later index is used.
+    for (const auto& [index, conn] : conns_) {
+        nm->connections.insert(nm->connections.begin() + static_cast<std::ptrdiff_t>(index), conn);
+    }
+    for (const auto& [index, is_b] : endpoints_) {
+        if (index >= m.links.size()) continue;
+        if (is_b) {
+            m.links[index].b_module = module_;
+        } else {
+            m.links[index].a_module = module_;
+        }
+    }
+}
+
+// --- RenameModule ------------------------------------------------------------------------
+
+RenameModule::RenameModule(std::string node_model, std::string from, std::string to)
+    : nm_(std::move(node_model)), from_(std::move(from)), to_(std::move(to)) {}
+
+std::string RenameModule::describe() const { return "rename module " + from_ + " to " + to_; }
+
+EditError RenameModule::apply(Model& m) {
+    if (EditError e = check_name(to_); e != EditError::Ok) return e;
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    model::Module* mod = find_by_name(nm->modules, from_);
+    if (mod == nullptr) return EditError::NoSuchObject;
+    if (to_ != from_ && find_by_name(nm->modules, to_) != nullptr) return EditError::NameInUse;
+
+    conns_ = endpoints_ = 0;
+    mod->name = to_;
+    for (model::Connection& c : nm->connections) {
+        if (c.src_module == from_) { c.src_module = to_; ++conns_; }
+        if (c.dst_module == from_) { c.dst_module = to_; ++conns_; }
+    }
+    for (model::Link& l : m.links) {
+        if (endpoint_names(m, nm_, l.a, l.a_module, from_)) { l.a_module = to_; ++endpoints_; }
+        if (endpoint_names(m, nm_, l.b, l.b_module, from_)) { l.b_module = to_; ++endpoints_; }
+    }
+    return EditError::Ok;
+}
+
+void RenameModule::revert(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return;
+    if (model::Module* mod = find_by_name(nm->modules, to_); mod != nullptr) mod->name = from_;
+    for (model::Connection& c : nm->connections) {
+        if (c.src_module == to_) c.src_module = from_;
+        if (c.dst_module == to_) c.dst_module = from_;
+    }
+    for (model::Link& l : m.links) {
+        if (endpoint_names(m, nm_, l.a, l.a_module, to_)) l.a_module = from_;
+        if (endpoint_names(m, nm_, l.b, l.b_module, to_)) l.b_module = from_;
+    }
+}
+
+// --- SetModuleKind -----------------------------------------------------------------------
+
+SetModuleKind::SetModuleKind(std::string node_model, std::string module, model::ModuleKind kind)
+    : nm_(std::move(node_model)), module_(std::move(module)), kind_(kind) {}
+
+std::string SetModuleKind::describe() const { return "change the kind of " + module_; }
+
+EditError SetModuleKind::apply(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    model::Module* mod = find_by_name(nm->modules, module_);
+    if (mod == nullptr) return EditError::NoSuchObject;
+    if (static_cast<std::uint8_t>(kind_) > static_cast<std::uint8_t>(model::ModuleKind::Other)) {
+        return EditError::KindInvalid;
+    }
+    if (!mod->process_model.empty() && !may_have_process(kind_)) return EditError::KindInvalid;
+    if (mod->process_model.empty() && must_have_process(kind_)) return EditError::KindInvalid;
+    for (const model::Connection& c : nm->connections) {
+        if (c.kind != model::ConnKind::Stream) continue;
+        if (c.src_module == module_ && !can_source_stream(kind_)) return EditError::KindInvalid;
+        if (c.dst_module == module_ && !can_sink_stream(kind_)) return EditError::KindInvalid;
+    }
+    old_kind_ = mod->kind;
+    mod->kind = kind_;
+    return EditError::Ok;
+}
+
+void SetModuleKind::revert(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return;
+    if (model::Module* mod = find_by_name(nm->modules, module_); mod != nullptr) mod->kind = old_kind_;
+}
+
+// --- SetProcessModel ---------------------------------------------------------------------
+
+SetProcessModel::SetProcessModel(std::string node_model, std::string module, std::string process_model)
+    : nm_(std::move(node_model)), module_(std::move(module)), process_model_(std::move(process_model)) {}
+
+std::string SetProcessModel::describe() const {
+    return process_model_.empty() ? "clear the process model of " + module_
+                                  : "set " + module_ + " to run " + process_model_;
+}
+
+EditError SetProcessModel::apply(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    model::Module* mod = find_by_name(nm->modules, module_);
+    if (mod == nullptr) return EditError::NoSuchObject;
+    if (process_model_.empty()) {
+        if (must_have_process(mod->kind)) return EditError::KindInvalid;
+    } else {
+        if (!may_have_process(mod->kind)) return EditError::KindInvalid;
+        if (find_by_name(m.process_models, process_model_) == nullptr) return EditError::NoSuchObject;
+    }
+    old_ = mod->process_model;
+    mod->process_model = process_model_;
+    return EditError::Ok;
+}
+
+void SetProcessModel::revert(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return;
+    if (model::Module* mod = find_by_name(nm->modules, module_); mod != nullptr) {
+        mod->process_model = old_;
+    }
+}
+
+// --- SetModuleAttr -----------------------------------------------------------------------
+
+SetModuleAttr::SetModuleAttr(std::string node_model, std::string module, std::string attr,
+                             model::Value value)
+    : nm_(std::move(node_model)), module_(std::move(module)), attr_(std::move(attr)),
+      value_(std::move(value)) {}
+
+std::string SetModuleAttr::describe() const { return "set " + attr_ + " on " + module_; }
+
+EditError SetModuleAttr::apply(Model& m) {
+    if (EditError e = check_name(attr_); e != EditError::Ok) return e;
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    model::Module* mod = find_by_name(nm->modules, module_);
+    if (mod == nullptr) return EditError::NoSuchObject;
+    auto it = std::find_if(mod->attrs.begin(), mod->attrs.end(),
+                           [&](const model::NamedValue& nv) { return nv.name == attr_; });
+    if (it == mod->attrs.end()) {
+        existed_ = false;
+        index_ = mod->attrs.size();
+        mod->attrs.push_back(model::NamedValue{attr_, value_});
+        return EditError::Ok;
+    }
+    existed_ = true;
+    index_ = static_cast<std::size_t>(it - mod->attrs.begin());
+    old_value_ = it->value;
+    it->value = value_;
+    return EditError::Ok;
+}
+
+void SetModuleAttr::revert(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return;
+    model::Module* mod = find_by_name(nm->modules, module_);
+    if (mod == nullptr || index_ >= mod->attrs.size()) return;
+    if (existed_) {
+        mod->attrs[index_].value = old_value_;
+    } else {
+        mod->attrs.erase(mod->attrs.begin() + static_cast<std::ptrdiff_t>(index_));
+    }
+}
+
+// --- Connect / Disconnect ----------------------------------------------------------------
+
+Connect::Connect(std::string node_model, model::Connection conn)
+    : nm_(std::move(node_model)), conn_(std::move(conn)) {}
+
+Connect Connect::stream(std::string node_model, std::string name, std::string src_module,
+                        std::int32_t src_index, std::string dst_module, std::int32_t dst_index) {
+    model::Connection c;
+    c.name = std::move(name);
+    c.kind = model::ConnKind::Stream;
+    c.src_module = std::move(src_module);
+    c.src_index = src_index;
+    c.dst_module = std::move(dst_module);
+    c.dst_index = dst_index;
+    return Connect(std::move(node_model), std::move(c));
+}
+
+Connect Connect::stat_wire(std::string node_model, std::string name, std::string src_module,
+                           std::string src_stat, std::string dst_module, std::string dst_stat) {
+    model::Connection c;
+    c.name = std::move(name);
+    c.kind = model::ConnKind::StatWire;
+    c.src_module = std::move(src_module);
+    c.dst_module = std::move(dst_module);
+    c.src_stat = std::move(src_stat);
+    c.dst_stat = std::move(dst_stat);
+    return Connect(std::move(node_model), std::move(c));
+}
+
+std::string Connect::describe() const {
+    return (conn_.kind == model::ConnKind::Stream ? "connect " : "wire ") + conn_.src_module +
+           " to " + conn_.dst_module;
+}
+
+EditError Connect::apply(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    if (EditError e = check_connection(*nm, conn_); e != EditError::Ok) return e;
+    nm->connections.push_back(conn_);
+    return EditError::Ok;
+}
+
+void Connect::revert(Model& m) {
+    if (model::NodeModel* nm = find_by_name(m.node_models, nm_); nm != nullptr) {
+        nm->connections.pop_back();
+    }
+}
+
+Disconnect::Disconnect(std::string node_model, std::string connection)
+    : nm_(std::move(node_model)), conn_name_(std::move(connection)) {}
+
+std::string Disconnect::describe() const { return "disconnect " + conn_name_; }
+
+EditError Disconnect::apply(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    const std::size_t idx = index_of(nm->connections, conn_name_);
+    if (idx == nm->connections.size()) return EditError::NoSuchObject;
+    removed_ = nm->connections[idx];
+    index_ = idx;
+    nm->connections.erase(nm->connections.begin() + static_cast<std::ptrdiff_t>(idx));
+    return EditError::Ok;
+}
+
+void Disconnect::revert(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return;
+    nm->connections.insert(nm->connections.begin() + static_cast<std::ptrdiff_t>(index_), removed_);
+}
+
+}  // namespace netlab::ui

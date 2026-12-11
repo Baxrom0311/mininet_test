@@ -3,44 +3,15 @@
 #include <algorithm>
 #include <utility>
 
+#include "edit_detail.hpp"
+
 namespace netlab::ui {
 namespace {
 
 using model::Model;
-
-template <typename T>
-T* find_by_name(std::vector<T>& v, const std::string& name) {
-    auto it = std::find_if(v.begin(), v.end(), [&](const T& e) { return e.name == name; });
-    return it == v.end() ? nullptr : &*it;
-}
-
-template <typename T>
-const T* find_by_name(const std::vector<T>& v, const std::string& name) {
-    auto it = std::find_if(v.begin(), v.end(), [&](const T& e) { return e.name == name; });
-    return it == v.end() ? nullptr : &*it;
-}
-
-// A name has to survive a round trip through the file format, so the format's own limit is the
-// one checked here rather than a limit of this layer's choosing.
-EditError check_name(const std::string& n) {
-    if (n.empty() || n.size() > model::kMaxNameLength) return EditError::NameInvalid;
-    return EditError::Ok;
-}
-
-// True when `candidate` is `root` or lies below it in the subnet tree. Walks the parent chain
-// rather than comparing names once, because a one-level check lets A be moved into B while B
-// sits under A, which loses both of them from every view that descends from the top.
-bool is_at_or_below(const Model& m, const std::string& candidate, const std::string& root) {
-    std::string cur = candidate;
-    for (std::size_t guard = 0; guard <= m.subnets.size(); ++guard) {
-        if (cur.empty()) return false;
-        if (cur == root) return true;
-        const model::Subnet* s = find_by_name(m.subnets, cur);
-        if (s == nullptr) return false;
-        cur = s->parent;
-    }
-    return false;  // a parent chain longer than the subnet count is already a cycle
-}
+using detail::check_name;
+using detail::find_by_name;
+using detail::is_at_or_below;
 
 std::vector<model::NamedValue>* attrs_of(Model& m, SetAttr::Target t, const std::string& object) {
     if (t == SetAttr::Target::Node) {
@@ -62,6 +33,10 @@ const char* describe(EditError e) {
         case EditError::EndpointInvalid: return "those endpoints cannot be joined";
         case EditError::WouldCycle: return "that would put a subnet inside itself";
         case EditError::IndexOutOfRange: return "that position does not exist";
+        case EditError::KindInvalid: return "that kind of object cannot do that";
+        case EditError::InUse: return "something else still refers to it";
+        case EditError::ValueInvalid: return "that value is not one this field can hold";
+        case EditError::DuplicateDefault: return "that state already has a default transition";
     }
     return "unknown";
 }

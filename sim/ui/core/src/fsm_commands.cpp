@@ -1,0 +1,266 @@
+#include "netlab/ui/fsm_commands.hpp"
+
+#include <algorithm>
+#include <utility>
+
+#include "edit_detail.hpp"
+
+namespace netlab::ui {
+namespace {
+
+using detail::check_name;
+using detail::find_by_name;
+
+// The engine's spelling of the one condition that is not evaluated with the others: the
+// transition taken when no other condition out of the state was true.
+constexpr const char* kDefaultCondition = "default";
+
+const process::StateDef* find_state(const process::FsmDef& def, const std::string& name) {
+    for (const process::StateDef& s : def.states) {
+        if (s.name == name) return &s;
+    }
+    return nullptr;
+}
+
+// The state a machine starts in: the one `initial` names, or the first one declared when it
+// names nothing. The engine resolves it the same way (`FsmEngine::compile`).
+std::string initial_state(const process::FsmDef& def) {
+    if (!def.initial.empty()) return def.initial;
+    return def.states.empty() ? std::string() : def.states.front().name;
+}
+
+bool has_default_out_of(const process::FsmDef& def, const std::string& from, std::size_t ignore) {
+    for (std::size_t i = 0; i < def.transitions.size(); ++i) {
+        if (i == ignore) continue;
+        if (def.transitions[i].from == from && def.transitions[i].condition == kDefaultCondition) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+// --- FsmCommand --------------------------------------------------------------------------
+
+EditError FsmCommand::apply(model::Model& m) {
+    model::ProcessModel* pm = find_by_name(m.process_models, pm_);
+    if (pm == nullptr) return EditError::NoSuchObject;
+    auto def = decode_fsm(*pm);
+    if (!def) {
+        codec_error_ = def.error();
+        return EditError::ValueInvalid;
+    }
+    if (EditError e = edit(*def); e != EditError::Ok) return e;
+    old_table_ = pm->state_table;
+    pm->state_table = encode_fsm(*def);
+    return EditError::Ok;
+}
+
+void FsmCommand::revert(model::Model& m) {
+    if (model::ProcessModel* pm = find_by_name(m.process_models, pm_); pm != nullptr) {
+        pm->state_table = old_table_;
+    }
+}
+
+// --- AddState ----------------------------------------------------------------------------
+
+AddState::AddState(std::string process_model, process::StateDef state)
+    : FsmCommand(std::move(process_model)), state_(std::move(state)) {}
+
+AddState::AddState(std::string process_model, std::string name, bool forced)
+    : FsmCommand(std::move(process_model)) {
+    state_.name = std::move(name);
+    state_.forced = forced;
+}
+
+std::string AddState::describe() const { return "add state " + state_.name; }
+
+EditError AddState::edit(process::FsmDef& def) {
+    if (EditError e = check_name(state_.name); e != EditError::Ok) return e;
+    if (find_state(def, state_.name) != nullptr) return EditError::NameInUse;
+    def.states.push_back(state_);
+    return EditError::Ok;
+}
+
+// --- DeleteState -------------------------------------------------------------------------
+
+DeleteState::DeleteState(std::string process_model, std::string name)
+    : FsmCommand(std::move(process_model)), name_(std::move(name)) {}
+
+std::string DeleteState::describe() const { return "delete state " + name_; }
+
+EditError DeleteState::edit(process::FsmDef& def) {
+    auto it = std::find_if(def.states.begin(), def.states.end(),
+                           [&](const process::StateDef& s) { return s.name == name_; });
+    if (it == def.states.end()) return EditError::NoSuchObject;
+    if (def.states.size() > 1 && initial_state(def) == name_) return EditError::InUse;
+
+    def.states.erase(it);
+    const auto before = def.transitions.size();
+    std::erase_if(def.transitions, [&](const process::TransitionDef& t) {
+        return t.from == name_ || t.to == name_;
+    });
+    transitions_removed_ = before - def.transitions.size();
+    // The machine named this state as its initial one only if it was the last state left, which
+    // the check above allowed; leaving a dangling name there would be a table the engine
+    // refuses to compile.
+    if (def.initial == name_) def.initial.clear();
+    return EditError::Ok;
+}
+
+// --- RenameState -------------------------------------------------------------------------
+
+RenameState::RenameState(std::string process_model, std::string from, std::string to)
+    : FsmCommand(std::move(process_model)), from_(std::move(from)), to_(std::move(to)) {}
+
+std::string RenameState::describe() const { return "rename state " + from_ + " to " + to_; }
+
+EditError RenameState::edit(process::FsmDef& def) {
+    if (EditError e = check_name(to_); e != EditError::Ok) return e;
+    auto it = std::find_if(def.states.begin(), def.states.end(),
+                           [&](const process::StateDef& s) { return s.name == from_; });
+    if (it == def.states.end()) return EditError::NoSuchObject;
+    if (to_ != from_ && find_state(def, to_) != nullptr) return EditError::NameInUse;
+
+    rewritten_ = 0;
+    it->name = to_;
+    for (process::TransitionDef& t : def.transitions) {
+        if (t.from == from_) { t.from = to_; ++rewritten_; }
+        if (t.to == from_) { t.to = to_; ++rewritten_; }
+    }
+    if (def.initial == from_) def.initial = to_;
+    return EditError::Ok;
+}
+
+// --- SetStateForced ----------------------------------------------------------------------
+
+SetStateForced::SetStateForced(std::string process_model, std::string name, bool forced)
+    : FsmCommand(std::move(process_model)), name_(std::move(name)), forced_(forced) {}
+
+std::string SetStateForced::describe() const {
+    return "make " + name_ + (forced_ ? " forced" : " unforced");
+}
+
+EditError SetStateForced::edit(process::FsmDef& def) {
+    auto it = std::find_if(def.states.begin(), def.states.end(),
+                           [&](const process::StateDef& s) { return s.name == name_; });
+    if (it == def.states.end()) return EditError::NoSuchObject;
+    it->forced = forced_;
+    return EditError::Ok;
+}
+
+// --- SetInitialState ---------------------------------------------------------------------
+
+SetInitialState::SetInitialState(std::string process_model, std::string name)
+    : FsmCommand(std::move(process_model)), name_(std::move(name)) {}
+
+std::string SetInitialState::describe() const {
+    return name_.empty() ? "start in the first state" : "start in " + name_;
+}
+
+EditError SetInitialState::edit(process::FsmDef& def) {
+    if (!name_.empty() && find_state(def, name_) == nullptr) return EditError::NoSuchObject;
+    def.initial = name_;
+    return EditError::Ok;
+}
+
+// --- AddTransition -----------------------------------------------------------------------
+
+AddTransition::AddTransition(std::string process_model, process::TransitionDef transition)
+    : FsmCommand(std::move(process_model)), t_(std::move(transition)) {}
+
+AddTransition::AddTransition(std::string process_model, std::string from, std::string to,
+                             std::string condition)
+    : FsmCommand(std::move(process_model)) {
+    t_.from = std::move(from);
+    t_.to = std::move(to);
+    t_.condition = std::move(condition);
+}
+
+std::string AddTransition::describe() const { return "connect " + t_.from + " to " + t_.to; }
+
+EditError AddTransition::edit(process::FsmDef& def) {
+    if (find_state(def, t_.from) == nullptr || find_state(def, t_.to) == nullptr) {
+        return EditError::NoSuchObject;
+    }
+    if (t_.condition == kDefaultCondition &&
+        has_default_out_of(def, t_.from, def.transitions.size())) {
+        return EditError::DuplicateDefault;
+    }
+    def.transitions.push_back(t_);
+    return EditError::Ok;
+}
+
+// --- DeleteTransition --------------------------------------------------------------------
+
+DeleteTransition::DeleteTransition(std::string process_model, std::size_t index)
+    : FsmCommand(std::move(process_model)), index_(index) {}
+
+std::string DeleteTransition::describe() const {
+    return "delete transition " + std::to_string(index_ + 1);
+}
+
+EditError DeleteTransition::edit(process::FsmDef& def) {
+    if (index_ >= def.transitions.size()) return EditError::IndexOutOfRange;
+    def.transitions.erase(def.transitions.begin() + static_cast<std::ptrdiff_t>(index_));
+    return EditError::Ok;
+}
+
+// --- SetTransitionCondition / SetTransitionExecutive -------------------------------------
+
+SetTransitionCondition::SetTransitionCondition(std::string process_model, std::size_t index,
+                                               std::string condition)
+    : FsmCommand(std::move(process_model)), index_(index), condition_(std::move(condition)) {}
+
+std::string SetTransitionCondition::describe() const {
+    return "set the condition of transition " + std::to_string(index_ + 1);
+}
+
+EditError SetTransitionCondition::edit(process::FsmDef& def) {
+    if (index_ >= def.transitions.size()) return EditError::IndexOutOfRange;
+    if (condition_ == kDefaultCondition &&
+        has_default_out_of(def, def.transitions[index_].from, index_)) {
+        return EditError::DuplicateDefault;
+    }
+    def.transitions[index_].condition = condition_;
+    return EditError::Ok;
+}
+
+SetTransitionExecutive::SetTransitionExecutive(std::string process_model, std::size_t index,
+                                               std::string executive)
+    : FsmCommand(std::move(process_model)), index_(index), executive_(std::move(executive)) {}
+
+std::string SetTransitionExecutive::describe() const {
+    return "set the executive of transition " + std::to_string(index_ + 1);
+}
+
+EditError SetTransitionExecutive::edit(process::FsmDef& def) {
+    if (index_ >= def.transitions.size()) return EditError::IndexOutOfRange;
+    def.transitions[index_].executive = executive_;
+    return EditError::Ok;
+}
+
+// --- ReorderTransition -------------------------------------------------------------------
+
+ReorderTransition::ReorderTransition(std::string process_model, std::size_t from, std::size_t to)
+    : FsmCommand(std::move(process_model)), from_(from), to_(to) {}
+
+std::string ReorderTransition::describe() const {
+    return "move transition " + std::to_string(from_ + 1) + " to position " +
+           std::to_string(to_ + 1);
+}
+
+EditError ReorderTransition::edit(process::FsmDef& def) {
+    if (from_ >= def.transitions.size() || to_ >= def.transitions.size()) {
+        return EditError::IndexOutOfRange;
+    }
+    if (from_ == to_) return EditError::Ok;
+    process::TransitionDef moved = def.transitions[from_];
+    def.transitions.erase(def.transitions.begin() + static_cast<std::ptrdiff_t>(from_));
+    def.transitions.insert(def.transitions.begin() + static_cast<std::ptrdiff_t>(to_),
+                           std::move(moved));
+    return EditError::Ok;
+}
+
+}  // namespace netlab::ui

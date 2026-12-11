@@ -36,6 +36,7 @@ EditError Document::run(CommandPtr c) {
     if (saved_depth_ > depth_before) saved_depth_ = -1;
     modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
     revalidate();
+    prune_selection();
     return EditError::Ok;
 }
 
@@ -55,6 +56,7 @@ bool Document::undo() {
     undone_.push_back(std::move(c));
     modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
     revalidate();
+    prune_selection();
     return true;
 }
 
@@ -72,6 +74,7 @@ bool Document::redo() {
     done_.push_back(std::move(c));
     modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
     revalidate();
+    prune_selection();
     return true;
 }
 
