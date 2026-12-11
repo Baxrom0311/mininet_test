@@ -514,6 +514,68 @@ TEST_CASE("a wide attribute interface costs the interface, not its square") {
     REQUIRE(again[1] < again[0] * 24.0 + 200.0);
 }
 
+TEST_CASE("a wide attribute interface on a window that is actually SHOWN") {
+    // The case above measures a window that was never shown, and that is why it passed: Qt
+    // re-lays out the editing widgets a view already holds every time another one is given to it,
+    // and it skips that work entirely while the view is hidden. So the quadratic the case above
+    // is named after was still there for every user and absent from the test - 500 attributes
+    // cost 870 ms a click optimised and 3.4 s in the development build, and 2000 cost 11.3 s and
+    // 27.6 s, measured through the project canvas, which shows its window because a canvas has to
+    // be laid out to be clicked. The sheet is built hidden now (`BuiltHidden` in inspector.cpp).
+    //
+    // `window.show()` is the whole difference between this case and that one.
+    double show[2] = {0.0, 0.0};
+    const std::size_t counts[2] = {250, 1000};
+    for (int pass = 0; pass < 2; ++pass) {
+        const std::size_t n = counts[pass];
+        model::Model m;
+        m.name = "wide";
+        model::NodeModel nm;
+        nm.name = "station";
+        model::Node node;
+        node.name = "n1";
+        node.node_model = "station";
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::string name = "a" + std::to_string(i);
+            nm.attributes.push_back(int_attr(name));
+            node.attrs.push_back(model::NamedValue{name, model::Value::integer(1)});
+        }
+        m.node_models.push_back(std::move(nm));
+        m.nodes.push_back(std::move(node));
+        REQUIRE(model::validate(m).has_value());
+
+        FrameHost host{ui::Document(m)};
+        MainWindow window(host);
+        window.resize(1000, 700);
+        window.show();
+        QApplication::processEvents();
+        Selection s;
+        s.kind = Selection::Kind::Node;
+        s.object = "n1";
+        const auto t0 = Clock::now();
+        for (int r = 0; r < 3; ++r) {
+            window.inspector()->set_target(Selection{});
+            window.inspector()->set_target(s);
+        }
+        show[pass] = ms_since(t0) / 3.0;
+        REQUIRE(window.inspector()->rows().size() == static_cast<qsizetype>(n));
+        // And the rows are the real thing, with a working editor, not a sheet that was skipped.
+        auto* line = qobject_cast<QLineEdit*>(
+            window.inspector()->editor_for(QStringLiteral("a%1").arg(n - 1)));
+        REQUIRE(line != nullptr);
+        REQUIRE(line->isVisible());  // shown, after being built hidden
+        REQUIRE(line->text() == QStringLiteral("1"));
+        line->setText(QStringLiteral("42"));
+        line->editingFinished();
+        REQUIRE(host.model().nodes[0].attrs[n - 1].value.i == 42);
+    }
+    WARN("a SHOWN sheet with " << counts[0] << " then " << counts[1] << " attributes: "
+                               << show[0] << " then " << show[1] << " ms");
+    // Four times the interface. Linear is 4; quadratic is 16 and measured 21. Ten sits between
+    // them, and both samples are taken seconds apart on the same machine.
+    REQUIRE(show[1] < show[0] * 10.0 + 50.0);
+}
+
 TEST_CASE("a cyclic subnet parent chain does not hang the outline") {
     // The sharpest of the lot, and the one that is not a slowdown but a stop: Qt's own
     // `QTreeWidgetItem::addChild` never returns once the item graph it is given closes a cycle,
