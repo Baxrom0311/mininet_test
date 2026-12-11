@@ -55,6 +55,18 @@ enum class RunState : std::uint8_t {
 
 const char* describe(RunState s);
 
+// How much of a run's transcript is kept.
+//
+// The child's stdout and stderr share one pipe, and what comes down it is not under this
+// program's control: a model under development with a print in a packet-arrival handler writes a
+// line per event, and a simulation left running over lunch can produce gigabytes of them. An
+// editor that kept every byte would be an editor that died of someone else's debugging. Past
+// this many bytes the MIDDLE is dropped, with a line saying so: the beginning is where a run
+// says what it is doing, and the end is where it says what went wrong, and both of those are
+// what a user reads.
+inline constexpr std::size_t kMaxRunOutputBytes = 4u * 1024u * 1024u;
+inline constexpr std::size_t kRunOutputHeadBytes = 1u * 1024u * 1024u;
+
 // What the child has reported about how far it has got. `known` is false until the first
 // progress line arrives, which matters: a progress bar that sits at zero because nothing has
 // been reported yet should not look like a run that is stuck at zero per cent.
@@ -106,15 +118,19 @@ public:
     // The signal that ended it, or 0.
     int signal() const { return signal_; }
     const RunProgress& progress() const { return progress_; }
-    // Everything the child wrote to its standard output and standard error, in the order it
-    // arrived. This is what the run window shows, and what a failed run is diagnosed from.
+    // What the child wrote to its standard output and standard error, in the order it arrived.
+    // This is what the run window shows, and what a failed run is diagnosed from. It is capped
+    // at `kMaxRunOutputBytes`; `output_elided()` is how many bytes were dropped out of the
+    // middle, and is 0 for every run that says less than that.
     const std::string& output() const { return output_; }
+    std::size_t output_elided() const { return elided_; }
     // One line for a status bar: "finished", "exit code 3", "stopped (signal 15)".
     std::string summary() const;
 
 private:
     void drain();              // read what is there, parse progress lines
     void consume(const std::string& line);
+    void cap_output();         // drop the middle of a transcript that has outgrown its cap
     bool reap(bool blocking);  // true when the child was reaped
 
     ::pid_t pid_ = -1;
@@ -124,6 +140,7 @@ private:
     int signal_ = 0;
     RunProgress progress_;
     std::string output_;
+    std::size_t elided_ = 0;
     std::string pending_;  // the tail of a line the last read cut in half
     bool cancelled_ = false;
     bool killed_ = false;
