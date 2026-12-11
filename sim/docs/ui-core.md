@@ -384,10 +384,9 @@ is about what a run produces; this is about when a window repaints.
 
 ## 7. Tests
 
-`netlab_ui_core_tests`, one ctest suite, **109 test cases / 5977 assertions** at this revision
-(the robustness review of 2026-12-11 added 16 cases: `tests/test_hostile.cpp`,
-`tests/test_lifetime.cpp` and `tests/test_scale.cpp`; section 9 says what they hold and what they
-cost to run). `tests/sample.hpp` holds the
+`netlab_ui_core_tests`, one ctest suite, **112 test cases / 6563 assertions** at this revision
+(the robustness review of 2026-12-11 added 19 cases: `tests/test_hostile.cpp`,
+`tests/test_lifetime.cpp` and `tests/test_scale.cpp`; section 9 says what they hold). `tests/sample.hpp` holds the
 model they edit: lists in an order that is not the order their references are in, two subnets one
 inside the other, a node model with four modules wired in both directions, a packet format that
 carries another, a link that names the modules at its ends, and two scenarios. A test on a model
