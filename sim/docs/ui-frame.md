@@ -339,6 +339,14 @@ cases.
   an include order.
 - TSAN was not run and is not applicable: the frame starts no thread and the engine runs in
   another process by design (`spec-ui.md` 4.6), which is not built yet.
+- **A real `.nlm`, end to end**: `sim/build-frame/modules/model/cli_rt/a.nlm`, which the model
+  module's own tests write, opened through the window's `File > Open` path and rendered. It
+  loads (`sample`, 3 nodes, 2 links, valid), the outline shows its nested subnets
+  (`campus > lab > h2`) and both links, and selecting `h1` gives 11 rows: `rate` 250, `mode` as
+  an enum combo reading `slow`, an empty `label`, `ports` as a 2-element int list with both
+  elements editable, `cfg` as a compound with its two fields, and `capacity` and `fixed`
+  greyed - they are the document's derived and unpromoted attributes. Nothing in that sentence
+  was built by a test of mine; it is another module's fixture read by this one.
 - The executable by hand, offscreen: `netlab-studio --version` prints `NetLab 0.1` and exits 0;
   with a valid `.nlm` it opens the document and stays up; with a file that is not a model it
   exits 2 and prints `netlab-studio: <path> could not be opened: not an .nlm file (missing

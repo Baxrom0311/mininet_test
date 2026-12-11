@@ -177,7 +177,10 @@ QString render_value(const Value& v) {
             return QStringLiteral("%1 item%2")
                 .arg(v.items.size())
                 .arg(v.items.size() == 1 ? QString() : QStringLiteral("s"));
-        case ValueKind::Compound: return QStringLiteral("%1 fields").arg(v.fields.size());
+        case ValueKind::Compound:
+            return QStringLiteral("%1 field%2")
+                .arg(v.fields.size())
+                .arg(v.fields.size() == 1 ? QString() : QStringLiteral("s"));
     }
     return {};
 }
