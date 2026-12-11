@@ -1,8 +1,11 @@
 // Measurement, not assertion: what this layer costs on a model of ordinary size.
 #include <catch2/catch_test_macros.hpp>
 
+#include <unistd.h>
+
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -90,7 +93,10 @@ TEST_CASE("scale: an ordinary project", "[scale]") {
     model::Model m = big_model(kNodes, kLinks);
     std::printf("build in memory: %.1f ms\n", ms_since(t0));
 
-    const std::string path = "/home/user/.cache/buildtmp/scale_2000.nlm";
+    const std::string path =
+        (std::filesystem::temp_directory_path() /
+         ("netlab_ui_core_scale_" + std::to_string(static_cast<long long>(::getpid())) + ".nlm"))
+            .string();
     t0 = Clock::now();
     REQUIRE(model::write_file(m, path).has_value());
     std::printf("write: %.1f ms\n", ms_since(t0));

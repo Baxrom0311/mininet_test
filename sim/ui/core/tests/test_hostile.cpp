@@ -11,6 +11,8 @@
 // ASan and UBSan are on in this build, so a crash here is a defect and not a test failure.
 #include <catch2/catch_test_macros.hpp>
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -33,10 +35,15 @@
 namespace netlab::ui::test {
 namespace {
 
+// Per process, like the run driver's tests: two builds of this suite can be running at once on
+// a shared machine, and two of them truncating the same file is a test that fails for a reason
+// that is not in the code.
 std::string scratch(const char* leaf) {
-    std::filesystem::path dir =
-        std::filesystem::temp_directory_path() / "netlab_ui_core_hostile";
-    std::filesystem::create_directories(dir);
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() /
+        ("netlab_ui_core_hostile_" + std::to_string(static_cast<long long>(::getpid())));
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
     return (dir / leaf).string();
 }
 

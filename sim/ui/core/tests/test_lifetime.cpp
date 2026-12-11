@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -45,10 +46,21 @@ model::Model library_named(const std::string& node_model) {
     return m;
 }
 
+// Per process: two builds of this suite can be running at once, and one of them rewriting the
+// model or the script the other is running is a failure that is not in the code.
+std::string scratch(const char* leaf) {
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() /
+        ("netlab_ui_core_lifetime_" + std::to_string(static_cast<long long>(::getpid())));
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return (dir / leaf).string();
+}
+
 RunRequest long_run() {
     RunRequest r;
     r.exe = NETLAB_UI_SIM_EXE;
-    r.model_path = "/home/user/.cache/buildtmp/netlab_ui_core_lifetime.nlm";
+    r.model_path = scratch("lifetime.nlm");
     r.duration = SimTime::from_ms(3600 * 1000);
     r.progress = true;
     return r;
@@ -243,7 +255,7 @@ TEST_CASE("the transcript of a talkative run does not grow without end") {
     // A script that says a great deal and then one last thing. It stands in for a model with a
     // print in a packet handler; `command_line()` puts "run" and the model path in front of it,
     // which the script ignores, exactly as a simulator would read them.
-    const std::string script = "/home/user/.cache/buildtmp/netlab_ui_core_talkative.sh";
+    const std::string script = scratch("talkative.sh");
     {
         std::ofstream out(script, std::ios::trunc);
         out << "#!/bin/sh\n"
