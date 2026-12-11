@@ -37,8 +37,30 @@ constexpr int kBandSlop = 3;
 // hold any double at all, including an infinity, and `static_cast<int>` of one is undefined
 // behaviour - which is a crash in a repaint rather than a complaint in the status area.
 constexpr double kPixelLimit = 1.0e7;
+// How far out a MODEL coordinate may be and still take part in the sheet's bounding box.
+//
+// This is not tidiness, it is the difference between a usable canvas and a dead one. The box the
+// scroll bars span is the min and max of the objects' own coordinates, and `origin()` is
+// `content_.x0` plus a bounded scroll offset - so one node at 1e300 puts `content_.x0` at
+// -1e300, every other object's pixel at about 1e300, and NOTHING on the sheet can be clicked,
+// moved or deleted any more. `model::validate` asks a coordinate to be finite and nothing else,
+// so that document is VALID: the status area says so while the editor is unusable, and a unit
+// mix-up is all it takes.
+//
+// So a coordinate too far out to put on a sheet is left out of the bounds exactly as a
+// non-finite one is, and for the same reason. The value is `kPixelLimit`, which is the longest
+// scroll bar this view can have: a box wider than that in model units could not be scrolled
+// across at 1:1 even if it were kept, so keeping it buys nothing and costs the sheet. The object
+// is still in the layout, still in `Select all`, and still deletable - it is simply not
+// somewhere the pointer can go, which is the truth about it.
+constexpr double kCoordLimit = kPixelLimit;
 
 bool finite(const ui::Point& p) { return std::isfinite(p.x) && std::isfinite(p.y); }
+
+// Whether a point can take part in the sheet's extent: finite, and near enough to be addressed.
+bool boundable(const ui::Point& p) {
+    return finite(p) && std::abs(p.x) <= kCoordLimit && std::abs(p.y) <= kCoordLimit;
+}
 
 bool has_subnet(const model::Model& m, const std::string& name) {
     for (const model::Subnet& s : m.subnets) {
@@ -127,9 +149,29 @@ void CanvasView::rebuild() {
         }
         selection_ = std::move(kept);
     }
-    recompute_content(true);
+    // The other name this view holds across an edit is the FIRST end of a link being drawn, and
+    // it gets the same treatment as the selection: a name is only a handle, and a delete takes
+    // one away. Keeping it would make the user's next click the second end of a link from an
+    // object that is not there - an `AddLink` the document refuses, reported as an error for a
+    // gesture the user had already been given no sign of (the dotted preview line is gone, since
+    // there is nothing to draw it from). Dropping it here makes that click what the user means
+    // by it: the first end of a new link.
+    if (!link_from_.empty() && item(ui::ObjectRef{ui::ObjectKind::Node, link_from_}) == nullptr) {
+        const QString lost = QString::fromStdString(link_from_);
+        link_from_.clear();
+        Q_EMIT status_message(
+            QStringLiteral("'%1' is no longer here, so the link was not started; "
+                           "click the end you want")
+                .arg(lost));
+    }
+    // Keeping the viewport where it is looking is what stops the sheet sliding under a drag -
+    // but only while it is the SAME sheet. When the scope has fallen back to the top level the
+    // old origin is a position in a sheet that is gone, and restoring it drops the user on
+    // whatever part of the top level happens to share those coordinates, which is usually
+    // nothing at all. A fallback lands where `set_scope` lands: at the corner of the content.
+    recompute_content(!scope_moved);
     update_scrollbars();
-    set_origin(looking_at);
+    set_origin(scope_moved ? ui::Point{content_.x0, content_.y0} : looking_at);
     viewport()->update();
     if (scope_moved) Q_EMIT scope_changed();
     emit_if_selection_moved(was);
@@ -322,7 +364,10 @@ void CanvasView::zoom_to_fit() {
     bool any = false;
     for (const ui::ScopeItem& i : items_) {
         for (const ui::Point& p : {i.a, i.b}) {
-            if (!finite(p)) continue;
+            // The same rule the bounding box uses: an object too far out to be addressed is not
+            // one to fit to either, or a single node at 1e300 would make `Zoom to fit` mean
+            // "zoom all the way out and show nothing".
+            if (!boundable(p)) continue;
             if (!any) {
                 x0 = x1 = p.x;
                 y0 = y1 = p.y;
@@ -370,6 +415,21 @@ void CanvasView::grow_content_to_view(ui::Point o) {
     content_.y0 = std::min(content_.y0, o.y);
     content_.x1 = std::max(content_.x1, o.x + vw);
     content_.y1 = std::max(content_.y1, o.y + vh);
+    clamp_content();
+}
+
+// The box never reaches further out than a scroll bar can address. `origin()` is `content_.x0`
+// plus a bounded offset, so a corner a long way out is an origin a long way out, and then every
+// pixel this view computes is a long way out as well - see `kCoordLimit`.
+void CanvasView::clamp_content() {
+    content_.x0 = std::clamp(content_.x0, -kCoordLimit, kCoordLimit);
+    content_.y0 = std::clamp(content_.y0, -kCoordLimit, kCoordLimit);
+    content_.x1 = std::clamp(content_.x1, -kCoordLimit, kCoordLimit);
+    content_.y1 = std::clamp(content_.y1, -kCoordLimit, kCoordLimit);
+    // A sheet is still never smaller than one window's worth, even when the clamp has squeezed
+    // it to nothing because everything in the scope is out past the limit.
+    if (content_.x1 - content_.x0 < kMinSheet) content_.x1 = content_.x0 + kMinSheet;
+    if (content_.y1 - content_.y0 < kMinSheet) content_.y1 = content_.y0 + kMinSheet;
 }
 
 // The box the scroll bars span: what is drawn in this scope, padded, and never empty.
@@ -387,9 +447,12 @@ void CanvasView::recompute_content(bool keep_view) {
     for (const ui::ScopeItem& i : items_) {
         // A non-finite coordinate is a document the validator is already complaining about. It is
         // left out of the bounds rather than allowed to turn them into NaN, which would take the
-        // scroll bars and every later conversion with it.
+        // scroll bars and every later conversion with it. A coordinate that is finite but out
+        // past `kCoordLimit` is left out for the same reason and a worse one: the validator does
+        // NOT complain about that one, and keeping it would put the origin out there with it and
+        // make every other object on the sheet unclickable.
         for (const ui::Point& p : {i.a, i.b}) {
-            if (!finite(p)) continue;
+            if (!boundable(p)) continue;
             if (!any) {
                 x0 = x1 = p.x;
                 y0 = y1 = p.y;
@@ -409,7 +472,8 @@ void CanvasView::recompute_content(bool keep_view) {
         if (content_.x1 - content_.x0 < kMinSheet) content_.x1 = content_.x0 + kMinSheet;
         if (content_.y1 - content_.y0 < kMinSheet) content_.y1 = content_.y0 + kMinSheet;
     }
-    if (keep_view) grow_content_to_view(look);
+    clamp_content();
+    if (keep_view) grow_content_to_view(look);  // which clamps again
 }
 
 void CanvasView::update_scrollbars() {

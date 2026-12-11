@@ -405,6 +405,14 @@ void CanvasEditor::on_delete() {
     // Links first. `ui::DeleteNode` takes the links that end on the node with it, so a node
     // deleted first would leave an explicitly selected link already gone and its own delete
     // reporting an object that is not there.
+    //
+    // What the document held before any of it, so that the line can say what the delete actually
+    // cost. A node takes its links with it, and those are links the user never selected and may
+    // never have seen - `b_c` is drawn at the top level, not inside `campus` - so counting only
+    // the commands that were submitted reports "0 link(s)" for a delete that removed two. The
+    // count has to come from the model, because `submit` takes ownership of the command and
+    // `DeleteNode::links_removed()` cannot be read afterwards.
+    const std::size_t links_before = model().links.size();
     std::size_t links = 0;
     std::size_t nodes = 0;
     std::size_t subnets = 0;
@@ -429,15 +437,22 @@ void CanvasEditor::on_delete() {
     }
     subnets = picked.names(ui::ObjectKind::Subnet).size();
 
+    // Every link the document lost, not just the ones that were asked for by name.
+    const std::size_t links_gone = links_before - model().links.size();
+    const std::size_t went_along = links_gone - links;
+    // One command per object, so one undo entry per object: there is no command that deletes a
+    // SET, and `sim/ui/core` would be where one went. A link a node took with it is part of that
+    // node's one entry and is not a step of its own.
+    const std::size_t steps = nodes + links;
+
     QString said;
-    if (nodes + links > 0) {
-        said = QStringLiteral("deleted %1 node(s) and %2 link(s)")
-                   .arg(nodes)
-                   .arg(links);
-        if (nodes + links > 1) {
-            // One command per object, so one undo entry per object: there is no command that
-            // deletes a SET, and `sim/ui/core` would be where one went.
-            said += QStringLiteral(" - %1 undo steps").arg(nodes + links);
+    if (nodes + links_gone > 0) {
+        said = QStringLiteral("deleted %1 node(s) and %2 link(s)").arg(nodes).arg(links_gone);
+        if (went_along > 0) {
+            said += QStringLiteral(" (%1 of the links ended on a node that went)").arg(went_along);
+        }
+        if (steps > 1) {
+            said += QStringLiteral(" - %1 undo steps").arg(steps);
         }
     }
     if (subnets > 0) {
@@ -502,10 +517,13 @@ void CanvasEditor::refresh_breadcrumb() {
         QToolButton* b = crumb_button(at++);
         b->setText(QStringLiteral("Top ..."));
         b->setProperty("netlab.scope", QString{});
-        b->setToolTip(QStringLiteral("%1 levels above this one").arg(chain.size() - room));
+        // `room - 1` of the chain's steps are shown beside this button, so the number it stands
+        // for is everything before the first of them - not `chain.size() - room`, which is one
+        // short and was the count a user would have checked against the row.
+        first = chain.size() - (room - 1);
+        b->setToolTip(QStringLiteral("%1 levels above this one").arg(first));
         b->setEnabled(true);
         b->show();
-        first = chain.size() - (room - 1);
     }
     for (std::size_t i = first; i < chain.size(); ++i) {
         const std::string& step = chain[i];
@@ -544,7 +562,12 @@ void CanvasEditor::refresh_actions() {
     const std::optional<ui::ObjectRef> one = s.single();
     enter_->setEnabled(one.has_value() && one->kind == ui::ObjectKind::Subnet);
     up_->setEnabled(!view_->scope().empty());
-    place_->setEnabled(palette_list_->currentItem() != nullptr);
+    // The same question `arm_from_palette` asks, and it has to be the same one: a row can be
+    // CURRENT without being SELECTED - a control-click on the selected row of a single-selection
+    // list leaves it current and deselected - and the action was then live while triggering it
+    // armed nothing. A menu item that is offered and does nothing is a lie about the tool.
+    const QListWidgetItem* row = palette_list_->currentItem();
+    place_->setEnabled(row != nullptr && row->isSelected());
     select_all_->setEnabled(!view_->items().empty());
 }
 

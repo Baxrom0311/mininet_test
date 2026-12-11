@@ -88,15 +88,21 @@ struct Rect {
 // The numbers are the model-space size of a comfortable pointer target at 1:1 zoom, and the
 // reason they differ is what they are targets FOR:
 //
-//  * `node_radius` 12: a node is drawn as an icon about 24 units across, so half of that is the
-//    icon itself. A click inside the icon is a click on the node, which needs no tolerance added
-//    to it.
+//  * `node_radius` 12: a node is drawn as a CIRCLE about 24 units across, so half of that is the
+//    icon itself, and the test is the distance to its centre. A click inside the icon is a click
+//    on the node, which needs no tolerance added to it.
 //  * `link_tolerance` 4: a link is a line one or two units wide, which is far too thin to hit,
 //    so it needs real slack. It is deliberately SMALLER than `node_radius`: every link ends at a
 //    node, so a tolerance as wide as the icon would let a link steal the clicks meant for the
 //    node it is attached to - and the node is what a user clicks a hundred times more often.
 //  * `subnet_radius` 16: a subnet is drawn larger than a node because it stands for a whole
-//    network inside it.
+//    network inside it, and it is drawn as a SQUARE - a container, not a thing - so this is the
+//    half-extent of that square and the test is each axis on its own, not the straight-line
+//    distance. The shape matters, not just the size: measured as a radius, the four
+//    corners of the icon a user can see would not be part of it, and a click 14 units out along
+//    both axes - well inside the drawn box, inside its inner outline even - would select nothing
+//    at all. The rule is that the hit test measures the shape that is DRAWN; a view that draws a
+//    subnet some other way has to say so here rather than quietly disagree with this.
 //
 // A view that is zoomed in or out passes these divided by its scale, so the target stays the
 // same size in pixels; nothing in this header assumes a zoom of 1.
@@ -168,6 +174,9 @@ std::vector<ScopeItem> layout_of_scope(const model::Model& m, const std::string&
 // precedence rule rather than a drawing order: a point object that the pointer is inside beats a
 // line that merely passes nearby, and a link is the thing a user is least likely to be aiming at
 // when something else is under the pointer as well.
+//
+// A node is a circle of `node_radius` and a subnet is a square of half-extent `subnet_radius`,
+// which is what each of them is drawn as; see `HitParams`.
 std::vector<ObjectRef> hit_test_all(const model::Model& m, const std::string& scope, Point p,
                                     const HitParams& params = {});
 

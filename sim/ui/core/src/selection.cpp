@@ -346,7 +346,17 @@ std::vector<ObjectRef> hit_test_all(const model::Model& m, const std::string& sc
     }
     for (const model::Subnet& s : m.subnets) {
         if (s.parent != scope) continue;
-        if (std::hypot(p.x - s.x, p.y - s.y) <= params.subnet_radius) {
+        // A SQUARE, because that is what a subnet is drawn as: each axis on its own, not the
+        // straight-line distance. Measured as a radius, the corners of the icon the user can
+        // see would not be part of it - `subnet_radius` away along both axes is 1.41 times that
+        // in a straight line - and a click on the visible corner of a subnet would select
+        // nothing. See `HitParams`.
+        //
+        // Two comparisons rather than a `std::max`, so that a coordinate that is a NaN is a
+        // miss: `std::max(a, NaN)` answers `a`, and a subnet half of whose position is a NaN
+        // would then be clickable along the other axis.
+        if (std::abs(p.x - s.x) <= params.subnet_radius &&
+            std::abs(p.y - s.y) <= params.subnet_radius) {
             subnets.push_back(ObjectRef{ObjectKind::Subnet, s.name});
         }
     }
