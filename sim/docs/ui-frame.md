@@ -148,7 +148,13 @@ widget, so copy `tests/test_main.cpp` from this directory.
 ### 3.3 The skeleton
 
 ```c++
-class MyEditor final : public netlab::ui::frame::Editor {
+namespace netlab::ui::myeditor {   // your own namespace, under netlab::ui
+using frame::ChangeScope;
+using frame::DocumentHost;
+using frame::Editor;
+using frame::Selection;
+
+class MyEditor final : public Editor {
     Q_OBJECT
 public:
     explicit MyEditor(DocumentHost& host, QWidget* parent = nullptr)
@@ -169,11 +175,11 @@ public:
 
 private:
     void rebuild() {
-        for (const netlab::model::Node& n : model().nodes) { /* read, never write */ }
+        for (const model::Node& n : model().nodes) { /* read, never write */ }
     }
 
     void do_the_thing() {
-        const EditError e = submit(std::make_unique<netlab::ui::MoveNode>("n1", 10, 20));
+        const EditError e = submit(std::make_unique<MoveNode>("n1", 10, 20));
         if (e != EditError::Ok) { /* say so; the model did not move */ }
         // No rebuild here: the frame calls document_changed on every editor, this one included.
     }
@@ -187,7 +193,13 @@ private:
 
     QAction* my_action_ = nullptr;
 };
+
+}  // namespace netlab::ui::myeditor
 ```
+
+That skeleton is compiled, not written out: it is extracted from this document and built with
+`-fsyntax-only` against the real headers. If you copy it into a namespace that is not under
+`netlab::ui`, qualify `EditError`, `MoveNode` and `model::Node` as well.
 
 ### 3.4 The worked example
 
