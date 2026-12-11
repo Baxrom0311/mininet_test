@@ -32,6 +32,14 @@ using model::ValueKind;
 
 constexpr int kDepthLimit = model::kMaxValueDepth;
 
+// How many elements of a list attribute get a row of their own. Nothing in the `.nlm` format or
+// in `model::validate` limits a list's length - a twenty-thousand-element list is a valid value
+// in a file under a megabyte - and one row, one tree item and one editing widget per element is
+// a sheet nobody can read built over minutes nobody will wait. The rest are counted in one row
+// that says how many there are, which is the same decision `kDepthLimit` already makes about a
+// value that nests too far.
+constexpr std::size_t kMaxListRows = 256;
+
 bool is_container(ValueKind k) { return k == ValueKind::List || k == ValueKind::Compound; }
 
 // The definition of an element of a list. `AttrDef` carries a list's element type in
@@ -318,9 +326,17 @@ model::Value AttributeInspector::row_value(const Row& row) const {
     const AttrDef* root_def = find_named(*defs, row.root_attr);
     if (root_def == nullptr) return Value{};
     const NamedValue* assigned = find_named(*attrs, row.root_attr);
-    const Value root = assigned != nullptr ? assigned->value : conforming_value(*root_def);
+    // Read THROUGH the assignment rather than copying it first. The copy cost one deep copy of
+    // the root attribute's whole value per row, which for a list attribute is one copy of the
+    // list per element - quadratic, and measurably so: a 20000-element list took seven minutes
+    // to put on screen, nearly all of it here.
+    if (assigned != nullptr) {
+        std::optional<Value> v = value_at(assigned->value, *root_def, row.steps);
+        return v.has_value() ? std::move(*v) : Value{};
+    }
+    const Value root = conforming_value(*root_def);
     std::optional<Value> v = value_at(root, *root_def, row.steps);
-    return v.has_value() ? *v : Value{};
+    return v.has_value() ? std::move(*v) : Value{};
 }
 
 QStringList AttributeInspector::rows() const {
@@ -371,7 +387,10 @@ bool AttributeInspector::list_shape_changed() const {
         if (!r.is_list || r.item == nullptr) continue;
         const Value v = row_value(r);
         if (v.kind != ValueKind::List) return true;
-        if (static_cast<std::size_t>(r.item->childCount()) != v.items.size()) return true;
+        // Against the length the rows were BUILT from, not against the number of child items:
+        // past `kMaxListRows` those two stop being the same number, and comparing the children
+        // would make a list that grows from 300 to 301 look unchanged.
+        if (v.items.size() != r.list_items) return true;
     }
     return false;
 }
@@ -473,6 +492,7 @@ void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& labe
     rows_.push_back(std::move(row));
 
     const Value value = row_value(rows_[index]);
+    if (value.kind == ValueKind::List) rows_[index].list_items = value.items.size();
     if (rows_[index].editable) {
         QWidget* w = make_editor(index);
         rows_[index].editor = w;
@@ -492,12 +512,25 @@ void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& labe
         }
     } else if (def.kind == ValueKind::List && value.kind == ValueKind::List) {
         const AttrDef ed = element_def(def);
-        for (std::size_t i = 0; i < value.items.size(); ++i) {
+        const std::size_t with_rows = std::min(value.items.size(), kMaxListRows);
+        for (std::size_t i = 0; i < with_rows; ++i) {
             std::vector<AttrStep> child = rows_[index].steps;
             child.push_back(AttrStep{true, i, {}});
             build_rows(item, QStringLiteral("[%1]").arg(i),
                        path + QStringLiteral("[%1]").arg(i), root_attr, std::move(child), ed,
                        editable, depth + 1);
+        }
+        if (with_rows < value.items.size()) {
+            // Counted, not hidden: the sheet says how much of the value it is not showing, so a
+            // list the user cannot scroll to the end of is still a list they can see the size of.
+            const std::size_t rest = value.items.size() - with_rows;
+            auto* more = new QTreeWidgetItem(item);
+            more->setText(0,
+                          QStringLiteral("[%1...%2]").arg(with_rows).arg(value.items.size() - 1));
+            more->setText(1, QStringLiteral("%1 more element%2; not shown")
+                                 .arg(rest)
+                                 .arg(rest == 1 ? QString() : QStringLiteral("s")));
+            more->setFlags(Qt::ItemIsEnabled);
         }
     }
 }
@@ -588,7 +621,14 @@ void AttributeInspector::commit(std::size_t row_index) {
             if (line == nullptr) return;
             bool ok = false;
             const double parsed = line->text().trimmed().toDouble(&ok);
-            if (!ok) { update_in_place(); return; }
+            // `QString::toDouble` accepts "nan", "inf" and "-inf" and reports success for them.
+            // `model::validate` requires a double attribute to be finite, and `model::write`
+            // validates before it serialises - so taking one of those would cost the user the
+            // ability to SAVE, and the attribute would then differ from itself, which makes
+            // every later pass of the focus through this field another undo step. It is not a
+            // number of this type, and the same answer is given as for "twelve": the model is
+            // left alone and the field is put back to what the model says.
+            if (!ok || !std::isfinite(parsed)) { update_in_place(); return; }
             leaf.d = clamp_to_range(row.def, parsed);
             break;
         }

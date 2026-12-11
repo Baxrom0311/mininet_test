@@ -87,6 +87,9 @@ private:
         model::AttrDef def;      // the definition of THIS row's value, not of the root
         bool editable = false;   // promoted, not derived, and a leaf kind
         bool is_list = false;
+        // For a list row, how many elements the row's children were built from. Not the number
+        // of child items: past the row limit those differ.
+        std::size_t list_items = 0;
         QTreeWidgetItem* item = nullptr;
         QWidget* editor = nullptr;
     };
