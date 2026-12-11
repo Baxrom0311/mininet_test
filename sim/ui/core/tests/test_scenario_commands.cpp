@@ -191,3 +191,123 @@ TEST_CASE("a statistic selection is added, changed in place, and taken back") {
         refused(m, set, EditError::NameInvalid);
     }
 }
+
+// --- the three commands the run dialog needed (2026-12-11) -----------------------------------
+//
+// Each of these was added for `sim/ui/app/run`: a document with no scenario cannot be run and
+// nothing in the interface could create one, and a statistic selection could be disabled two
+// ways and removed none. The pattern is the same as every other command here - apply, revert,
+// compare the WHOLE model equal - because that is what makes a scenario restored to the wrong
+// position in a list a failing test rather than a document that no longer matches its file.
+
+TEST_CASE("a scenario is added and taken back") {
+    model::Model m = sample();
+    SECTION("an ordinary one") {
+        ui::AddScenario add("quick", 42, SimTime::from_ms(10), "a short run");
+        apply_revert_equal(m, add);
+        REQUIRE(add.apply(m) == EditError::Ok);
+        REQUIRE(m.scenarios.size() == 3);
+        CHECK(m.scenarios.back().name == "quick");
+        CHECK(m.scenarios.back().seed == 42);
+        CHECK(m.scenarios.back().duration == SimTime::from_ms(10));
+        CHECK(m.scenarios.back().description == "a short run");
+        // It is appended, so the two that were there keep their order and their positions.
+        CHECK(m.scenarios.front().name == "base");
+        CHECK(m.scenarios[1].name == "loaded");
+        // And the document is one the loader accepts, which is the claim that matters: a
+        // scenario this command built is a scenario a run can be started from.
+        CHECK(model::validate(m).has_value());
+    }
+    SECTION("a name the document already uses") {
+        ui::AddScenario add("loaded", 1, SimTime::from_ms(1));
+        refused(m, add, EditError::NameInUse);
+    }
+    SECTION("no name at all") {
+        ui::AddScenario add("", 1, SimTime::from_ms(1));
+        refused(m, add, EditError::NameInvalid);
+    }
+    SECTION("a run of no time") {
+        ui::AddScenario add("empty", 1, SimTime{});
+        refused(m, add, EditError::ValueInvalid);
+    }
+    SECTION("a negative duration") {
+        ui::AddScenario add("backwards", 1, SimTime::from_ps(-1));
+        refused(m, add, EditError::ValueInvalid);
+    }
+    SECTION("a seed of zero is a seed") {
+        ui::AddScenario add("zeroed", 0, SimTime::from_ms(1));
+        apply_revert_equal(m, add);
+    }
+}
+
+TEST_CASE("a scenario is deleted with everything in it, and comes back in its place") {
+    model::Model m = sample();
+    SECTION("the FIRST of two, so a revert that appends is caught") {
+        ui::DeleteScenario del("base");
+        apply_revert_equal(m, del);
+        REQUIRE(del.apply(m) == EditError::Ok);
+        REQUIRE(m.scenarios.size() == 1);
+        CHECK(m.scenarios.front().name == "loaded");
+        // Its overrides and statistic selections went with it and are not loose anywhere.
+        CHECK(m.scenarios.front().overrides.size() == 2);
+        del.revert(m);
+        REQUIRE(m.scenarios.size() == 2);
+        CHECK(m.scenarios.front().name == "base");
+        CHECK(m.scenarios.front().overrides.size() == 2);
+        CHECK(m.scenarios.front().statistics.size() == 1);
+    }
+    SECTION("the last one leaves a document with no scenario, which is legal") {
+        ui::DeleteScenario first("base");
+        REQUIRE(first.apply(m) == EditError::Ok);
+        ui::DeleteScenario del("loaded");
+        apply_revert_equal(m, del);
+        REQUIRE(del.apply(m) == EditError::Ok);
+        CHECK(m.scenarios.empty());
+        CHECK(model::validate(m).has_value());
+    }
+    SECTION("one that is not there") {
+        ui::DeleteScenario del("nope");
+        refused(m, del, EditError::NoSuchObject);
+    }
+}
+
+TEST_CASE("a statistic selection is removed, not merely disabled") {
+    model::Model m = sample();
+    SECTION("the one the sample has") {
+        ui::DeleteStatSelection del("base", "b", "throughput");
+        apply_revert_equal(m, del);
+        REQUIRE(del.apply(m) == EditError::Ok);
+        CHECK(base(m).statistics.empty());
+        // The other scenario is a copy of this one and keeps its own row.
+        CHECK(m.scenarios.back().statistics.size() == 1);
+    }
+    SECTION("the position is kept: the first of three comes back first") {
+        model::StatSelection second;
+        second.scope = "c";
+        second.name = "queue size";
+        model::StatSelection third;
+        third.scope = "*";
+        third.name = "delay";
+        ui::SetStatSelection add_second("base", second);
+        ui::SetStatSelection add_third("base", third);
+        REQUIRE(add_second.apply(m) == EditError::Ok);
+        REQUIRE(add_third.apply(m) == EditError::Ok);
+        REQUIRE(base(m).statistics.size() == 3);
+        ui::DeleteStatSelection del("base", "b", "throughput");
+        apply_revert_equal(m, del);
+        REQUIRE(del.apply(m) == EditError::Ok);
+        CHECK(base(m).statistics.front().name == "queue size");
+        del.revert(m);
+        CHECK(base(m).statistics.front().name == "throughput");
+        CHECK(base(m).statistics[1].name == "queue size");
+        CHECK(base(m).statistics[2].name == "delay");
+    }
+    SECTION("a pair the scenario does not have") {
+        ui::DeleteStatSelection del("base", "b", "nothing of the sort");
+        refused(m, del, EditError::NoSuchObject);
+    }
+    SECTION("a scenario that is not there") {
+        ui::DeleteStatSelection del("nope", "b", "throughput");
+        refused(m, del, EditError::NoSuchObject);
+    }
+}

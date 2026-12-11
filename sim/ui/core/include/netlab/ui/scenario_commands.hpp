@@ -17,6 +17,45 @@
 
 namespace netlab::ui {
 
+// Adds a scenario. A document with no scenario cannot be RUN - `netlab run` takes the duration
+// and the seed from one, and `frame::new_document()` starts with none - so without this command
+// a brand-new document is a document the run dialog can do nothing with, and nothing else in the
+// interface can create one.
+//
+// A duration of zero or less is `ValueInvalid`, exactly as `SetScenarioDuration` has it: the
+// validator refuses it, and a scenario that cannot be run is not a scenario worth adding. The
+// seed is unconstrained (zero is a seed like any other).
+class AddScenario final : public Command {
+public:
+    AddScenario(std::string name, std::uint64_t seed, SimTime duration,
+                std::string description = {});
+    std::string describe() const override;
+    EditError apply(model::Model& m) override;
+    void revert(model::Model& m) override;
+
+private:
+    model::Scenario sc_;
+};
+
+// Removes a scenario, with everything in it - its overrides and its statistic selections come
+// back with it, in the positions they held, which is why the whole record is kept rather than
+// its name.
+//
+// Nothing in the model refers to a scenario by name, so unlike `DeleteNode` this cascades
+// nowhere and can never leave a dangling reference behind.
+class DeleteScenario final : public Command {
+public:
+    explicit DeleteScenario(std::string name);
+    std::string describe() const override;
+    EditError apply(model::Model& m) override;
+    void revert(model::Model& m) override;
+
+private:
+    std::string name_;
+    model::Scenario removed_;
+    std::size_t index_ = 0;
+};
+
 class SetScenarioSeed final : public Command {
 public:
     SetScenarioSeed(std::string scenario, std::uint64_t seed);
@@ -108,6 +147,25 @@ private:
     model::StatSelection sel_;
     bool existed_ = false;
     model::StatSelection old_;
+    std::size_t index_ = 0;
+};
+
+// Removes the statistic selection for one (scope, name) pair.
+//
+// `SetStatSelection` can disable a selection two different ways and REMOVE it neither: a
+// `Disabled` mode records nothing and an entry that is not `enabled` is one the run skips, but
+// both leave the row in the saved document. A user who typed a scope wrong needs the row gone,
+// and until this command existed nothing in the interface could take one out again.
+class DeleteStatSelection final : public Command {
+public:
+    DeleteStatSelection(std::string scenario, std::string scope, std::string name);
+    std::string describe() const override;
+    EditError apply(model::Model& m) override;
+    void revert(model::Model& m) override;
+
+private:
+    std::string scenario_, scope_, name_;
+    model::StatSelection removed_;
     std::size_t index_ = 0;
 };
 
