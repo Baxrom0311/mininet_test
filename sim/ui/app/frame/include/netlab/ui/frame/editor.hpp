@@ -29,6 +29,11 @@
 // `netlab/ui/commands.hpp` for the set that exists, and add new commands to `sim/ui/core`,
 // not here, so that what an edit DOES stays testable without Qt.
 //
+// And do not submit a command from inside `document_changed`: the host announces every edit it
+// accepts, so an edit made from that handler announces itself, and an editor that answers every
+// change with a change of its own does not stop. If a view needs the model normalised, do it in
+// the command, in `sim/ui/core`, where it is tested.
+//
 // WHAT THE FRAME DOES FOR YOU, so that you do not write it again: the window, the tab bar,
 // File open/save/save-as with the modified flag honoured, Edit undo/redo (an editor never
 // calls undo - the Edit menu owns the history), the validity read-out in the status area, and

@@ -106,6 +106,13 @@ submitted it**. So an edit looks the same to you whoever made it, and you never 
 view inside your own handler - submit the command and let the frame tell you. The reference
 editor's delete handler is three lines and ends with a comment saying exactly that.
 
+**Do not submit a command from inside `document_changed`.** The host announces every accepted
+edit, so an edit made from the handler announces itself, and an editor that answers every change
+with a change of its own does not stop. The frame does not guard against it, and that is a
+decision: a guard would have to either swallow a notification, leaving some view stale, or
+decide an order between editors. If a view needs the model normalised, normalise it in the
+command, in `sim/ui/core`, where it is tested.
+
 ### 3.2 Registering one
 
 ```c++
