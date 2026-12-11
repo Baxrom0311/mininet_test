@@ -1,15 +1,15 @@
 # The application frame under load, under attack, and over a long session
 
-Status: review record, 2026-12-11. This is the second reader's document for `sim/ui/app/frame`;
+Status: review record, 2026-12-11. This is a reviewer's document for `sim/ui/app/frame`;
 `sim/docs/ui-frame.md` is the builder's and remains the contract. Nothing here changes that
 contract. What it records is what the frame does when the document is the size the specification
 calls ordinary, when the document is one the validator has already refused, and when the session
-has been going for an hour - plus the five defects that found and what was changed.
+has been going for an hour - plus the seven defects that found and what was changed.
 
 Everything below was measured on the build server (32 cores, shared; load average 1.6 to 13.7
 across the runs, stated per figure where it matters), GCC 15, `-DNETLAB_BUILD_UI=ON`, ASan+UBSan
 on, Qt 6.10.2, `QT_QPA_PLATFORM=offscreen`. The tests are
-`sim/ui/app/frame/tests/test_robustness.cpp`, 13 cases, and they are in the same binary and the
+`sim/ui/app/frame/tests/test_robustness.cpp`, 14 cases, and they are in the same binary and the
 same ctest test as the builder's.
 
 ## 1. What was wrong
@@ -81,7 +81,31 @@ Same document, after: **28 ms** and 257 rows. An element that is shown still edi
 root attribute with the 19 744 that are not shown left exactly as they were, which the test
 asserts.
 
-### 1.4 One edit cost the whole document (fixed)
+### 1.4 The property sheet was also quadratic in the SCHEMA (fixed)
+
+The same shape of defect, one layer up, and unlike a 20 000-element list this one is authored
+rather than hostile: a rich device model with hundreds of promoted attributes is an ordinary
+thing to write. `row_value` looked the root attribute's definition up in the node model's
+`attributes` and its assignment in the object's `attrs`, by name, once per row - so *n* rows cost
+*n* scans of an interface of size *n*, and `refresh()`, which runs after every accepted edit, did
+it again.
+
+| declared attributes | select the node | per refresh (= per edit) |
+| --- | --- | --- |
+| 500 before | 90 ms | 19.5 ms |
+| 500 after | 30 ms | 1.7 ms |
+| 2000 before | 1069 ms | 259 ms |
+| 4000 before | 2492 ms | 1163 ms |
+| 4000 after | 198 ms | 12.4 ms |
+
+A row now carries where its root attribute SAT in both lists when the row was built, checked
+against the name before it is used and falling back to the scan when it misses - which it can
+only do when a `ClearAttr` erased an earlier assignment or the document was replaced, because
+`SetAttr` appends and does not move what is already there. The positions come from one pass over
+the assignment list per sheet rather than one scan per row. Eight times the interface is now 6.7
+times the work; it used to be 60.
+
+### 1.5 One edit cost the whole document (fixed)
 
 `OutlineEditor::document_changed` rebuilt the tree on every `Edited`. On 2000 nodes and 4000
 links that is 49 ms of teardown and rebuild for an edit the outline does not show at all - an
@@ -90,11 +114,16 @@ attribute, or a drag, which is the edit a canvas produces sixty times a second.
 Fixed by keeping the strings the tree was built from and comparing them: a string compare per
 shown field, no allocation, and an exact comparison rather than a hash, because a hash collision
 here would leave the view showing an object the document no longer holds. One edit's whole cycle
-went from **46.9 ms to 9.6 ms**; what is left is not in this directory (see 3.1). The test does
+went from **46.9 ms to 9.6 ms**; what is left is not in this directory (see 3.1).
+
+For the record, the whole of the 2000-node / 4000-link / 100-subnet figure set after all seven
+fixes, on a machine at load average 12: `model::validate` on construction 10.8 ms, window and
+outline built 98.0 ms, selecting a node 1.1 ms, one edit's whole cycle 9.6 ms, a thousand edits
+9.56 s, a thousand undos 11.5 s. The test does
 not assert a time for this - it asserts that the tree's item pointers are unchanged after an
 attribute edit and after a move, and that they ARE changed after a rename and a delete.
 
-### 1.5 `File > Open` could leave an object unselectable (fixed)
+### 1.6 `File > Open` could leave an object unselectable (fixed)
 
 `OutlineEditor::rebuild` keeps the selection when an object of that name survives. On
 `ChangeScope::Reloaded` that is the wrong question: a name that matches in a different document
@@ -103,7 +132,7 @@ frame drops the inspector's target on `Reloaded`, so the two then disagreed - an
 `Editor::report_selection` emits only on a change, clicking the still-highlighted row did not
 bring the sheet back. The outline now clears its selection on `Reloaded`.
 
-### 1.6 A double the format cannot hold was accepted as an edit (fixed)
+### 1.7 A double the format cannot hold was accepted as an edit (fixed)
 
 `QString::toDouble` reports **success** for `"nan"`, `"inf"`, `"-inf"` and `"NaN"`.
 `model::validate` requires a double attribute to be finite, and `model::write` validates before
@@ -145,6 +174,17 @@ and survived.
   anything, so none of "a simulation that is cancelled, that crashes, that writes nothing, that
   outlives the editor" exists yet to be got wrong.
 
+## 2.1 Two things that are not defects but are worth a reader knowing
+
+- **One host, one window.** `MainWindow`'s constructor installs itself as the host's single
+  observer, so a second window on the same host silently stops the first one from updating, and
+  destroying the second clears the observer the first was relying on. "One document per window"
+  is on the builder's not-done list and nothing in the frame creates a second window, so this is
+  a trap for whoever adds one rather than a bug today.
+- **`set_save_prompt(nullptr)` discards work silently.** `confirm_discard` returns true when
+  there is no prompt installed. `use_dialogs()` always installs one and only a test can remove
+  it, so again: a trap, not a bug.
+
 ## 3. What is still wrong, and is not in this directory
 
 ### 3.1 Revalidating the whole model after every edit costs 10-16 ms at 2000 nodes
@@ -164,7 +204,7 @@ Unchanged from the builder's report, and still not either reviewer's directory.
 
 ## 4. The tests
 
-13 cases in `tests/test_robustness.cpp`, in the frame's existing test binary and ctest test.
+14 cases in `tests/test_robustness.cpp`, in the frame's existing test binary and ctest test.
 Three rules they follow:
 
 1. **No wall-clock assertion that can flake.** Timings are printed with `WARN`. What is asserted
@@ -175,8 +215,9 @@ Three rules they follow:
    holds, because the failure mode that matters more than a slow view is a view that quietly
    shows the user less than they built.
 3. **The fixes are demonstrated by the test that used to fail.** 1.1 hung, 1.2 aborted under
-   ASan, 1.3 took seven minutes, 1.5 and 1.6 failed an assertion. The depth in 1.2 is 100 000
-   rather than 20 000 for exactly that reason: 20 000 did not reproduce it.
+   ASan, 1.3 took seven minutes, 1.4 failed its scaling bound by a factor of three, 1.6 and 1.7
+   failed an assertion. The depth in 1.2 is 100 000 rather than 20 000 for exactly that reason:
+   20 000 did not reproduce it.
 
-Leak-free under LeakSanitizer, which is on by default here. The whole frame suite is 30 cases and
-3361 assertions after this work, up from 17 and 259.
+Leak-free under LeakSanitizer, which is on by default here. The whole frame suite is 31 cases and
+3375 assertions after this work, up from 17 and 259.
