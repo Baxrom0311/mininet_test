@@ -153,6 +153,33 @@ TEST_CASE("geometry over a model whose references are broken") {
     CHECK(sel.size() == 1);
 }
 
+TEST_CASE("saving a document the validator complains about is refused, not written") {
+    // Ctrl+S on a half-built model has to end in a complaint. Writing the file anyway would
+    // leave a `.nlm` the loader refuses - an afternoon's work in a file nothing can open - and
+    // reporting success without writing would be worse still.
+    Document doc(sample());
+    const std::string path = scratch("save_invalid.nlm");
+    REQUIRE(doc.save_as(path).has_value());
+    CHECK_FALSE(doc.modified());
+
+    REQUIRE(doc.run(std::make_unique<AddNode>("later", "no_such_node_model", 1.0, 1.0)) ==
+            EditError::Ok);
+    CHECK_FALSE(doc.validity().valid);
+    const auto saved = doc.save();
+    CHECK_FALSE(saved.has_value());
+    CHECK_FALSE(saved.error().message.empty());
+    CHECK(doc.modified());  // it did NOT become clean
+    // And what is on disk is still the last thing that was valid.
+    auto back = Document::open(path);
+    REQUIRE(back.has_value());
+    CHECK(back->model() == sample());
+
+    // Undoing back to a valid document makes the save work.
+    REQUIRE(doc.undo());
+    CHECK(doc.save().has_value());
+    CHECK_FALSE(doc.modified());
+}
+
 TEST_CASE("the two answers to 'what is a node drawn as' agree") {
     // `representative_in` walks the parent chain for one node; the scope queries resolve every
     // node through an index instead, because doing it per link was nodes x links. Two paths to
