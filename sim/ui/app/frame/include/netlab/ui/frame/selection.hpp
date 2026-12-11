@@ -10,6 +10,9 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
+
+#include "netlab/model/model.hpp"
 
 namespace netlab::ui::frame {
 
@@ -32,5 +35,18 @@ struct Selection {
     bool operator==(const Selection&) const = default;
     bool empty() const { return kind == Kind::None; }
 };
+
+// Turns a validator complaint's path - `model::Error::path`, which reads "nodes[12].x" or
+// "links[3].attrs[0].value" - into the object it is about.
+//
+// This is the bridge between "the model is invalid" and "THAT one is the problem": the status
+// area has only a path, and an editor can only highlight an object. The path is positional, so
+// it is resolved against the model it came from, right away, and turned into a name - see 2.1
+// for why a selection carries names and not indices.
+//
+// An empty selection means the path does not name a node, link or subnet: the complaint is
+// about something with no place on a canvas (a node model's interface, a scenario, the document
+// itself), or the index is past the end of a model that has since been edited.
+Selection object_at_path(const model::Model& m, std::string_view path);
 
 }  // namespace netlab::ui::frame

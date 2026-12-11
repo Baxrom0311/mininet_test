@@ -9,6 +9,8 @@
 #include <QVariant>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "netlab/ui/commands.hpp"
@@ -82,14 +84,25 @@ void OutlineEditor::rebuild() {
         tag(item, Selection::Kind::Subnet, m.subnets[i].name);
         subnet_items[i] = item;
     }
+    // By name, because the alternative is a scan of the subnet list per subnet and then per
+    // node - and this is the editor the next four authors will copy. It is only ever looked up,
+    // never iterated, so it cannot put an order into anything (sim/CONTRACT.md).
+    std::unordered_map<std::string_view, QTreeWidgetItem*> by_subnet;
+    by_subnet.reserve(m.subnets.size() * 2);
     for (std::size_t i = 0; i < m.subnets.size(); ++i) {
-        const std::string& parent = m.subnets[i].parent;
-        QTreeWidgetItem* under = nullptr;
-        if (!parent.empty()) {
-            for (std::size_t j = 0; j < m.subnets.size(); ++j) {
-                if (m.subnets[j].name == parent && j != i) { under = subnet_items[j]; break; }
-            }
-        }
+        by_subnet.emplace(std::string_view(m.subnets[i].name), subnet_items[i]);
+    }
+    auto subnet_item = [&by_subnet](const std::string& name) -> QTreeWidgetItem* {
+        if (name.empty()) return nullptr;
+        const auto it = by_subnet.find(std::string_view(name));
+        return it == by_subnet.end() ? nullptr : it->second;
+    };
+
+    for (std::size_t i = 0; i < m.subnets.size(); ++i) {
+        QTreeWidgetItem* under = subnet_item(m.subnets[i].parent);
+        // A subnet that is its own parent is an invalid document, and `addChild` on itself would
+        // be worse than invalid.
+        if (under == subnet_items[i]) under = nullptr;
         // A subnet whose parent is missing is an invalid document, which the status area is
         // already saying; it is shown at the top level rather than dropped.
         if (under != nullptr) {
@@ -104,10 +117,7 @@ void OutlineEditor::rebuild() {
         item->setText(0, QString::fromStdString(n.name));
         item->setText(1, QString::fromStdString(n.node_model));
         tag(item, Selection::Kind::Node, n.name);
-        QTreeWidgetItem* under = nullptr;
-        for (std::size_t j = 0; j < m.subnets.size(); ++j) {
-            if (m.subnets[j].name == n.subnet) { under = subnet_items[j]; break; }
-        }
+        QTreeWidgetItem* under = subnet_item(n.subnet);
         if (under != nullptr) {
             under->addChild(item);
         } else {
@@ -124,6 +134,10 @@ void OutlineEditor::rebuild() {
         tag(item, Selection::Kind::Link, l.name);
     }
     tree_->expandAll();
+    // The object column holds names of any length and a link's row is the longest thing in it;
+    // left to Qt's default width it elides to "link_1: wkst...", which was visible the first
+    // time the window was rendered.
+    tree_->resizeColumnToContents(0);
 
     rebuilding_ = false;
     if (!keep.empty() && select(keep)) return;

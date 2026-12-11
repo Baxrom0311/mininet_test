@@ -216,9 +216,14 @@ TEST_CASE("the title shows the document and whether it has been changed", "[ui][
 
     // Save As through the action, with the chooser answering for the dialog.
     answers.save_path = path;
+    probe->scopes.clear();
     window.action(MainWindow::Action::SaveAs)->trigger();
     CHECK(answers.errors == 0);
     CHECK(window.windowTitle() == "net.nlm - NetLab");
+    // A save changes no model data, and an editor is told exactly that rather than being made
+    // to rebuild: it is the one notification almost every editor ignores.
+    REQUIRE(probe->scopes.size() == 1);
+    CHECK(probe->scopes.front() == ChangeScope::Metadata);
     CHECK_FALSE(host.document().modified());
     // And what was written is a model the loader accepts, with the edit in it.
     const std::expected<model::Model, model::Error> back = model::load_file(path.toStdString());
@@ -391,7 +396,9 @@ TEST_CASE("the status area carries the validator's verdict and never a dialog", 
                 "n1", std::numeric_limits<double>::quiet_NaN(), 0.0)) == ui::EditError::Ok);
     CHECK_FALSE(host.validity().valid);
     CHECK(window.validity_text().startsWith("Invalid: "));
-    CHECK(window.validity_text().contains("nodes[0]"));
+    // The user named that node; "nodes[0]" is what the validator calls it, and belongs in the
+    // tooltip rather than in the line a person reads.
+    CHECK(window.validity_text().endsWith("at node 'n1'"));
     // Not one dialog about it.
     CHECK(answers.errors == 0);
     CHECK(answers.prompts == 0);
@@ -495,4 +502,42 @@ TEST_CASE("the outline shows the document's containment and keeps its selection"
     outline->delete_action()->trigger();
     CHECK(outline->selection().empty());
     CHECK(window.inspector()->target().empty());
+}
+
+TEST_CASE("a validator path resolves to the object it is about, or to nothing", "[ui][frame]") {
+    model::Model m = net();
+    model::Subnet s;
+    s.name = "campus";
+    m.subnets.push_back(s);
+
+    using netlab::ui::frame::object_at_path;
+    CHECK(object_at_path(m, "nodes[0].x") == node_sel("n1"));
+    CHECK(object_at_path(m, "nodes[2]") == node_sel("n3"));
+    CHECK(object_at_path(m, "links[0].attrs[1].value").kind == Selection::Kind::Link);
+    CHECK(object_at_path(m, "links[0].attrs[1].value").object == "l1");
+    CHECK(object_at_path(m, "subnets[0]").kind == Selection::Kind::Subnet);
+    CHECK(object_at_path(m, "subnets[0]").object == "campus");
+
+    // Nothing on a canvas: the complaint is about a model's interface, not an object.
+    CHECK(object_at_path(m, "node_models[0].modules[1].kind").empty());
+    CHECK(object_at_path(m, "scenarios[0].seed").empty());
+    CHECK(object_at_path(m, "name").empty());
+
+    // An index the model no longer has - the path is positional and the document has moved on -
+    // resolves to nothing rather than to whatever is at that position now.
+    CHECK(object_at_path(m, "nodes[3]").empty());
+    CHECK(object_at_path(m, "nodes[99999]").empty());
+
+    // Malformed, including the two that an unchecked parse would get wrong: a negative index
+    // and one too large for the type.
+    CHECK(object_at_path(m, "").empty());
+    CHECK(object_at_path(m, "nodes").empty());
+    CHECK(object_at_path(m, "nodes[").empty());
+    CHECK(object_at_path(m, "nodes[]").empty());
+    CHECK(object_at_path(m, "nodes[0").empty());
+    CHECK(object_at_path(m, "nodes[x]").empty());
+    CHECK(object_at_path(m, "nodes[-1]").empty());
+    CHECK(object_at_path(m, "nodes[99999999999999999999999999]").empty());
+    CHECK(object_at_path(m, "[0]").empty());
+    CHECK(object_at_path(m, "nodes[1x]").empty());
 }

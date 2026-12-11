@@ -22,6 +22,7 @@ add_library(netlab_ui_frame
   src/inspector.cpp
   src/main_window.cpp
   src/outline.cpp
+  src/selection.cpp
   ${NETLAB_UI_FRAME_HEADERS})
 target_include_directories(netlab_ui_frame PUBLIC include)
 target_link_libraries(netlab_ui_frame

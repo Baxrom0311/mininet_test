@@ -19,6 +19,19 @@ namespace {
 
 constexpr const char* kFileFilter = "NetLab model (*.nlm);;All files (*)";
 
+QString kind_word(Selection::Kind k) {
+    switch (k) {
+        case Selection::Kind::Node: return QStringLiteral("node");
+        case Selection::Kind::Link: return QStringLiteral("link");
+        case Selection::Kind::Subnet: return QStringLiteral("subnet");
+        case Selection::Kind::Module: return QStringLiteral("module");
+        case Selection::Kind::State: return QStringLiteral("state");
+        case Selection::Kind::Field: return QStringLiteral("field");
+        case Selection::Kind::None: break;
+    }
+    return QStringLiteral("object");
+}
+
 }  // namespace
 
 MainWindow::MainWindow(FrameHost& host, QWidget* parent) : QMainWindow(parent), host_(host) {
@@ -46,8 +59,15 @@ MainWindow::MainWindow(FrameHost& host, QWidget* parent) : QMainWindow(parent), 
 
     build_menus();
 
-    // The defaults are the real dialogs. A headless test replaces all four; nothing in the frame
-    // calls a modal dialog by any other route, which is what makes the window drivable at all.
+    use_dialogs();
+
+    host_.set_observer([this](ChangeScope scope) { on_document_changed(scope); });
+    on_document_changed(ChangeScope::Reloaded);
+}
+
+// The defaults are the real dialogs. A headless test replaces all four; nothing in the frame
+// calls a modal dialog by any other route, which is what makes the window drivable at all.
+void MainWindow::use_dialogs() {
     open_chooser_ = [this](const QString& suggested) -> std::optional<QString> {
         const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Open model"),
                                                        suggested, QLatin1String(kFileFilter));
@@ -72,9 +92,6 @@ MainWindow::MainWindow(FrameHost& host, QWidget* parent) : QMainWindow(parent), 
     error_reporter_ = [this](const QString& message) {
         QMessageBox::warning(this, QStringLiteral("NetLab"), message);
     };
-
-    host_.set_observer([this](ChangeScope scope) { on_document_changed(scope); });
-    on_document_changed(ChangeScope::Reloaded);
 }
 
 MainWindow::~MainWindow() {
@@ -196,13 +213,23 @@ void MainWindow::on_document_changed(ChangeScope scope) {
     const Validity& v = host_.validity();
     if (v.valid) {
         validity_label_->setText(QStringLiteral("Model valid"));
+        validity_label_->setToolTip(QString());
         validity_label_->setStyleSheet(QString());
     } else {
-        const QString where = v.object.empty()
-                                  ? QString()
-                                  : QStringLiteral(" at %1").arg(QString::fromStdString(v.object));
+        // The validator's path is positional ("nodes[2].x"), which is the wrong thing to show a
+        // user: they named the node. When it resolves, the object's own name is shown, and the
+        // path stays in the tooltip, where the person debugging the document wants it.
+        const Selection object = object_at_path(host_.model(), v.object);
+        QString where;
+        if (!object.empty()) {
+            where = QStringLiteral(" at %1 '%2'")
+                        .arg(kind_word(object.kind), QString::fromStdString(object.object));
+        } else if (!v.object.empty()) {
+            where = QStringLiteral(" at %1").arg(QString::fromStdString(v.object));
+        }
         validity_label_->setText(
             QStringLiteral("Invalid: %1%2").arg(QString::fromStdString(v.message), where));
+        validity_label_->setToolTip(QString::fromStdString(v.object));
         validity_label_->setStyleSheet(QStringLiteral("color: #a0410a;"));
     }
     const QString path = QString::fromStdString(host_.document().path());

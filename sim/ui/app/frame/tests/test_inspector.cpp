@@ -112,6 +112,21 @@ model::Model sheet_model() {
     }
     m.node_models.push_back(nm);
 
+    // A link model with its own interface: a link's attributes come from a different place in
+    // the model than a node's, and the command carries a different target.
+    model::LinkModel lm;
+    lm.name = "10baseT";
+    lm.rate_bps = 1e7;
+    {
+        model::AttrDef d = attr("cost", model::ValueKind::Int);
+        d.has_range = true;
+        d.min = 1;
+        d.max = 65535;
+        lm.attributes.push_back(d);
+    }
+    lm.attributes.push_back(attr("up", model::ValueKind::Bool));
+    m.link_models.push_back(lm);
+
     model::Node n;
     n.name = "n1";
     n.node_model = "station";
@@ -121,7 +136,34 @@ model::Model sheet_model() {
                       {model::NamedValue{"dest", model::Value::string("10.0.0.0")},
                        model::NamedValue{"metric", model::Value::integer(1)}})})});
     m.nodes.push_back(n);
+
+    model::Node far;
+    far.name = "n2";
+    far.node_model = "station";
+    m.nodes.push_back(far);
+
+    model::Link l;
+    l.name = "l1";
+    l.link_model = "10baseT";
+    l.a = "n1";
+    l.b = "n2";
+    l.attrs.push_back(model::NamedValue{"cost", model::Value::integer(10)});
+    m.links.push_back(l);
     return m;
+}
+
+Selection link(const char* name) {
+    Selection s;
+    s.kind = Selection::Kind::Link;
+    s.object = name;
+    return s;
+}
+
+const model::Value* link_assigned(const model::Model& m, const char* attr_name) {
+    for (const model::NamedValue& nv : m.links.at(0).attrs) {
+        if (nv.name == attr_name) return &nv.value;
+    }
+    return nullptr;
 }
 
 Selection node(const char* name) {
@@ -397,6 +439,21 @@ TEST_CASE("a schema nested past the value depth limit is bounded, not recursed",
     nm.name = "station";
     nm.attributes.push_back(cur);
     m.node_models.push_back(nm);
+    // A link model with its own interface: a link's attributes come from a different place in
+    // the model than a node's, and the command carries a different target.
+    model::LinkModel lm;
+    lm.name = "10baseT";
+    lm.rate_bps = 1e7;
+    {
+        model::AttrDef d = attr("cost", model::ValueKind::Int);
+        d.has_range = true;
+        d.min = 1;
+        d.max = 65535;
+        lm.attributes.push_back(d);
+    }
+    lm.attributes.push_back(attr("up", model::ValueKind::Bool));
+    m.link_models.push_back(lm);
+
     model::Node n;
     n.name = "n1";
     n.node_model = "station";
@@ -411,4 +468,33 @@ TEST_CASE("a schema nested past the value depth limit is bounded, not recursed",
     CHECK(sheet.rows().size() == model::kMaxValueDepth);
     CHECK(sheet.rows().front() == "deep");
     CHECK(sheet.rows().back().count('.') == model::kMaxValueDepth - 1);
+}
+
+TEST_CASE("a link's attributes come from its link model, and the command says so", "[ui][inspector]") {
+    RecordingHost host(sheet_model());
+    REQUIRE(host.validity().valid);
+    AttributeInspector sheet(host);
+    host.after = [&sheet] { sheet.refresh(); };
+    sheet.set_target(link("l1"));
+
+    // A different model object entirely: the link model's interface, not the node model's.
+    CHECK(sheet.rows() == QStringList{QStringLiteral("cost"), QStringLiteral("up")});
+
+    auto* line = qobject_cast<QLineEdit*>(sheet.editor_for("cost"));
+    REQUIRE(line != nullptr);
+    CHECK(line->text() == "10");
+    line->setText("25");
+    line->editingFinished();
+    REQUIRE(host.log == std::vector<std::string>{"set cost on l1"});
+    REQUIRE(link_assigned(host.model(), "cost") != nullptr);
+    CHECK(link_assigned(host.model(), "cost")->i == 25);
+    // And the node of the same document was not touched: the command's target matters.
+    CHECK(assigned(host.model(), "cost") == nullptr);
+    CHECK(host.validity().valid);
+
+    auto* box = qobject_cast<QCheckBox*>(sheet.editor_for("up"));
+    REQUIRE(box != nullptr);
+    box->setChecked(true);
+    REQUIRE(link_assigned(host.model(), "up") != nullptr);
+    CHECK(link_assigned(host.model(), "up")->b);
 }

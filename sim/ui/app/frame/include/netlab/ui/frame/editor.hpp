@@ -18,7 +18,8 @@
 //      you whoever made it, and you never update your own view inside your own handler.
 //   4. `menu_actions()`   - optional. The QActions you want in the menu bar while your tab is
 //      current. You own them (parent them to yourself); the frame only shows them. Return {}
-//      if you have none.
+//      if you have none. The frame asks ONCE, when the editor is added, so build them in your
+//      constructor and change their text or enabled state rather than the list.
 //   5. Report selection with `report_selection(...)`, which emits `selection_changed` only
 //      when the selection really changed. That is what drives the shared attribute inspector,
 //      so an editor that does not report a selection gets no property sheet.
@@ -27,6 +28,11 @@
 // `submit()`; there is no other door. Every change is a `ui::Command` - see
 // `netlab/ui/commands.hpp` for the set that exists, and add new commands to `sim/ui/core`,
 // not here, so that what an edit DOES stays testable without Qt.
+//
+// And do not submit a command from inside `document_changed`: the host announces every edit it
+// accepts, so an edit made from that handler announces itself, and an editor that answers every
+// change with a change of its own does not stop. If a view needs the model normalised, do it in
+// the command, in `sim/ui/core`, where it is tested.
 //
 // WHAT THE FRAME DOES FOR YOU, so that you do not write it again: the window, the tab bar,
 // File open/save/save-as with the modified flag honoured, Edit undo/redo (an editor never

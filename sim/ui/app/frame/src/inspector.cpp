@@ -177,7 +177,10 @@ QString render_value(const Value& v) {
             return QStringLiteral("%1 item%2")
                 .arg(v.items.size())
                 .arg(v.items.size() == 1 ? QString() : QStringLiteral("s"));
-        case ValueKind::Compound: return QStringLiteral("%1 fields").arg(v.fields.size());
+        case ValueKind::Compound:
+            return QStringLiteral("%1 field%2")
+                .arg(v.fields.size())
+                .arg(v.fields.size() == 1 ? QString() : QStringLiteral("s"));
     }
     return {};
 }
@@ -350,6 +353,9 @@ QString AttributeInspector::current_path() const {
 
 void AttributeInspector::refresh() {
     const std::vector<model::AttrDef>* defs = target_defs();
+    // Nothing selected, and nothing was selected: there is no sheet to update, and a canvas drag
+    // sends one of these per mouse move.
+    if (defs == nullptr && target_ == built_target_ && rows_.empty()) return;
     const bool same_shape = target_ == built_target_ && defs != nullptr &&
                             *defs == built_defs_ && !list_shape_changed();
     if (same_shape) {
