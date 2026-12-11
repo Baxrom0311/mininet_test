@@ -29,6 +29,7 @@ add_executable(netlab_ui_canvas_tests
   tests/test_canvas.cpp
   tests/test_canvas_gestures.cpp
   tests/test_canvas_robustness.cpp
+  tests/test_canvas_cost.cpp
   tests/canvas_fixture.hpp)
 target_link_libraries(netlab_ui_canvas_tests
   PRIVATE netlab_ui_canvas netlab_ui_frame netlab_ui_core netlab_warnings Catch2::Catch2)
