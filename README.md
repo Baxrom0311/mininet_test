@@ -26,14 +26,19 @@ Qoidalar [`sim/CONTRACT.md`](sim/CONTRACT.md) da yozilgan va buzilmaydi.
 
 | | |
 |---|---|
-| Modullar | **25** — `core`, `kernel`, `rng`, `results`, `model`, `packet`, `netaddr`, `netmodel`, `process`, `ethernet`, `arp`, `ip`, `udp`, `tcp`, `apps`, `cli`, `validate`, `rtesupport`, `rip`, `ospf`, `bgp`, `eigrp`, `isis`, `mpls`, `multicast` |
-| Kod | ~**210 000** qator C++23 |
-| Testlar | **2348** test holati, **29** `ctest` to'plami |
-| Hujjatlar | [`sim/docs/`](sim/docs/) da **37** spetsifikatsiya |
-| Validatsiya | **11** holat, shundan **8** tasi haqiqiy reference simulyator yugurishlariga qarshi solishtiriladi |
+| Modullar | **28** — `core`, `kernel`, `rng`, `results`, `model`, `packet`, `netaddr`, `netmodel`, `process`, `ethernet`, `arp`, `ip`, `udp`, `tcp`, `apps`, `cli`, `validate`, `rtesupport`, `rip`, `ospf`, `bgp`, `eigrp`, `isis`, `mpls`, `multicast`, `atm`, `framerelay`, `wireless` |
+| Kod | **234 489** qator C++23, 878 faylda |
+| Testlar | **2648** test holati, **32** `ctest` to'plami — hammasi GCC 15 + ASan/UBSan ostida o'tadi |
+| Hujjatlar | [`sim/docs/`](sim/docs/) da **40** spetsifikatsiya |
+| Validatsiya | **11** holat, **hammasi** haqiqiy reference simulyator yugurishlariga qarshi solishtiriladi |
 
-Qurilayotgan: ATM, Frame Relay, wireless (radio quvur liniyasi + 802.11 DCF), so'ng Qt 6 ish stoli
-interfeysi va SDN.
+Qurilayotgan: Qt 6 ish stoli interfeysi, so'ng SDN.
+
+Bitta ochiq arxitektura chokini ham yozib qo'yish kerak: yangi protokol modullari `netlab` CLI
+orqali yetib bo'lmaydi. CLI `netmodel::ProcessBehaviour` modellarini yaratadi, daraxtdagi barcha
+protokol modullari esa `process::Process` FSMlari — va bugun hech bir protokol moduli CLI'ga
+ro'yxatdan o'tmaydi. Bu ATM yoki wireless kamchiligi emas, umumiy chok, va buyruq satridan sahna
+qurish mumkin bo'lishidan oldin hal qilinishi kerak.
 
 ## Arxitektura
 

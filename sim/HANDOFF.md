@@ -66,12 +66,54 @@ Commit messages in this repository carry no attribution trailer and no co-author
 unpushed history was rewritten once to remove them, and `.git/hooks/commit-msg` strips them from
 every future commit, including those made by agents in worktrees of this repository.
 
-## Status (2026-12-10, after wave 4)
-25 modules on `sim/foundation`: core, kernel, rng, results, model, packet, netaddr, netmodel,
-process (waves 1-2), ethernet, arp, ip, udp, tcp, apps, cli, validate (wave 3), rtesupport, rip,
-ospf, bgp, eigrp, isis, mpls, multicast (wave 4). ~713k lines of C++, 2269 test cases,
-27 ctest suites, 37 documents in sim/docs (47k lines).
-All 27 suites pass under GCC 15 + ASan/UBSan, Clang 21 + ASan/UBSan and GCC + TSAN.
+## Status (2026-12-11, after wave 5)
+28 modules on `main` (and on `sim/foundation`, which is kept in step with it): core, kernel, rng,
+results, model, packet, netaddr, netmodel, process (waves 1-2), ethernet, arp, ip, udp, tcp,
+apps, cli, validate (wave 3), rtesupport, rip, ospf, bgp, eigrp, isis, mpls, multicast (wave 4),
+atm, framerelay, wireless (wave 5). 234 489 lines of C++ and headers in 878 files, 2648 test
+cases, 32 ctest suites, 40 documents in sim/docs.
+All 32 suites pass under GCC 15 + ASan/UBSan on the merged trunk. Each wave-5 module was also run
+by its own reviewers under Clang 21 + ASan/UBSan and GCC + TSAN on their branches; those two
+toolchains have not been re-run on the merged trunk, and the module documents say so where they
+quote a figure from a branch measurement.
+
+### Wave 5 (2026-12-11): atm, framerelay, wireless
+Nine agents: one builder and two independent adversarial reviewers per module, one reading for
+reference fidelity and one for determinism, concurrency and cost. The reviewers found 86 defects
+between them and fixed 57. Each module is self-contained - its own directory under sim/modules
+and one document - so the three builders made no shared-file edits at all.
+
+The method's result worth recording: **the two reviewers of a module arrived at the same defect,
+independently, six times** - once in framerelay, four times in atm, twice in wireless - and
+twice their fixes corrected each other when merged:
+
+- framerelay: both found the Tc measurement interval being closed twice when a frame and the Tc
+  timer land on the same picosecond. The determinism review's fix was taken (it adds a one-shot
+  guard on the boundary), but its OTHER branch was wrong, and the fidelity review's own test
+  caught it on the merged tree: an early, off-lattice timer moved the anchor into the future and
+  skipped the real boundary ahead. Neither review alone would have found that.
+- atm: both found that the connection lookup delay was never charged to a cell - `lookup_delay`
+  had been a tested getter since the module was written while a switch configured
+  `vc_lookup=6us` behaved exactly like one configured with zero. The determinism review's fix was
+  taken because it saw that a cheap VP lookup started later can finish BEFORE an expensive VC
+  lookup started earlier, so the n-th lookup interrupt need not belong to the n-th cell. Its
+  `[[nodiscard]]` on `AtmBuilder::connect` then broke five setup calls in the fidelity review's
+  own tests, which now assert the result rather than discard it.
+- wireless: both found `wrap_azimuth` subtracting 360 in a loop - about 2.8 million iterations
+  for a boresight of 1e9 degrees and non-terminating at 1e300, with nothing anywhere validating
+  an orientation. And both found the same RNG key-space collision, from different directions.
+
+The wireless fidelity reviewer's sentence about what it found is the one to keep in mind for
+every module here: five of its six behavioural defects "were invisible precisely because the
+module's own tests measured its own counters rather than what the reference reports".
+
+Two pieces of the wave-5 task are NOT delivered, and both are one gap rather than three:
+`netlab` CLI integration and `netmodel` node/link types for the new modules. The CLI instantiates
+`netmodel::ProcessBehaviour` models while every protocol module in this tree is a
+`process::Process` FSM, and no protocol module registers with the CLI today. It is an
+architectural seam, not an ATM, Frame Relay or wireless omission, and it is the first thing to
+settle before a scenario can be built from the command line. `sim/docs/atm.md` section 16 states
+it as items 8 and 9.
 
 Wave 4 ran 56 agents: 8 spec writers, 8 independent fact-checkers (201 corrections to the specs
 before a line of code was written), then builder + 3 adversarial reviewers + fixer per module
