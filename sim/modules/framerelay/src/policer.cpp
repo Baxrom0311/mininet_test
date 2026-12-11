@@ -65,10 +65,15 @@ void Policer::advance_to(SimTime now, bool count_efficient) {
     const std::int64_t elapsed = now.ps() - interval_start_.ps();
     const std::int64_t k = elapsed / interval_.ps();
     if (k <= 0) return;
-    last_closed_value_ = counter_;
+    // The total a Tc timer standing at the boundary we cross last would report. k == 1 is the
+    // only case `fr_access` can produce, because it rearms the interval interrupt every interval,
+    // and there it is exactly the interval in progress. k > 1 means a whole interval went by with
+    // neither a frame nor a timer, which only a direct caller can arrange; the bits in the counter
+    // are then older than the interval ending at that boundary, and they are still reported rather
+    // than dropped, because losing a measured bit is worse than dating it one interval late.
+    closed_counter_ = counter_;
     interval_start_ = SimTime::from_ps(interval_start_.ps() + k * interval_.ps());
-    last_closed_at_ = interval_start_;
-    last_closed_valid_ = true;
+    closed_at_ = interval_start_;
     counter_ = 0;
     c_.intervals_closed += static_cast<std::uint64_t>(k);
     if (count_efficient) c_.efficient_intervals += static_cast<std::uint64_t>(k);
@@ -126,27 +131,43 @@ std::uint64_t Policer::close_interval(SimTime now) {
         counter_ = 0;
         return reached;
     }
-    // The lazy path of `offer` already closed the interval that ends at this very instant: a
-    // frame offered at exactly `now` arrived before this self-interrupt. The interval is
-    // already closed and the counter already holds that frame's bits, which belong to the
-    // interval that has just opened. Report what the closed interval reached and leave both
-    // the lattice and the counter alone - moving `interval_start_` forward here would put the
-    // interval in progress in the *future*, so every later boundary would be missed and the
-    // PVC's reported counter and interval would be one interval out for the rest of the run.
-    if (last_closed_valid_ && last_closed_at_ == now && interval_start_ == now) {
-        return last_closed_value_;
+    // A frame offered at this same instant has already carried the lattice across this boundary
+    // and reset the counter: the interval this timer is closing is the one `offer()` closed, and
+    // its total is the value `offer()` wiped. Closing it a second time would move `interval_start_`
+    // a whole interval PAST `now`, after which `now` never reaches `next_interval_start()` again -
+    // the lattice would stay ahead of the clock for the rest of the run and every later interval
+    // would be measured against the wrong window. The FSM sees the Tc self interrupt and the
+    // stream interrupt carrying the frame in whichever order the event key gives them, so both
+    // orders have to end here.
+    if (closed_at_ == now && interval_start_ == now) {
+        // `offer()` counted the close as one the efficiency path had to do because no timer had
+        // reached the boundary yet; the timer has now reached it, so it was not an efficiency
+        // close after all. Keeps `efficient_intervals == 0` meaning "the Tc timer did all of it".
+        if (c_.efficient_intervals > 0) c_.efficient_intervals -= 1;
+        // One shot: a boundary is handed back to the timer once. A second close at the same
+        // instant is a caller error, and it must not keep claiming the same interval.
+        closed_at_ = SimTime::max();
+        return closed_counter_;
     }
-    const std::uint64_t reached = counter_;
     // The timer is doing the work the efficiency path would otherwise have to: advance the
     // lattice without counting the intervals as "efficient".
     if (now >= next_interval_start()) {
         advance_to(now, /*count_efficient=*/false);
-    } else {
-        // The timer fired inside the interval in progress. Clear the counter, but keep the
-        // lattice anchored where it is so that the next boundary still falls on it.
-        counter_ = 0;
-        c_.intervals_closed += 1;
+        return closed_counter_;
     }
+    // The timer came EARLY, off the lattice: close the interval in progress and clear the counter,
+    // but leave `interval_start_` where it is, so the real boundary ahead is still seen when the
+    // clock reaches it. Moving the anchor to `next_interval_start()` here - which this line did
+    // when the two reviews of this module were merged - would put the interval in progress in the
+    // FUTURE, since `now` is behind that point by construction in this branch, and then skip the
+    // boundary it names: exactly the pathology the same-instant branch above exists to prevent.
+    // `closed_at_` is deliberately NOT set here - it names a boundary the lattice was carried
+    // across at `now`, and this is not one, so claiming it would let the next on-lattice timer
+    // hand back this stale total instead of its own interval's.
+    // Unreachable from `fr_access`, whose Tc interrupt is always exactly on the lattice.
+    const std::uint64_t reached = counter_;
+    counter_ = 0;
+    c_.intervals_closed += 1;
     return reached;
 }
 

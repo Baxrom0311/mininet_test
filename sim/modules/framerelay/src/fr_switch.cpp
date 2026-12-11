@@ -1,5 +1,6 @@
 #include "netlab/framerelay/fr_switch.hpp"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -179,11 +180,16 @@ bool FrSwitch::congested(std::int32_t port) const {
     return port >= 0 && k < congestion_.size() && congestion_[k];
 }
 
-void FrSwitch::write_congestion(bool congested_now) {
-    // A 0/1 status series. Only a change is written, so the series is a step function rather
-    // than one sample per frame; the reference writes one sample per evaluation, which makes the
-    // sample count depend on the traffic (deviation FR-D5).
+void FrSwitch::write_congestion() {
+    // A 0/1 status series describing THIS SWITCH: 1 while any of its output buffers is congested,
+    // which is what the statistic is registered as. Taking the just-evaluated port's verdict
+    // instead would make a frame bound for a quiet port clear the series while another port was
+    // still over its threshold, turning a step function into a per-frame alternation.
+    //
+    // Only a change is written, so the series stays a step function; the reference writes one
+    // sample per evaluation, which makes the sample count depend on the traffic (deviation FR-D5).
     if (!op_stat_valid(congestion_sh_)) return;
+    const bool congested_now = std::any_of(congestion_.begin(), congestion_.end(), [](bool b) { return b; });
     if (congestion_written_ && last_congestion_ == congested_now) return;
     (void)op_stat_write(congestion_sh_, congested_now ? 1.0 : 0.0);
     congestion_written_ = true;
@@ -219,14 +225,14 @@ void FrSwitch::set_ecn_bits(packet::Packet& frame, std::int32_t in_port, std::in
     if (congested(out_port) && !fecn_of(frame)) {
         set_fecn(frame, true);
         c_.fecn_set += 1;
-        write_congestion(true);
+        write_congestion();
     }
     // Congestion in the direction the frame came from: tell the sender, by riding on a frame
     // that is already travelling that way (BECN). Nothing is generated for this.
     if (congested(in_port) && !becn_of(frame)) {
         set_becn(frame, true);
         c_.becn_set += 1;
-        write_congestion(true);
+        write_congestion();
     }
 }
 
@@ -240,16 +246,16 @@ std::optional<SwitchDrop> FrSwitch::insert_status(packet::Packet& frame, std::in
     const double enable = cfg_.thresholds.enable_congestion * cap;
 
     if (used >= start_all) {
-        write_congestion(true);
         discard_all_[k] = true;
         discard_de_[k] = true;
         congestion_[k] = true;
+        write_congestion();
         return SwitchDrop::BufferFull;
     }
     if (used >= start_de) {
-        write_congestion(true);
         discard_de_[k] = true;
         congestion_[k] = true;
+        write_congestion();
         if (de_of(frame)) return SwitchDrop::DeEligible;
         if (cfg_.network_action_on_de) {
             set_de(frame, true);
@@ -258,15 +264,18 @@ std::optional<SwitchDrop> FrSwitch::insert_status(packet::Packet& frame, std::in
         return std::nullopt;
     }
     if (used >= enable) {
-        write_congestion(true);
         congestion_[k] = true;
+        write_congestion();
         if (cfg_.network_action_on_de) {
             set_de(frame, true);
             c_.de_set_by_network += 1;
         }
         return std::nullopt;
     }
-    write_congestion(false);
+    // Below `Enable congestion status` on the way UP. It is not an exit from the congested state:
+    // the ladder's exit is `Disable congestion status`, which only the falling edge in
+    // `congestion_param_update` tests, so `congestion_[k]` is left as it stands.
+    write_congestion();
     return std::nullopt;
 }
 
@@ -276,18 +285,16 @@ void FrSwitch::congestion_param_update(std::int32_t port) {
     const double cap = static_cast<double>(cfg_.buffer_capacity_bits);
     const double used = buffer_bits(port);
     if (used < cfg_.thresholds.disable_congestion * cap) {
-        write_congestion(false);
         congestion_[k] = false;
         discard_de_[k] = false;
         discard_all_[k] = false;
+        write_congestion();
         return;
     }
-    // Still congested. The three falling thresholds clear the flags one rung at a time, which is
-    // the only place hysteresis exists in this model - and the flags are never read by the
-    // discard decision, which compares occupancy against the rising thresholds directly. The
-    // flags are kept because the reference keeps them, so a future mechanism that does read them
-    // has them in the right state.
-    write_congestion(true);
+    // Still above `Disable congestion status`: the hysteresis ladder only lowers the discard
+    // states. `congestion_[k]` is left as it stands - a buffer that never rose past `Enable
+    // congestion status` is not congested just because it is above the exit threshold.
+    write_congestion();
     if (used < cfg_.thresholds.stop_discarding_de * cap) {
         discard_de_[k] = false;
         discard_all_[k] = false;

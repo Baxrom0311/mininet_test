@@ -325,6 +325,14 @@ void FrAccess::handle_higher_layer() {
     }
     const std::uint64_t payload_bits = payload.size_bits();
     if (!init_frame(*frame, p.cfg.dlci, std::move(payload), enc, nlpid, pid)) {
+        // The only way this fails is a DLCI that does not fit the field - which includes the
+        // auto-assign value of -1 that a PVC row with no `DLC Identifier` carries. `init_enter`
+        // has already warned about it once; count every frame it costs rather than losing them
+        // where no counter and no statistic can see them.
+        p.c.frames_bad_dlci += 1;
+        rer_destroyed_ += 1;
+        op_sim_error(OPC_SIM_ERROR_DIAGNOSTIC, "fr_access: PVC has no encodable DLCI, frame dropped",
+                     "PVC " + std::to_string(*which) + " DLCI " + std::to_string(p.cfg.dlci));
         (void)op_pk_destroy(*frame);
         return;
     }

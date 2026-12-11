@@ -49,6 +49,11 @@ struct AccessPvcCounters {
     std::uint64_t frames_discarded = 0; // refused by the policer
     std::uint64_t frames_oversize = 0;  // larger than the maximum frame size
     std::uint64_t frames_queue_full = 0;  // refused by the shaping queue
+    // The PVC's DLCI does not fit the 10-bit field, so no frame can be built for it. A PVC row
+    // with no `DLC Identifier` has the reference's auto-assign value of -1 and lands here, and
+    // this module has no signalling to assign a DLCI with (open item 1), so every frame offered
+    // to such a PVC is dropped. Counted rather than silently discarded.
+    std::uint64_t frames_bad_dlci = 0;
     std::uint64_t frames_received = 0;
     std::uint64_t bits_sent = 0;
     std::uint64_t bits_received = 0;
