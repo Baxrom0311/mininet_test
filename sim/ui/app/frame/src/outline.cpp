@@ -98,11 +98,25 @@ void OutlineEditor::rebuild() {
         return it == by_subnet.end() ? nullptr : it->second;
     };
 
+    // True when `maybe` is `item` or is above it in the item tree built so far.
+    auto at_or_above = [](const QTreeWidgetItem* maybe, QTreeWidgetItem* item) {
+        for (const QTreeWidgetItem* p = item; p != nullptr; p = p->parent()) {
+            if (p == maybe) return true;
+        }
+        return false;
+    };
+
     for (std::size_t i = 0; i < m.subnets.size(); ++i) {
         QTreeWidgetItem* under = subnet_item(m.subnets[i].parent);
-        // A subnet that is its own parent is an invalid document, and `addChild` on itself would
-        // be worse than invalid.
-        if (under == subnet_items[i]) under = nullptr;
+        // A parent chain that loops - a subnet that is its own parent, or two that name each
+        // other - is an invalid document, which `model::validate` refuses and `ui::Reparent`
+        // will not make. The frame still shows invalid documents, and this is not a drawing
+        // defect: `QTreeWidgetItem::addChild` does not check for a loop, both items then own
+        // each other with neither reachable from the tree's root, and the walks that follow do
+        // not terminate: measured before this guard existed, this constructor never returned at
+        // all - a view that hangs, not one that draws something strange. Such a subnet is shown
+        // at the top level instead.
+        if (at_or_above(subnet_items[i], under)) under = nullptr;
         // A subnet whose parent is missing is an invalid document, which the status area is
         // already saying; it is shown at the top level rather than dropped.
         if (under != nullptr) {

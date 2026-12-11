@@ -95,10 +95,19 @@ directory, so adding an editor needs **no edit to a shared file**.
 enum class ChangeScope { Edited, Reloaded, Metadata };
 ```
 
-- `Edited` - one command was applied, undone or redone. **The model is the same model**: the
-  names you cached still mean what they meant, so a view can update incrementally.
+- `Edited` - one command was applied, undone or redone. **The model is the same model**, so a view
+  can update incrementally and an index keyed by NAME is still the right kind of index. It is not
+  a promise that every name still resolves: a delete takes names away, and `ui::RenameNode`
+  *moves* one, rewriting the links, overrides and statistic selections that referred to it. An
+  editor that caches a name must therefore look it up again and be willing to find nothing - the
+  outline does exactly that, and drops its selection when what it held has gone. Carrying a
+  selection across a rename would need the command to be able to say what it renamed, which is a
+  change to `ui::Command` in `sim/ui/core` and not something an editor can do for itself.
 - `Reloaded` - the document was replaced (`File > Open`, `File > New`). Everything you cached is
-  rubbish. Rebuild, and expect your selection to have been dropped.
+  rubbish. Rebuild. Your selection has ALREADY been dropped: the frame calls
+  `Editor::forget_selection()` on every editor before it tells any of them, so that an editor
+  which keeps its selection across a rebuild cannot carry a name out of the closed document into
+  the new one and re-select whatever now answers to it.
 - `Metadata` - only the path or the modified flag moved. Almost every editor ignores it; the
   outline editor's handler is `if (scope == Metadata) return;`.
 
@@ -175,7 +184,7 @@ public:
 
 private:
     void rebuild() {
-        for (const model::Node& n : model().nodes) { /* read, never write */ }
+        for (const model::Node& n : model().nodes) { add_a_row(n.name); /* read, never write */ }
     }
 
     void do_the_thing() {
@@ -183,6 +192,8 @@ private:
         if (e != EditError::Ok) { /* say so; the model did not move */ }
         // No rebuild here: the frame calls document_changed on every editor, this one included.
     }
+
+    void add_a_row(const std::string& name) { (void)name; /* your view's own business */ }
 
     void on_user_clicked_something(const std::string& node_name) {
         Selection s;
@@ -230,7 +241,12 @@ What it does:
   set with a single attribute command, and it is why there is no `SetCompoundField`.
 - editability is `model::validate`'s rule and not ours: `check_assignment` refuses an instance
   assignment to an attribute that is `derived` or not `promoted`, so those are shown read-only
-  rather than offered and then refused.
+  rather than offered and then refused. It is the **root** attribute's pair of flags that decides
+  it, for every row of the subtree, because `check_assignment` reads the root's and never
+  descends - a field of a compound carries `promoted = false` by default and that means nothing
+  at all. The two list buttons go by the same flag as the value editors do (`Row::writable`); a
+  nested list is editable exactly when its root attribute is, which is also what the validator
+  will say when the document is saved.
 - `model::kMaxValueDepth` is 32, and the walk is bounded by it. A document nested deeper is one
   the validator has already rejected - but `Document` holds whatever it is given, so the
   inspector still has to show it, and an unbounded walk there is a stack overflow rather than a
@@ -249,7 +265,16 @@ Two decisions that are behaviour, not taste, and that a reviewer should weigh:
   not ideal; the alternative is a document that is invalid because of a widget, and a range is
   the one place the schema has already said what the legal answer is.
 - **text that is not a number of the attribute's type is not an edit at all**: no command is
-  submitted and the widget is put back to what the model says. No dialog.
+  submitted and the widget is put back to what the model says. No dialog. `"nan"`, `"inf"` and
+  `"-inf"` count as "not a number of this type" even though `QString::toDouble` parses them:
+  `model::check_value` requires a double to be finite, so a NaN would enter the document and
+  leave it unsaveable, and a range clamp cannot stop it because every comparison against a NaN is
+  false. Clamping `"inf"` to the declared maximum instead would be storing a number the user did
+  not ask for.
+- **the widget always shows what the document holds.** Text that parses to the value already
+  there (`"007"` for 7, `" 7 "` for 7) submits nothing, and the widget is then put back as well -
+  a sheet left displaying `007` for a document that holds `7` is the same kind of lie as a stale
+  modified flag.
 
 ## 5. The window
 
@@ -289,7 +314,7 @@ equivalent for the frame's own code.
 
 `netlab_ui_frame_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
 first widget), `QT_QPA_PLATFORM=offscreen` set on the ctest test and defaulted in the binary.
-**17 test cases, 259 assertions**, measured by running the binary.
+**27 test cases, 378 assertions**, measured by running the binary.
 
 They drive the frame the way a user does - find the `QAction`, trigger it, look at what the
 document and the widgets then say - rather than calling internal helpers:
@@ -314,6 +339,24 @@ document and the widgets then say - rather than calling internal helpers:
   model rather than the node model and whose command carries the other `SetAttr::Target` - with
   the node of the same name-space checked to be untouched, because a target mix-up would
   otherwise pass every other assertion.
+
+- `test_editor_contract.cpp`: the places where "it works" and "it works correctly" came apart,
+  each test written against a rule this document states and each one a failing test before the
+  fix beside it. A document replaced by one that uses the SAME names leaves no selection behind,
+  and the row the user clicks next reaches the sheet. A list nested in a promoted compound can be
+  grown and shrunk, and one under an attribute that is not promoted offers neither - by the
+  button's enabled state and by the API, with the document still valid afterwards. `"nan"`,
+  `"inf"` and `"-inf"` are not edits. A value edit leaves the widget showing what the document
+  holds, and does not rebuild the sheet under the widget it came from - checked against a
+  document whose assigned value has the wrong KIND for its list attribute, which is the shape
+  that used to force a rebuild on every refresh. The modified flag through a save point in both
+  directions, including an edit made from before it, which discards the branch the save was on.
+  Deleting a node a scenario refers to: invalid, unsaveable, reported in the status area and
+  nowhere else, and undone back to a model that compares equal - every list in its original
+  order. A rename moving a name an editor was told it could cache (item 13 and the note in
+  3.1). And a subnet parented below itself, which used to hang the outline's constructor
+  outright: `QTreeWidgetItem::addChild` does not refuse a loop, and the walks over the item tree
+  that follow do not terminate.
 
 The host in the inspector's tests is eleven lines of test code, which is the point of
 `DocumentHost` being three functions wide and Qt-free: the sheet is exercised with no window, no
@@ -425,3 +468,30 @@ no Qt Charts.
     elided a link's row to `link_1: wkst...` and now sizes to its contents - and one is left:
     the sheet's value column runs to the dock's edge with no margin, which needs an eye on a
     real display rather than a guess at a 1000x620 offscreen render.
+12. **An invalid document cannot be saved at all, and only the status line says why.**
+    `model::write_file` validates before it writes, so `File > Save` on a document the status
+    area is complaining about fails and is reported through the error reporter. That is the right
+    behaviour - half a file is worse - and the Save action is deliberately left enabled, because
+    a user is allowed to try and the message names the object. It is listed here because it is
+    the one case where "a model is allowed to be invalid while it is being built" has a cost that
+    is not visible until the user reaches for Save.
+13. **A delete leaves a scenario pointing at what it deleted.** `ui::DeleteNode` takes the node's
+    links with it and brings them back exactly, but a `Scenario`'s `Override` and `StatSelection`
+    that named the node are left behind, so the document is invalid - and unsaveable, per item
+    12 - until the delete is undone. There is no scenario editor yet, so undo is the only repair.
+    `ui::RenameNode` already rewrites both of those lists, so the asymmetry is an oversight
+    rather than a decision; the fix belongs in `sim/ui/core` beside the rename, where it is
+    testable without Qt. `tests/test_editor_contract.cpp` pins today's behaviour, undo included.
+14. **An assignment the schema does not know cannot be seen or removed.** The sheet's rows come
+    from the node or link model's `attributes`, so an entry in an object's `attrs` that names no
+    attribute of its model has no row. The document is invalid and the status area names the
+    object (`object_at_path` resolves `nodes[0].attrs[0].name` to the node), but there is no row
+    to look at and no way to clear it: `ui::ClearAttr` exists in the command set and nothing in
+    the frame submits one. A document in that state is repairable only by undo. Showing the
+    strays as read-only rows with a clear action is the obvious answer and wants a decision about
+    how they should look before it is written.
+15. **A failed redo is not announced.** `ui::Document::redo` drops a command whose `apply` fails
+    rather than putting it back, and `FrameHost::redo` announces nothing when it returns false,
+    so the Edit menu would keep a Redo item for a command that is no longer there. It needs the
+    model to have moved underneath the stack to happen at all, which nothing in the frame can
+    do - every edit goes through the document - so it is recorded rather than worked around.
