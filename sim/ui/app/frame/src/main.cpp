@@ -12,6 +12,8 @@
 #include "netlab/ui/frame/host.hpp"
 #include "netlab/ui/frame/main_window.hpp"
 #include "netlab/ui/frame/outline.hpp"
+#include "netlab/ui/run/document_file.hpp"
+#include "netlab/ui/run/run_editor.hpp"
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
@@ -33,6 +35,16 @@ int main(int argc, char** argv) {
     // The project canvas first, because it is the editor a user works in; the outline beside it.
     window.add_editor(new netlab::ui::canvas::CanvasEditor(host));
     window.add_editor(new netlab::ui::frame::OutlineEditor(host));
+
+    // The run editor needs the three things about the document's FILE that `DocumentHost`
+    // deliberately does not say, and this is where they come from: the document for the first
+    // two, and the window's own `File > Save` path - dialogs, Save As and error reporting
+    // included - for the third. See sim/ui/app/run/include/netlab/ui/run/document_file.hpp.
+    netlab::ui::run::DocumentFile file;
+    file.path = [&host] { return host.document().path(); };
+    file.modified = [&host] { return host.document().modified(); };
+    file.save = [&window] { return window.do_save(); };
+    window.add_editor(new netlab::ui::run::RunEditor(host, file));
     window.resize(1100, 740);
 
     const QStringList args = parser.positionalArguments();

@@ -36,6 +36,54 @@ EditError check_target(const Model& m, const model::Override& o) {
 
 }  // namespace
 
+// --- AddScenario -------------------------------------------------------------------------
+
+AddScenario::AddScenario(std::string name, std::uint64_t seed, SimTime duration,
+                         std::string description) {
+    sc_.name = std::move(name);
+    sc_.description = std::move(description);
+    sc_.seed = seed;
+    sc_.duration = duration;
+}
+
+std::string AddScenario::describe() const { return "add the scenario " + sc_.name; }
+
+EditError AddScenario::apply(Model& m) {
+    if (EditError e = check_name(sc_.name); e != EditError::Ok) return e;
+    if (sc_.duration.ps() <= 0) return EditError::ValueInvalid;
+    if (find_by_name(m.scenarios, sc_.name) != nullptr) return EditError::NameInUse;
+    m.scenarios.push_back(sc_);
+    return EditError::Ok;
+}
+
+void AddScenario::revert(Model& m) {
+    // The appended scenario is the last one, because `revert` is only ever called while this
+    // command's effects are the most recent on the model; the name is checked anyway, so a
+    // misuse removes nothing rather than removing somebody else's scenario.
+    if (!m.scenarios.empty() && m.scenarios.back().name == sc_.name) m.scenarios.pop_back();
+}
+
+// --- DeleteScenario ----------------------------------------------------------------------
+
+DeleteScenario::DeleteScenario(std::string name) : name_(std::move(name)) {}
+
+std::string DeleteScenario::describe() const { return "delete the scenario " + name_; }
+
+EditError DeleteScenario::apply(Model& m) {
+    const model::Scenario* s = find_by_name(m.scenarios, name_);
+    if (s == nullptr) return EditError::NoSuchObject;
+    index_ = static_cast<std::size_t>(s - m.scenarios.data());
+    removed_ = *s;
+    m.scenarios.erase(m.scenarios.begin() + static_cast<std::ptrdiff_t>(index_));
+    return EditError::Ok;
+}
+
+void DeleteScenario::revert(Model& m) {
+    m.scenarios.insert(
+        m.scenarios.begin() + static_cast<std::ptrdiff_t>(std::min(index_, m.scenarios.size())),
+        removed_);
+}
+
 // --- SetScenarioSeed ---------------------------------------------------------------------
 
 SetScenarioSeed::SetScenarioSeed(std::string scenario, std::uint64_t seed)
@@ -202,6 +250,39 @@ void SetStatSelection::revert(Model& m) {
     } else {
         s->statistics.erase(s->statistics.begin() + static_cast<std::ptrdiff_t>(index_));
     }
+}
+
+// --- DeleteStatSelection -----------------------------------------------------------------
+
+DeleteStatSelection::DeleteStatSelection(std::string scenario, std::string scope, std::string name)
+    : scenario_(std::move(scenario)), scope_(std::move(scope)), name_(std::move(name)) {}
+
+std::string DeleteStatSelection::describe() const {
+    return "stop recording " + name_ + " on " + scope_;
+}
+
+EditError DeleteStatSelection::apply(Model& m) {
+    model::Scenario* s = find_by_name(m.scenarios, scenario_);
+    if (s == nullptr) return EditError::NoSuchObject;
+    auto it = std::find_if(s->statistics.begin(), s->statistics.end(),
+                           [&](const model::StatSelection& x) {
+                               return x.scope == scope_ && x.name == name_;
+                           });
+    if (it == s->statistics.end()) return EditError::NoSuchObject;
+    index_ = static_cast<std::size_t>(it - s->statistics.begin());
+    removed_ = *it;
+    s->statistics.erase(it);
+    return EditError::Ok;
+}
+
+void DeleteStatSelection::revert(Model& m) {
+    model::Scenario* s = find_by_name(m.scenarios, scenario_);
+    if (s == nullptr) return;
+    // At the position it held: `.nlm` is written canonically, so a selection restored to the end
+    // of the list is a document that no longer compares equal to the one it was loaded from.
+    s->statistics.insert(s->statistics.begin() +
+                             static_cast<std::ptrdiff_t>(std::min(index_, s->statistics.size())),
+                         removed_);
 }
 
 }  // namespace netlab::ui

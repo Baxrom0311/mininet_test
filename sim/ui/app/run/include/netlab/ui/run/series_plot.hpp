@@ -1,0 +1,73 @@
+// A sample series, painted.
+//
+// NO QT CHARTS. Qt Charts is GPL v3, and this project links Qt under LGPL v3 and may not take a
+// GPL component (sim/CONTRACT.md, and sim/docs/ui-frame.md 7 says it again for the app layer).
+// So this is a `QWidget` with a `paintEvent`, which is also all a line through a series needs.
+//
+// It is the third thing the results viewer shows and the least important: the TABLE and the
+// SUMMARY are what have to be right, and they are built from `validate::reduce` over the whole
+// loaded series. The plot is a picture OF that series and says nothing the numbers do not - in
+// particular it reduces nothing. What it does do is decimate: a series with more samples than
+// the widget has pixel columns is drawn as one vertical segment per column, from the smallest
+// value in that column to the largest, so a spike one sample wide is still visible instead of
+// being averaged away or skipped by a stride.
+//
+// LIFETIME, which is this class's one trap: it holds a POINTER to the series rather than a copy,
+// because a copy of two million samples per repaint is not something to do to a desktop tool.
+// The owner must call `set_series(nullptr)` BEFORE the vector it points at is replaced or
+// destroyed. `ResultsView` does exactly that, and the rule is the same one `sim/docs/ui-core.md`
+// 9.4 states for the model: an editor holds nothing into a container across a change to it.
+#pragma once
+
+#include <QString>
+#include <QWidget>
+#include <cstddef>
+#include <vector>
+
+#include "netlab/validate/reduction.hpp"
+
+class QPaintEvent;
+
+namespace netlab::ui::run {
+
+class SeriesPlot final : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit SeriesPlot(QWidget* parent = nullptr);
+
+    // `samples` must outlive the next call, and the caller must pass `nullptr` before the vector
+    // moves, is cleared or goes away. The label is what the plot writes above itself.
+    void set_series(const std::vector<validate::Sample>* samples, QString label = {});
+
+    // How many of the loaded samples could not be drawn because their value is not finite. A
+    // statistic whose model wrote a NaN is a statistic a user needs to be told about, and a NaN
+    // reaching a pixel coordinate is undefined behaviour rather than a wrong picture.
+    std::size_t non_finite() const { return non_finite_; }
+    // What the widget would say if it were read instead of looked at: the label, the value range
+    // and the time range, or why there is nothing to draw. The headless tests read this.
+    QString description() const;
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+
+private:
+    // One pixel column: the smallest and the largest value of the samples that fall in it.
+    struct Column {
+        double lo = 0, hi = 0;
+        bool used = false;
+    };
+    void rebuild(int columns);
+
+    const std::vector<validate::Sample>* samples_ = nullptr;
+    QString label_;
+    std::vector<Column> columns_;
+    std::size_t built_for_size_ = 0;  // samples_->size() the envelope was built from
+    int built_for_columns_ = 0;
+    std::size_t non_finite_ = 0;
+    double v_lo_ = 0, v_hi_ = 0;
+    double t_lo_s_ = 0, t_hi_s_ = 0;
+    bool have_range_ = false;
+};
+
+}  // namespace netlab::ui::run
