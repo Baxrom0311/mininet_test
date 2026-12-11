@@ -27,12 +27,14 @@ Qoidalar [`sim/CONTRACT.md`](sim/CONTRACT.md) da yozilgan va buzilmaydi.
 | | |
 |---|---|
 | Modullar | **28** — `core`, `kernel`, `rng`, `results`, `model`, `packet`, `netaddr`, `netmodel`, `process`, `ethernet`, `arp`, `ip`, `udp`, `tcp`, `apps`, `cli`, `validate`, `rtesupport`, `rip`, `ospf`, `bgp`, `eigrp`, `isis`, `mpls`, `multicast`, `atm`, `framerelay`, `wireless` |
-| Kod | **234 489** qator C++23, 878 faylda |
-| Testlar | **2648** test holati, **32** `ctest` to'plami — hammasi GCC 15 + ASan/UBSan ostida o'tadi |
-| Hujjatlar | [`sim/docs/`](sim/docs/) da **40** spetsifikatsiya |
+| Interfeys | **2** Qt'siz/Qt qatlami — `sim/ui/core` (tahrirlash qoidalari, Qt'siz) va `sim/ui/app/frame` (Qt 6 oynasi) |
+| Kod | **248 714** qator C++23, 935 faylda |
+| Testlar | **2814** test holati, **34** `ctest` to'plami — hammasi GCC 15 + ASan/UBSan ostida o'tadi |
+| Hujjatlar | [`sim/docs/`](sim/docs/) da **44** spetsifikatsiya |
 | Validatsiya | **11** holat, **hammasi** haqiqiy reference simulyator yugurishlariga qarshi solishtiriladi |
 
-Qurilayotgan: Qt 6 ish stoli interfeysi, so'ng SDN.
+Qurilayotgan: Qt 6 ish stoli interfeysining muharrirlari (loyiha kanvasi, yugurish va natijalar),
+so'ng SDN. Interfeysning poydevori — tahrirlash qatlami va oyna ramkasi — tayyor va `main`da.
 
 Bitta ochiq arxitektura chokini ham yozib qo'yish kerak: yangi protokol modullari `netlab` CLI
 orqali yetib bo'lmaydi. CLI `netmodel::ProcessBehaviour` modellarini yaratadi, daraxtdagi barcha
