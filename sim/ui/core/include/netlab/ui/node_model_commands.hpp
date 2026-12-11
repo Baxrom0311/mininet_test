@@ -134,7 +134,7 @@ private:
 //   * a statwire without both statistic names, or a stream with    -> ValueInvalid
 //     either of them
 //   * a second stream out of an output index that is already wired -> InUse
-//     (`Network::connect_stream` reports Duplicate for it, so a model that holds two is a
+//     (`Network::add_stream` reports Errc::Duplicate for it, so a model that holds two is a
 //     model that cannot be instantiated; the destination index is NOT exclusive, because the
 //     engine accepts several streams arriving on one input index)
 class Connect final : public Command {

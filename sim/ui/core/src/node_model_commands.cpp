@@ -41,8 +41,9 @@ EditError check_connection(const model::NodeModel& nm, const model::Connection& 
         if (c.src_index < 0 || c.src_index > kMaxStreamIndex) return EditError::IndexOutOfRange;
         if (c.dst_index < 0 || c.dst_index > kMaxStreamIndex) return EditError::IndexOutOfRange;
         if (!can_source_stream(src->kind) || !can_sink_stream(dst->kind)) return EditError::KindInvalid;
-        // One output stream feeds exactly one input stream. `Network::connect_stream` refuses the
-        // second with Duplicate, so a node model holding two is one that cannot be instantiated.
+        // One output stream feeds exactly one input stream. `Network::add_stream` refuses the
+        // second with Errc::Duplicate ("output stream N of <module> already connected"), so a
+        // node model holding two is one that cannot be instantiated.
         for (const model::Connection& other : nm.connections) {
             if (other.kind != model::ConnKind::Stream) continue;
             if (other.src_module == c.src_module && other.src_index == c.src_index) {
