@@ -11,8 +11,9 @@ what is not done.
 
 The layering is `sim/docs/spec-ui.md` section 2 and is not negotiable here: `sim/ui/core` is
 Qt-free and holds the rules, `sim/ui/app` is Qt 6 Widgets, and nothing under `sim/modules/` ever
-sees either. The whole tree configures, builds and passes its tests with Qt absent
-(`-DNETLAB_BUILD_UI=OFF`, the default).
+sees either. With `-DNETLAB_BUILD_UI=OFF`, which is the default, `sim/ui/app` is not added to
+the build at all and Qt is never looked for - measured, in a clean build directory: see 6.1 for
+exactly what was run there, which is not the whole suite.
 
 ## 1. What the frame owns, and what an editor owns
 
@@ -273,8 +274,10 @@ cases.
 - Clang 21, same options, separate build directory: `netlab_ui_frame`, `netlab-studio` and both
   UI test binaries build with no warning, and `netlab_ui_core_tests` and
   `netlab_ui_frame_tests` pass.
-- `-DNETLAB_BUILD_UI=OFF` (the default): configures without looking for Qt at all - `ui/app` is
-  not added, so there is no Qt in the configure log - builds, and `netlab_ui_core_tests` passes.
+- `-DNETLAB_BUILD_UI=OFF` (the default), clean build directory: configures without looking for
+  Qt at all - `ui/app` is not added and the configure log contains no mention of Qt - and
+  `netlab_ui_core_tests` builds and passes there. The whole suite was NOT re-run in that
+  directory; it was run in the `UI=ON` one, which is the stricter of the two.
 - Each of the six public headers compiles on its own (`-fsyntax-only` on a translation unit that
   includes nothing else), so an editor author can include the one they need without discovering
   an include order.
