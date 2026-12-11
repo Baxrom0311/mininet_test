@@ -26,6 +26,7 @@ add_executable(netlab_ui_core_tests
   tests/test_node_model_commands.cpp
   tests/test_packet_commands.cpp
   tests/test_palette.cpp
+  tests/test_review_fidelity.cpp
   tests/test_run_driver.cpp
   tests/test_scenario_commands.cpp
   tests/test_selection.cpp)

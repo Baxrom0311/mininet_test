@@ -11,6 +11,16 @@
 
 namespace netlab::ui {
 
+// A scenario override that a delete had to take with it, and where it came back to. Deleting a
+// node or a link leaves every override that names it dangling, and `model::validate` rejects
+// those ("unknown node", "unknown link"), so the delete owns them the same way it owns the links
+// that ended on the node.
+struct RemovedOverride {
+    std::size_t scenario = 0;
+    std::size_t index = 0;
+    model::Override removed;
+};
+
 // --- nodes -------------------------------------------------------------------------------
 
 class AddNode final : public Command {
@@ -39,6 +49,11 @@ public:
     // the user what a delete is about to cost them.
     std::size_t links_removed() const { return links_.size(); }
 
+    // How many scenario overrides went with it. An override that names an object the model no
+    // longer holds is a document the validator REFUSES, so a delete that left them behind would
+    // turn an ordinary edit into an invalid document the user then has to repair by hand.
+    std::size_t overrides_removed() const { return overrides_.size(); }
+
 private:
     std::string name_;
     model::Node node_;
@@ -46,6 +61,9 @@ private:
     // Each removed link with the index it came from, ascending, so revert can put them back by
     // inserting from the front.
     std::vector<std::pair<std::size_t, model::Link>> links_;
+    // The overrides that named this node or one of the links that went with it: the scenario it
+    // was in, the position it held there, and the override itself. Ascending in both indices.
+    std::vector<RemovedOverride> overrides_;
 };
 
 class MoveNode final : public Command {
@@ -81,8 +99,25 @@ public:
     std::size_t statistics_rewritten() const { return stats_; }
 
 private:
+    // Where a reference lived, so that the undo rewrites exactly the places the rename wrote and
+    // nothing else. Matching by name a second time is not the same thing: a reference that
+    // already said `to_` before the rename is legal in a document under construction - a
+    // statistic selection's scope need not name a node at all, and the validator allows a
+    // pattern there - and a name-matching undo would point it at the old name too.
+    struct LinkRef {
+        std::size_t index = 0;
+        bool second = false;  // the `b` end rather than the `a` end
+    };
+    struct ScenarioRef {
+        std::size_t scenario = 0;
+        std::size_t index = 0;
+    };
+
     std::string from_, to_;
     std::size_t links_ = 0, overrides_ = 0, stats_ = 0;
+    std::vector<LinkRef> link_refs_;
+    std::vector<ScenarioRef> override_refs_;
+    std::vector<ScenarioRef> stat_refs_;
 };
 
 // --- links -------------------------------------------------------------------------------
@@ -105,10 +140,13 @@ public:
     EditError apply(model::Model& m) override;
     void revert(model::Model& m) override;
 
+    std::size_t overrides_removed() const { return overrides_.size(); }
+
 private:
     std::string name_;
     model::Link link_;
     std::size_t index_ = 0;
+    std::vector<RemovedOverride> overrides_;
 };
 
 // --- subnets -----------------------------------------------------------------------------

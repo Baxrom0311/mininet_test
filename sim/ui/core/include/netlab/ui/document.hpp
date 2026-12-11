@@ -30,7 +30,11 @@ struct Validity {
 
 class Document {
 public:
-    Document() = default;
+    // An empty document, which is NOT a valid one: `model::validate` requires a model name, so
+    // `validity()` says so from the start rather than from the first edit. A default-constructed
+    // document that called itself valid was a flag that lied for exactly as long as the user had
+    // not touched anything - the one moment they are most likely to believe it.
+    Document();
     explicit Document(model::Model m, std::string path = {});
 
     const model::Model& model() const { return model_; }

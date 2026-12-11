@@ -4,6 +4,8 @@
 
 namespace netlab::ui {
 
+Document::Document() { revalidate(); }
+
 Document::Document(model::Model m, std::string path)
     : model_(std::move(m)), path_(std::move(path)) {
     revalidate();
@@ -68,6 +70,11 @@ bool Document::redo() {
     // If it somehow does not, the stack would be lying about what the model holds, so the
     // command is dropped rather than pushed back onto the done stack.
     if (c->apply(model_) != EditError::Ok) {
+        // The whole redo stack goes, not just this command. The commands still on it were
+        // recorded AFTER this one, so re-applying any of them now would put the model through a
+        // history it never had - and a stack that is wrong about what the model holds is worse
+        // than a Redo menu item that has gone grey.
+        undone_.clear();
         revalidate();
         return false;
     }

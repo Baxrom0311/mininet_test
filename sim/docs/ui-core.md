@@ -78,16 +78,47 @@ promoted; a node model is wired up over several minutes. So validation is contin
 document is allowed to be invalid while it is being built. Refusing those edits would make the
 tool unusable; reporting them is the whole of section 3.2 of the specification.
 
-The two places where this layer refuses something the *loader* would accept are deliberate, and
-both are the engine's rule rather than taste:
+Where this layer refuses something the *loader* would accept, it is the engine's rule rather
+than taste. Note that the loader cannot see inside a `state_table` at all - it is an opaque
+`Value` tree to `model::validate` - so every refusal in `fsm_commands.hpp` is in this category by
+construction; the three worth naming are:
 
 * **A second stream out of one output index** (`Connect` → `InUse`).
-  `netmodel`'s `Network::connect_stream` reports `Errc::Duplicate` for it, so a node model
+  `netmodel`'s `Network::add_stream` reports `Errc::Duplicate` for it, so a node model
   holding two cannot be instantiated — and the loader's validator does not catch it. A
   destination index is *not* exclusive, because the engine accepts several streams arriving on
   one input index, and this layer accepts what the engine accepts.
 * **Deleting the state a machine starts in** (`DeleteState` → `InUse`) while other states
   remain. The alternative is choosing a new initial state on the user's behalf.
+* **A second `default` transition out of one state** (`AddTransition`,
+  `SetTransitionCondition` → `DuplicateDefault`). `FsmEngine::compile` refuses exactly this
+  ("state '<s>' has two defaults"), so the second one would make the machine uncompilable while
+  looking like an ordinary edit in a numbered list.
+
+### 2.1.1 What a delete owns, and what a rename remembers
+
+Two rules that are not obvious from any single command, and that a review of this layer found
+broken:
+
+**A delete owns every reference that would otherwise dangle, not only the obvious one.** A node
+is referred to by the links that end on it *and* by the scenario overrides that target it; a
+link is referred to by overrides too. `model::validate` refuses an override of an object the
+model does not hold ("unknown node", "unknown link"), so a delete that took the links and left
+the overrides turned one ordinary edit into an invalid document whose only repair was to find
+the override by hand, in a scenario the user may never have opened. `DeleteNode` therefore
+sweeps the overrides of the node *and* of every link it takes with it, in one pass per scenario
+so that the recorded positions are positions in the list as it was, and `overrides_removed()`
+reports the cost. Statistic selections are deliberately NOT swept: a selection's `scope` is a
+pattern, the format allows one that names nothing, and a dangling scope is valid and harmless.
+
+**A rename undoes the references it wrote, not the ones that match its new name.** `RenameNode`
+records the position of every reference it rewrote - link end, override, statistic scope - and
+the undo rewrites exactly those. Matching by name a second time is a different operation: a
+document may legitimately already hold a reference that says the new name (a statistic scope
+need not name a node at all, and an override naming a node that is not there is a state an
+editor passes through), and a name-matching undo captured it too and pointed it at the old
+object. That is silent data loss in the one place it matters most, because an override carries
+the value a scenario runs with.
 
 ### 2.2 The catalogue
 
@@ -95,8 +126,8 @@ Project editor (`commands.hpp`, written in the first commit of this layer):
 
 | command | what it touches | note |
 |---|---|---|
-| `AddNode`, `DeleteNode`, `MoveNode`, `RenameNode` | `Model::nodes` | `DeleteNode` takes the links that end on the node and restores them at their positions; `MoveNode::merge` collapses a drag into one undo entry; `RenameNode` follows into links, overrides and statistic scopes |
-| `AddLink`, `DeleteLink` | `Model::links` | |
+| `AddNode`, `DeleteNode`, `MoveNode`, `RenameNode` | `Model::nodes` | `DeleteNode` takes the links that end on the node, and the scenario overrides that name the node or any of those links, and restores all of them at their positions; `MoveNode::merge` can collapse a drag into one undo entry, but the document does not call it (see section 8); `RenameNode` follows into links, overrides and statistic scopes |
+| `AddLink`, `DeleteLink` | `Model::links` | `DeleteLink` takes the scenario overrides that name the link |
 | `AddSubnet`, `Reparent` | `Model::subnets`, the `subnet`/`parent` of what moves | `Reparent` walks the parent chain, so a subnet cannot be moved below itself |
 | `SetAttr`, `ClearAttr` | the `attrs` of a node or a link | |
 
@@ -107,7 +138,7 @@ Node editor (`node_model_commands.hpp`):
 | `AddModule` | a taken name; a processor with no process model; a transmitter/receiver/sink with one; a process model that is not in the document |
 | `DeleteModule` | — it cascades: the connections that end on the module go with it, and every link endpoint that named the module is cleared (the link stays, because a link with no named port is valid and a link naming a module that is gone is not). `connections_removed()` and `endpoints_cleared()` say what it cost; all of it comes back on revert |
 | `RenameModule` | a taken name — and it follows into the connections *and* into the `a_module`/`b_module` of every link whose node is built from **this** node model, which is tested against a second node model with a module of the same name |
-| `SetModuleKind` | a kind that cannot source or sink the streams already wired to the module, or that cannot hold the process model it already has |
+| `SetModuleKind` | a kind that cannot source or sink the streams already wired to the module, that cannot hold the process model it already has, or — `InUse` — that is not a transmitter or a receiver while a link names the module as its port, which is the only thing `Link::a_module` may be |
 | `SetProcessModel` | an unknown process model; a kind that may not have one; clearing a processor's |
 | `SetModuleAttr` | — the module form of `SetAttr` (a module needs the node model's name as well as its own, which is why it is not another `SetAttr::Target`) |
 | `Connect` | see 2.1; plus statwire rules (both statistic names required, indices must be 0) and stream rules (no statistic names, indices 0..65535) |
@@ -347,7 +378,7 @@ is about what a run produces; this is about when a window repaints.
 
 ## 7. Tests
 
-`netlab_ui_core_tests`, one ctest suite, **93 test cases / 941 assertions** at this revision
+`netlab_ui_core_tests`, one ctest suite, **106 test cases / 1033 assertions** at this revision
 (2.4 s wall under GCC 15 with ASan and UBSan on an idle machine; 2.8 s under Clang 21). `tests/sample.hpp` holds the
 model they edit: lists in an order that is not the order their references are in, two subnets one
 inside the other, a node model with four modules wired in both directions, a packet format that
@@ -361,6 +392,11 @@ Three things the tests check beyond apply/revert/compare-equal:
   after an edit — so "this is the format's rule" is not a comment but an assertion.
 * **The FSM seam is checked against the engine**, by compiling a round-tripped machine and running
   it (section 3).
+* **The awkward edits are checked, in `tests/test_review_fidelity.cpp`**: a delete whose object
+  is referred to from a scenario, a rename onto a name the document already uses somewhere else,
+  an edit that makes the document invalid and the undo that has to get back out of it, a redo
+  that cannot apply, and a state machine whose state and executive names are not C++ identifiers.
+  Each of those cases failed before the change that sits next to it.
 * **The run driver is checked against the real simulator**, not a mock: a run that finishes with
   progress and a results directory, a run that fails with the message the simulator printed and
   its exit code 3, a cancellation, a kill, a second run through the same driver (which must not
@@ -405,7 +441,27 @@ Honestly, and in the order someone will miss them:
    `netlab info` prints), and this layer does not read it yet: `SetStatSelection` takes whatever
    name it is given.
 10. **No clipboard, no grouping, no alignment, no multi-object move.** `MoveNode` moves one node;
-    a drag of a selection is several commands today and should become one.
+    a drag of a selection is several commands today and should become one. `MoveNode::merge`
+    exists but **the document never calls it**, and a caller cannot either: `Document::run` takes
+    ownership of the command, so there is nothing left to merge into, and `merge` changes the
+    command's target position without applying it. Collapsing a drag needs either a
+    `Document::run_merging(...)` or an app-side "hold the gesture, issue one command at the end".
+13. **Nothing refuses a command that changes nothing.** A `MoveNode` to the position the node
+    already holds, a `SetAttr` to the value it already has, a `ReorderField`/`ReorderTransition`
+    with `from == to`: each returns `Ok`, joins the undo stack and marks the document modified.
+    A canvas produces the first of those on every plain click of a node, so the document will
+    claim unsaved changes and offer an undo that does nothing. Fixing it properly means either an
+    `EditError` value for "nothing to do" (which every exhaustive `switch` on `EditError` in the
+    app layer would then have to handle) or a `Command` hook that says whether an apply changed
+    anything; both are decisions for whoever owns the app layer, so this review left them alone.
+14. **The document's validity says nothing about the state machines.** `Document::validity()` is
+    `model::validate`, and to the model format a `state_table` is an opaque `Value` tree. So a
+    machine with a forced loop, a state with no outgoing transition, or a table this build cannot
+    decode at all is a document the status area calls **valid**, while every `FsmCommand` on it
+    returns `ValueInvalid` and the engine refuses it at run time. `decode_fsm` gives a path and a
+    message, so a process editor can report it per process model; nothing makes the document do
+    so, and the engine's structural rules (`FsmEngine::compile`) cannot be reused here because
+    compiling needs a `Binder` full of bound C++ functions that an editor does not have.
 11. **`position_of` for a link is scope-free**, reporting the midpoint between its two *nodes*
     rather than between the objects it is drawn between in the current scope. The hit test uses
     the scope-aware endpoints; a label placed with `position_of` in a scope where one end is a

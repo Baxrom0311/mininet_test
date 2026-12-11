@@ -270,7 +270,7 @@ TEST_CASE("a connection is refused for every reason the engine would refuse it")
         refused(m, c, EditError::IndexOutOfRange);
     }
     SECTION("a second stream out of an output index that is already wired") {
-        // This is the one worth having: `Network::connect_stream` reports Duplicate for it, so a
+        // This is the one worth having: `Network::add_stream` reports Errc::Duplicate for it, so a
         // node model holding two cannot be instantiated - and nothing in the loader's validator
         // catches it, which is exactly why the editor has to.
         ui::Connect c = ui::Connect::stream("station", "proc_queue_2", "proc", 0, "queue", 1);

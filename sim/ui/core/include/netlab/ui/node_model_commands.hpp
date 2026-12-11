@@ -79,6 +79,9 @@ private:
 // cannot carry, this refuses with `KindInvalid` and leaves the user to disconnect first - the
 // one case in this layer where an edit is refused for a reason other than "that object is not
 // there", because the alternative is a kind change that deletes wiring the user cannot see.
+// Refused when the new kind cannot do what the module is already doing: source or sink a stream
+// that is wired to it (the engine's `is_source`/`is_sink` rule), hold the process model it runs,
+// or - `InUse` - stay the port a link names, which only a transmitter or a receiver may be.
 class SetModuleKind final : public Command {
 public:
     SetModuleKind(std::string node_model, std::string module, model::ModuleKind kind);
@@ -134,7 +137,7 @@ private:
 //   * a statwire without both statistic names, or a stream with    -> ValueInvalid
 //     either of them
 //   * a second stream out of an output index that is already wired -> InUse
-//     (`Network::connect_stream` reports Duplicate for it, so a model that holds two is a
+//     (`Network::add_stream` reports Errc::Duplicate for it, so a model that holds two is a
 //     model that cannot be instantiated; the destination index is NOT exclusive, because the
 //     engine accepts several streams arriving on one input index)
 class Connect final : public Command {
