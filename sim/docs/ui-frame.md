@@ -327,7 +327,11 @@ no Qt Charts.
     the menu bar carries File, Edit and the current editor's own menu; the outline shows the
     subnet containment with the node rows inside it; the sheet shows a check box, a ranged int
     with its units in the label, an enum combo, a nested compound and a list element's fields;
-    the status bar reads `Model valid` and `not saved yet`. What is NOT known is anything
+    the status bar reads `Model valid` and `not saved yet`. A second render, of a model made
+    invalid by a `MoveNode` to a non-finite coordinate with the `routes` list row selected,
+    shows `Invalid: coordinates must be finite at nodes[2]` in the status area with no dialog
+    anywhere, and `Add item` live while `Remove item` is not - which is the rule, since the
+    selected row is the list and not one of its elements. What is NOT known is anything
     interactive. One thing the render made obvious was fixed by it - the outline's object column
     elided a link's row to `link_1: wkst...` and now sizes to its contents - and one is left:
     the sheet's value column runs to the dock's edge with no margin, which needs an eye on a
