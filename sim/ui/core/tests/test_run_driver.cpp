@@ -339,3 +339,42 @@ TEST_CASE("the destructor does not leave a simulation running") {
     const ::pid_t left = ::waitpid(-1, &status, WNOHANG);
     CHECK(left <= 0);  // nothing of ours is left to reap
 }
+
+TEST_CASE("the same driver runs twice, and the second run starts clean") {
+    const TempDir dir("twice");
+    const std::string model_path = dir.file("m.nlm");
+    REQUIRE(model::write_file(runnable(1.0), model_path).has_value());
+    RunRequest r;
+    r.exe = simulator();
+    r.model_path = model_path;
+    r.duration = SimTime::from_ms(50);
+    r.progress = true;
+
+    RunProcess run;
+    REQUIRE(run.start(r).has_value());
+    REQUIRE(run.wait(120'000));
+    REQUIRE(run.state() == RunState::Finished);
+    const std::string first = run.output();
+    CHECK_FALSE(first.empty());
+
+    // A second start must not be refused, must not inherit the first run's transcript or
+    // progress, and must not leak the first run's pipe.
+    REQUIRE(run.start(r).has_value());
+    CHECK(run.output().empty());
+    CHECK_FALSE(run.progress().known);
+    REQUIRE(run.wait(120'000));
+    CHECK(run.state() == RunState::Finished);
+    CHECK(run.progress().fraction == 1.0);
+
+    SECTION("and a start while one is going is refused rather than losing the child") {
+        RunRequest slow = r;
+        slow.duration = SimTime::from_seconds(3600.0);
+        RunProcess other;
+        REQUIRE(other.start(slow).has_value());
+        const auto again = other.start(slow);
+        REQUIRE_FALSE(again.has_value());
+        CHECK(other.running());
+        other.cancel(0);
+        REQUIRE(other.wait(120'000));
+    }
+}

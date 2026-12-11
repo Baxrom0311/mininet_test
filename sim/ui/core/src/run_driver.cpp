@@ -156,6 +156,13 @@ std::expected<void, std::string> RunProcess::start(const RunRequest& request) {
     if (request.exe.empty()) return std::unexpected("no simulator binary was given");
     if (request.model_path.empty()) return std::unexpected("no model file was given");
 
+    // A RunProcess may be started again after a run has ended, and the previous run's read end
+    // can still be open - nothing forces a caller to poll until EOF. Closing it here is what
+    // keeps starting ten runs from costing ten file descriptors.
+    if (fd_ >= 0) {
+        ::close(fd_);
+        fd_ = -1;
+    }
     output_.clear();
     pending_.clear();
     progress_ = RunProgress{};

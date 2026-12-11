@@ -82,7 +82,9 @@ public:
     // Only the entries a placement can use.
     std::vector<PaletteEntry> visible() const;
 
-    // The winning entry of that kind and name, or nothing.
+    // The winning entry of that kind and name, or nothing. The pointer is into this palette's
+    // own list and the next `add_library` invalidates it, so it is for looking at, not for
+    // keeping.
     const PaletteEntry* find(PaletteKind kind, const std::string& name) const;
     // The model an entry came out of, for the import that placement needs.
     const model::Model* source_model(const PaletteEntry& e) const;
