@@ -76,6 +76,11 @@ public:
     void set_save_chooser(PathChooser c) { save_chooser_ = std::move(c); }
     void set_save_prompt(SavePrompt p) { save_prompt_ = std::move(p); }
     void set_error_reporter(ErrorReporter r) { error_reporter_ = std::move(r); }
+    // Puts all four back to the real dialogs. `main()` uses it: a file named on the command line
+    // that cannot be opened is a command-line failure, reported on stderr, because a modal
+    // dialog raised before the window is up is one nobody can click - and under an offscreen
+    // platform it is one nobody can click at all.
+    void use_dialogs();
 
     // --- what the window shows, for a test that wants to read it rather than look at it ---
 

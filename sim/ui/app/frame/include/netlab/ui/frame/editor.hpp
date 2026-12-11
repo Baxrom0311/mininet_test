@@ -18,7 +18,8 @@
 //      you whoever made it, and you never update your own view inside your own handler.
 //   4. `menu_actions()`   - optional. The QActions you want in the menu bar while your tab is
 //      current. You own them (parent them to yourself); the frame only shows them. Return {}
-//      if you have none.
+//      if you have none. The frame asks ONCE, when the editor is added, so build them in your
+//      constructor and change their text or enabled state rather than the list.
 //   5. Report selection with `report_selection(...)`, which emits `selection_changed` only
 //      when the selection really changed. That is what drives the shared attribute inspector,
 //      so an editor that does not report a selection gets no property sheet.

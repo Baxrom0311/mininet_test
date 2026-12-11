@@ -33,11 +33,15 @@ int main(int argc, char** argv) {
     window.resize(1100, 740);
 
     const QStringList args = parser.positionalArguments();
-    if (!args.isEmpty() && !window.do_open_path(args.front())) {
-        // The window has already said why; exiting rather than showing an unrelated empty
-        // document is the behaviour a command line expects.
-        std::fputs("netlab-studio: the model could not be opened\n", stderr);
-        return 2;
+    if (!args.isEmpty()) {
+        // Reported on stderr rather than in a dialog: the window is not up yet, and exiting
+        // beats showing an unrelated empty document.
+        window.set_error_reporter([](const QString& message) {
+            std::fprintf(stderr, "netlab-studio: %s\n", message.toLocal8Bit().constData());
+        });
+        const bool opened = window.do_open_path(args.front());
+        window.use_dialogs();
+        if (!opened) return 2;
     }
 
     window.show();

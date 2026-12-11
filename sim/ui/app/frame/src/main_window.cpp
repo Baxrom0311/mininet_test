@@ -46,8 +46,15 @@ MainWindow::MainWindow(FrameHost& host, QWidget* parent) : QMainWindow(parent), 
 
     build_menus();
 
-    // The defaults are the real dialogs. A headless test replaces all four; nothing in the frame
-    // calls a modal dialog by any other route, which is what makes the window drivable at all.
+    use_dialogs();
+
+    host_.set_observer([this](ChangeScope scope) { on_document_changed(scope); });
+    on_document_changed(ChangeScope::Reloaded);
+}
+
+// The defaults are the real dialogs. A headless test replaces all four; nothing in the frame
+// calls a modal dialog by any other route, which is what makes the window drivable at all.
+void MainWindow::use_dialogs() {
     open_chooser_ = [this](const QString& suggested) -> std::optional<QString> {
         const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Open model"),
                                                        suggested, QLatin1String(kFileFilter));
@@ -72,9 +79,6 @@ MainWindow::MainWindow(FrameHost& host, QWidget* parent) : QMainWindow(parent), 
     error_reporter_ = [this](const QString& message) {
         QMessageBox::warning(this, QStringLiteral("NetLab"), message);
     };
-
-    host_.set_observer([this](ChangeScope scope) { on_document_changed(scope); });
-    on_document_changed(ChangeScope::Reloaded);
 }
 
 MainWindow::~MainWindow() {

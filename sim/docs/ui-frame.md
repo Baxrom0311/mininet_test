@@ -82,7 +82,7 @@ directory, so adding an editor needs **no edit to a shared file**.
 |---|---|---|
 | `QString tab_title() const` | must | called often; keep it cheap |
 | `void document_changed(ChangeScope)` | must | see 3.1 |
-| `QList<QAction*> menu_actions() const` | may | the actions to put in the menu bar while your tab is current; you own them, parent them to yourself |
+| `QList<QAction*> menu_actions() const` | may | the actions to put in the menu bar while your tab is current; you own them, parent them to yourself. The frame asks **once**, when your editor is added, so build them in your constructor and change their text or enabled state rather than the list |
 | `QString menu_title() const` | may | defaults to `tab_title()` |
 | `report_selection(const Selection&)` | protected, call it | emits `selection_changed` only when the selection really changed |
 | `host()`, `model()`, `submit()` | protected, use them | section 2 |

@@ -350,6 +350,9 @@ QString AttributeInspector::current_path() const {
 
 void AttributeInspector::refresh() {
     const std::vector<model::AttrDef>* defs = target_defs();
+    // Nothing selected, and nothing was selected: there is no sheet to update, and a canvas drag
+    // sends one of these per mouse move.
+    if (defs == nullptr && target_ == built_target_ && rows_.empty()) return;
     const bool same_shape = target_ == built_target_ && defs != nullptr &&
                             *defs == built_defs_ && !list_shape_changed();
     if (same_shape) {
