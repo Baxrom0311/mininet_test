@@ -18,6 +18,8 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 
 #include "netlab/ui/commands.hpp"
@@ -214,6 +216,17 @@ const T* find_named(const std::vector<T>& v, const std::string& name) {
     return nullptr;
 }
 
+// The same, given the position the name was at when the row was built. A `SetAttr` appends, so
+// the positions of the entries already there do not move and the hint holds; when it does not -
+// a `ClearAttr` erased an earlier one, or the document was replaced - the name check fails and
+// the scan answers. One comparison instead of one scan per row is the difference between linear
+// and quadratic in the size of an attribute interface.
+template <class T>
+const T* find_named_at(const std::vector<T>& v, const std::string& name, std::size_t hint) {
+    if (hint < v.size() && v[hint].name == name) return &v[hint];
+    return find_named(v, name);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -323,9 +336,9 @@ model::Value AttributeInspector::row_value(const Row& row) const {
     const std::vector<model::AttrDef>* defs = target_defs();
     const std::vector<model::NamedValue>* attrs = target_attrs();
     if (defs == nullptr || attrs == nullptr) return Value{};
-    const AttrDef* root_def = find_named(*defs, row.root_attr);
+    const AttrDef* root_def = find_named_at(*defs, row.root.name, row.root.def_at);
     if (root_def == nullptr) return Value{};
-    const NamedValue* assigned = find_named(*attrs, row.root_attr);
+    const NamedValue* assigned = find_named_at(*attrs, row.root.name, row.root.attr_at);
     // Read THROUGH the assignment rather than copying it first. The copy cost one deep copy of
     // the root attribute's whole value per row, which for a list attribute is one copy of the
     // list per element - quadratic, and measurably so: a 20000-element list took seven minutes
@@ -426,13 +439,31 @@ void AttributeInspector::rebuild() {
     }
     built_defs_ = *defs;
 
-    for (const AttrDef& def : *defs) {
+    // Where each assignment sits, looked up once for the whole sheet rather than scanned once
+    // per row. Only ever looked up, never iterated, so it puts no order into anything
+    // (sim/CONTRACT.md).
+    const std::vector<NamedValue>* attrs = target_attrs();
+    std::unordered_map<std::string_view, std::size_t> assigned_at;
+    if (attrs != nullptr) {
+        assigned_at.reserve(attrs->size() * 2);
+        for (std::size_t i = 0; i < attrs->size(); ++i) {
+            assigned_at.emplace(std::string_view((*attrs)[i].name), i);
+        }
+    }
+
+    for (std::size_t i = 0; i < defs->size(); ++i) {
+        const AttrDef& def = (*defs)[i];
         // `model::validate` refuses an instance assignment to an attribute that is derived or
         // not promoted, so offering an editor for one would be offering an edit that cannot be
         // saved. They are shown, because the value is worth seeing, and not editable.
         const bool editable = def.promoted && def.derived.empty();
+        RootRef root;
+        root.name = def.name;
+        root.def_at = i;
+        const auto at = assigned_at.find(std::string_view(def.name));
+        root.attr_at = at == assigned_at.end() ? 0 : at->second;
         build_rows(nullptr, QString::fromStdString(def.name), QString::fromStdString(def.name),
-                   def.name, {}, def, editable, 0);
+                   root, {}, def, editable, 0);
     }
     tree_->expandAll();
 
@@ -444,7 +475,7 @@ void AttributeInspector::rebuild() {
 }
 
 void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& label,
-                                    const QString& path, const std::string& root_attr,
+                                    const QString& path, const RootRef& root,
                                     std::vector<AttrStep> steps, const model::AttrDef& def,
                                     bool editable, int depth) {
     // `model::kMaxValueDepth` is 32 and a document that reaches it is one the validator has
@@ -481,7 +512,7 @@ void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& labe
 
     Row row;
     row.path = path;
-    row.root_attr = root_attr;
+    row.root = root;
     row.steps = std::move(steps);
     row.def = def;
     row.is_list = def.kind == ValueKind::List;
@@ -507,7 +538,7 @@ void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& labe
             std::vector<AttrStep> child = rows_[index].steps;
             child.push_back(AttrStep{false, 0, f.name});
             build_rows(item, QString::fromStdString(f.name),
-                       path + QStringLiteral(".") + QString::fromStdString(f.name), root_attr,
+                       path + QStringLiteral(".") + QString::fromStdString(f.name), root,
                        std::move(child), f, editable, depth + 1);
         }
     } else if (def.kind == ValueKind::List && value.kind == ValueKind::List) {
@@ -517,7 +548,7 @@ void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& labe
             std::vector<AttrStep> child = rows_[index].steps;
             child.push_back(AttrStep{true, i, {}});
             build_rows(item, QStringLiteral("[%1]").arg(i),
-                       path + QStringLiteral("[%1]").arg(i), root_attr, std::move(child), ed,
+                       path + QStringLiteral("[%1]").arg(i), root, std::move(child), ed,
                        editable, depth + 1);
         }
         if (with_rows < value.items.size()) {
@@ -651,16 +682,16 @@ bool AttributeInspector::write_row(const Row& row, const model::Value& leaf) {
     const std::vector<model::AttrDef>* defs = target_defs();
     const std::vector<model::NamedValue>* attrs = target_attrs();
     if (defs == nullptr || attrs == nullptr) return false;
-    const AttrDef* root_def = find_named(*defs, row.root_attr);
+    const AttrDef* root_def = find_named_at(*defs, row.root.name, row.root.def_at);
     if (root_def == nullptr) return false;
 
-    const NamedValue* assigned = find_named(*attrs, row.root_attr);
+    const NamedValue* assigned = find_named_at(*attrs, row.root.name, row.root.attr_at);
     Value root = assigned != nullptr ? assigned->value : conforming_value(*root_def);
     if (!set_at(root, *root_def, row.steps, leaf)) return false;
 
     const SetAttr::Target t = target_.kind == Selection::Kind::Node ? SetAttr::Target::Node
                                                                     : SetAttr::Target::Link;
-    return host_.submit(std::make_unique<SetAttr>(t, target_.object, row.root_attr,
+    return host_.submit(std::make_unique<SetAttr>(t, target_.object, row.root.name,
                                                   std::move(root))) == EditError::Ok;
 }
 

@@ -430,6 +430,63 @@ TEST_CASE("the outline survives a document the validator has rejected") {
     REQUIRE(tree_items(tree) == m.subnets.size() + m.nodes.size() + m.links.size());
 }
 
+TEST_CASE("a wide attribute interface costs the interface, not its square") {
+    // Nothing limits how many attributes a node model declares either, and unlike a list this
+    // one is authored rather than hostile: a rich device model with hundreds of promoted
+    // attributes is an ordinary thing. Reading one row's value used to scan the whole interface
+    // for the root attribute's definition and for its assignment, so putting n rows on screen
+    // cost n scans - and `refresh()`, which runs after EVERY edit, did it again.
+    double show[2] = {0.0, 0.0};
+    double again[2] = {0.0, 0.0};
+    const std::size_t counts[2] = {500, 4000};
+    for (int pass = 0; pass < 2; ++pass) {
+        const std::size_t n = counts[pass];
+        model::Model m;
+        m.name = "wide";
+        model::NodeModel nm;
+        nm.name = "station";
+        model::Node node;
+        node.name = "n1";
+        node.node_model = "station";
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::string name = "a" + std::to_string(i);
+            nm.attributes.push_back(int_attr(name));
+            node.attrs.push_back(model::NamedValue{name, model::Value::integer(1)});
+        }
+        m.node_models.push_back(std::move(nm));
+        m.nodes.push_back(std::move(node));
+        REQUIRE(model::validate(m).has_value());
+
+        FrameHost host{ui::Document(m)};
+        MainWindow window(host);
+        Selection s;
+        s.kind = Selection::Kind::Node;
+        s.object = "n1";
+        auto t0 = Clock::now();
+        window.inspector()->set_target(s);
+        show[pass] = ms_since(t0);
+        REQUIRE(window.inspector()->rows().size() == static_cast<qsizetype>(n));
+        t0 = Clock::now();
+        window.inspector()->refresh();
+        again[pass] = ms_since(t0);
+        // The values are read through the hinted positions; they must still be the real ones.
+        auto* line = qobject_cast<QLineEdit*>(
+            window.inspector()->editor_for(QStringLiteral("a%1").arg(n - 1)));
+        REQUIRE(line != nullptr);
+        REQUIRE(line->text() == QStringLiteral("1"));
+        line->setText(QStringLiteral("42"));
+        line->editingFinished();
+        REQUIRE(host.model().nodes[0].attrs[n - 1].value.i == 42);
+        REQUIRE(host.model().nodes[0].attrs[0].value.i == 1);
+    }
+    WARN("a node model with " << counts[0] << " then " << counts[1] << " attributes: show "
+                              << show[0] << " then " << show[1] << " ms; refresh " << again[0]
+                              << " then " << again[1] << " ms");
+    // Eight times the interface. Linear is 8; quadratic is 64.
+    REQUIRE(show[1] < show[0] * 24.0 + 50.0);
+    REQUIRE(again[1] < again[0] * 24.0 + 50.0);
+}
+
 TEST_CASE("a cyclic subnet parent chain does not hang the outline") {
     // The sharpest of the lot, and the one that is not a slowdown but a stop: Qt's own
     // `QTreeWidgetItem::addChild` never returns once the item graph it is given closes a cycle,
