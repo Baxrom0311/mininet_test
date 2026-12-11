@@ -26,6 +26,54 @@ const T* find_by_name(const std::vector<T>& v, std::string_view name) {
     return it == v.end() ? nullptr : &*it;
 }
 
+// A by-name index over one of the model's lists, built once and then searched by binary search.
+//
+// WHY THIS EXISTS. `find_by_name` is a linear scan, which is the right thing for a command: a
+// command does a handful of lookups and the model is the thing it is about to change, so an
+// index built beside it could only go stale. A QUERY is different. Hit-testing resolves both
+// ends of every link, so a linear scan there is nodes x links: on a project of 2000 nodes and
+// 4000 links that was measured at 20 ms for one click, which is a pointer that stutters. Every
+// function that walks a whole list against another one builds this first.
+//
+// It holds a pointer to the vector, so it must not outlive it, and nothing may change the
+// vector while it exists. Both are easy to honour because it is built inside one query.
+template <typename T>
+class ByName {
+public:
+    explicit ByName(const std::vector<T>& v) : items_(&v) {
+        order_.reserve(v.size());
+        for (std::size_t i = 0; i < v.size(); ++i) order_.push_back(i);
+        // STABLE, so that among entries of the same name the first in LIST order comes first:
+        // two objects of one name is a model the validator refuses but an editor can hold, and
+        // an index that picked a different one from `find_by_name` would make a query and a
+        // command disagree about which object the user meant.
+        std::stable_sort(order_.begin(), order_.end(),
+                         [&v](std::size_t a, std::size_t b) { return v[a].name < v[b].name; });
+    }
+
+    // The position of the entry called `name`, or the list's size when there is none.
+    std::size_t index_of(std::string_view name) const {
+        const std::vector<T>& v = *items_;
+        auto it = std::lower_bound(order_.begin(), order_.end(), name,
+                                   [&v](std::size_t i, std::string_view n) {
+                                       return std::string_view(v[i].name) < n;
+                                   });
+        if (it == order_.end() || std::string_view(v[*it].name) != name) return v.size();
+        return *it;
+    }
+
+    const T* get(std::string_view name) const {
+        const std::size_t i = index_of(name);
+        return i == items_->size() ? nullptr : &(*items_)[i];
+    }
+
+    std::size_t size() const { return items_->size(); }
+
+private:
+    const std::vector<T>* items_;
+    std::vector<std::size_t> order_;
+};
+
 // The index of the entry called `name`, or the list's size when there is none. Commands record
 // an index so that a revert puts an entry back where it was: `.nlm` is written canonically and
 // two models that differ only in list order are not equal.
