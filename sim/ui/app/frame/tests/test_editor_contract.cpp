@@ -438,16 +438,26 @@ TEST_CASE("a value edit does not rebuild the sheet under the widget that asked f
 
 // --- deleting an object that something else refers to ----------------------------------------
 
-TEST_CASE("deleting a node a scenario refers to is undone exactly", "[ui][frame]") {
-    // The awkward delete: the node's links go with it and come back, but the scenario's override
-    // and statistic selection are left pointing at a name that is no longer there, so the
-    // document is invalid until the delete is undone. That is the specification's position (an
-    // edit that invalidates the model is applied, not refused) and it is what the status area is
-    // for - but it is worth stating that this document cannot be SAVED while it is in that state,
-    // and that nothing in the frame can repair it except undo, because there is no scenario
-    // editor yet. The fix, if the project wants one, is in `ui::DeleteNode` (sim/ui/core): a
-    // delete that rewrote references on the way out would be symmetric with `ui::RenameNode`,
-    // which already rewrites overrides and statistic selections.
+TEST_CASE("deleting a node a scenario refers to takes its override and gives it back", "[ui][frame]") {
+    // This case was written to PIN a defect, and it now asserts the fix instead. As written, the
+    // node's links went with it and came back, but the scenario's override was left pointing at a
+    // name that was no longer there: a document that could not be SAVED, that nothing in the
+    // frame could repair except undo, because there is no scenario editor yet. The note left here
+    // said the fix belonged in `ui::DeleteNode`, symmetric with `ui::RenameNode`, which already
+    // rewrites overrides and statistic selections.
+    //
+    // The review of sim/ui/core found the same defect independently, from inside that layer, and
+    // did exactly that - two reviewers of two different pieces, one bug. So the assertions below
+    // are the fixed behaviour, and the half worth testing is not that the delete removes the
+    // override, which a count would show, but that an undo brings it back AT ITS POSITION in the
+    // scenario it belonged to - which is what `host.model() == original` says and a count does not.
+    //
+    // ONE REFERENCE IS STILL LEFT BEHIND, and this case pins that rather than pretending
+    // otherwise: the scenario's STATISTIC SELECTION still names the deleted node. The document is
+    // valid all the same, because `model::validate` checks a selection's scope as a NAME and never
+    // that it resolves to an object, so nothing in the frame or the loader will ever mention it -
+    // a run would simply select a statistic on an object that does not exist. That is the
+    // asymmetry with `RenameNode`, which rewrites both, and it is fixed in its own change.
     model::Model m = net();
     model::Scenario s;
     s.name = "base";
@@ -479,31 +489,44 @@ TEST_CASE("deleting a node a scenario refers to is undone exactly", "[ui][frame]
     REQUIRE(del->isEnabled());
     del->trigger();
 
-    // Gone, with its link - and the document now says why it is unhappy, in the status area and
-    // nowhere else (no dialog was raised: `answers.errors` would have counted one).
+    // Gone, with its link and with the override that named it - and the document is still valid,
+    // so the status area has nothing to report and no dialog was raised.
     CHECK(host.model().nodes.size() == 2);
     CHECK(host.model().links.empty());
-    CHECK_FALSE(host.validity().valid);
+    CHECK(host.model().scenarios.at(0).overrides.empty());
+    CHECK(host.validity().valid);
     CHECK(answers.errors == 0);
-    CHECK(window.validity_text().startsWith(QStringLiteral("Invalid:")));
-    CHECK(window.validity_text().contains(QStringLiteral("n2")));
-    // It cannot be saved in this state, and the frame says so rather than writing half a file.
-    QTemporaryDir dir;
-    REQUIRE(dir.isValid());
-    CHECK_FALSE(window.do_save_to(dir.filePath(QStringLiteral("invalid.nlm"))));
-    CHECK(answers.errors == 1);
+    CHECK_FALSE(window.validity_text().startsWith(QStringLiteral("Invalid:")));
+    // The one that is left, pinned so that fixing it has to come back here: the statistic
+    // selection still names a node that is gone, and the document calls itself valid anyway.
+    CHECK(host.model().scenarios.at(0).statistics.size() == 1);
+    CHECK(host.model().scenarios.at(0).statistics.at(0).scope == "n2");
 
     window.action(MainWindow::Action::Undo)->trigger();
-    CHECK(host.model() == original);  // every list in the order it was in
+    CHECK(host.model() == original);  // every list in the order it was in, the override included
     CHECK(host.validity().valid);
     CHECK_FALSE(host.document().modified());  // undone back to where the document started
     CHECK(window.windowTitle() == QStringLiteral("net - NetLab"));
 
     window.action(MainWindow::Action::Redo)->trigger();
     CHECK(host.model().nodes.size() == 2);
-    CHECK_FALSE(host.validity().valid);
+    CHECK(host.model().scenarios.at(0).overrides.empty());
+    CHECK(host.validity().valid);
+
+    // And it SAVES in that state, which is the point of the fix: before it, this document could
+    // only be rescued by an undo. Saving moves the save point, so the undo that follows leaves the
+    // document modified again - one step away from the file on disk - and the title says so.
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    CHECK(window.do_save_to(dir.filePath(QStringLiteral("deleted.nlm"))));
+    CHECK(answers.errors == 0);
+    CHECK_FALSE(host.document().modified());
+    CHECK(window.windowTitle() == QStringLiteral("deleted.nlm - NetLab"));
+
     window.action(MainWindow::Action::Undo)->trigger();
     CHECK(host.model() == original);
+    CHECK(host.document().modified());
+    CHECK(window.windowTitle() == QStringLiteral("*deleted.nlm - NetLab"));
 }
 
 // --- the save point, undone past and redone forward -----------------------------------------
