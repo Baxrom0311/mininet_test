@@ -518,6 +518,14 @@ Honestly, and in the order someone will miss them:
     so, and the engine's structural rules (`FsmEngine::compile`) cannot be reused here because
     compiling needs a `Binder` full of bound C++ functions that an editor does not have.
 
+15. **`ImportLinkModel` does not tell identical from different.** `ImportNodeModel` does: it
+    answers `NameInUse` when the document already holds exactly the definition being imported, and
+    `InUse` with `conflict()` naming what differs. `ImportLinkModel` answers `NameInUse` for any
+    name it finds, whatever that name holds, so importing a link model into a document that has a
+    *different* one of that name looks to the caller like "already there" and quietly leaves the
+    document's own definition in place. Found by the project canvas, which imports on placement
+    (`sim/docs/ui-canvas.md` 9, item 17).
+
 ## 9. Cost, hostile input and lifetime
 
 Written by the robustness review of this layer (2026-12-11). Everything in this section was

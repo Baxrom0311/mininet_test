@@ -439,3 +439,9 @@ Everything else that was run:
     the path of an import. It was not measured.
 16. **No keyboard navigation of the sheet.** Arrow keys scroll (the scroll area's own behaviour);
     there is no way to move between objects, nudge a selection, or place without a pointer.
+17. **A link model that clashes is not detected.** `ImportNodeModel` tells identical from
+    different - it answers `NameInUse` when the document already holds exactly that definition and
+    `InUse` with the name of what differs otherwise - but `ImportLinkModel` answers `NameInUse` for
+    any name it finds, whatever it holds. So placing a bus link from a library into a document that
+    already has a *different* link model of that name quietly uses the document's own, and the
+    canvas cannot tell. The fix belongs in `sim/ui/core` beside the node-model one.
