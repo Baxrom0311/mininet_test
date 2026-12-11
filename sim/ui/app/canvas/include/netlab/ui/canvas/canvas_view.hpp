@@ -161,6 +161,9 @@ private:
     // changes the bounding box of the content - see the comment on the definition.
     void recompute_content(bool keep_view);
     void grow_content_to_view(ui::Point o);
+    // Keeps the box inside what a scroll bar can address, so that `origin()` is always a model
+    // point this view can convert to and from a pixel. See `kCoordLimit` in the source.
+    void clamp_content();
     void update_scrollbars();
     void emit_if_selection_moved(const ui::Selection& before);
     void paint_grid(QPainter& p);
