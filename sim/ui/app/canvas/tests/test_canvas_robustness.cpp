@@ -47,6 +47,21 @@ private:
     ui::Document doc_;
 };
 
+// Which build these numbers came from, so that a figure can never be quoted without it: the
+// development build is unoptimised with ASan and UBSan, and an interface ships optimised. They
+// differ by about thirty times.
+#if defined(__SANITIZE_ADDRESS__)
+constexpr const char* kBuild = "unoptimised, ASan+UBSan";
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+constexpr const char* kBuild = "unoptimised, ASan+UBSan";
+#else
+constexpr const char* kBuild = "optimised, no sanitizers";
+#endif
+#else
+constexpr const char* kBuild = "optimised, no sanitizers";
+#endif
+
 // How long a repaint takes, forced through the real paint path.
 double paint_ms(CanvasView* view, int rounds = 5) {
     QElapsedTimer clock;
@@ -376,13 +391,17 @@ TEST_CASE("what a campus-sized project costs", "[scale]") {
     const double per_move = static_cast<double>(clock.nsecsElapsed()) / 1e6 /
                             static_cast<double>(steps);
 
-    std::printf("canvas on %zu nodes / %zu links (%zu drawn objects), ASan+UBSan build:\n",
-                f.model().nodes.size(), f.model().links.size(), drawn);
-    std::printf("  layout_of_scope       %.1f ms\n", layout);
-    std::printf("  repaint, whole sheet  %.1f ms\n", paint_all);
-    std::printf("  repaint, zoomed 4x    %.1f ms\n", paint_zoomed);
-    std::printf("  click (hit test)      %.1f ms\n", per_click);
-    std::printf("  drag, per mouse move  %.1f ms\n", per_move);
+    std::printf("canvas on %zu nodes / %zu links (%zu drawn objects), %s build:\n",
+                f.model().nodes.size(), f.model().links.size(), drawn, kBuild);
+    std::printf("  layout_of_scope          %.1f ms\n", layout);
+    std::printf("  repaint, whole sheet     %.1f ms\n", paint_all);
+    std::printf("  repaint, zoomed 4x       %.1f ms\n", paint_zoomed);
+    std::printf("  click (hit test)         %.1f ms\n", per_click);
+    // The move handler submits the command and re-reads the scope; the repaint it asks for
+    // happens when the event loop next runs, which a test never lets it do. A real drag event
+    // therefore costs this PLUS the repaint above, and the pair is what the document quotes.
+    std::printf("  drag, per mouse move     %.1f ms (the repaint it schedules is extra)\n",
+                per_move);
 
     // And the drag was still ONE undo entry, with 20 events in it.
     CHECK(f.document().undo_text() == "move n1");

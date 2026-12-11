@@ -4,7 +4,6 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
-#include <QPainterPath>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QWheelEvent>
@@ -109,9 +108,10 @@ void CanvasView::rebuild() {
     // The scope is held by NAME and looked up again here, because a command can take it away: a
     // document whose subnet is gone must not leave the canvas showing a scope that is not there,
     // with no way back to the top.
+    bool scope_moved = false;
     if (!scope_.empty() && !has_subnet(model(), scope_)) {
         scope_.clear();
-        Q_EMIT scope_changed();
+        scope_moved = true;  // announced at the end, with everything else already consistent
     }
 
     items_ = ui::layout_of_scope(model(), scope_);
@@ -131,6 +131,7 @@ void CanvasView::rebuild() {
     update_scrollbars();
     set_origin(looking_at);
     viewport()->update();
+    if (scope_moved) Q_EMIT scope_changed();
     emit_if_selection_moved(was);
 }
 

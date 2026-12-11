@@ -146,7 +146,7 @@ Project editor (`commands.hpp`, written in the first commit of this layer):
 |---|---|---|
 | `AddNode`, `DeleteNode`, `MoveNode`, `RenameNode` | `Model::nodes` | `DeleteNode` takes the links that end on the node, and the scenario overrides that name the node or any of those links, and restores all of them at their positions; `MoveNode::merge` can collapse a drag into one undo entry, but the document does not call it (see section 8); `RenameNode` follows into links, overrides and statistic scopes |
 | `AddLink`, `DeleteLink` | `Model::links` | `DeleteLink` takes the scenario overrides that name the link |
-| `AddSubnet`, `Reparent` | `Model::subnets`, the `subnet`/`parent` of what moves | `Reparent` walks the parent chain, so a subnet cannot be moved below itself |
+| `AddSubnet`, `MoveSubnet`, `Reparent` | `Model::subnets`, the `subnet`/`parent` of what moves | `Reparent` walks the parent chain, so a subnet cannot be moved below itself; `MoveSubnet` is `MoveNode`'s shape for a subnet icon, collapse of a drag included (added by the canvas, `sim/docs/ui-canvas.md` 6) |
 | `SetAttr`, `ClearAttr` | the `attrs` of a node or a link | |
 
 Node editor (`node_model_commands.hpp`):
@@ -316,6 +316,12 @@ is elsewhere. That single rule decides the rest:
   subnet is internal to it and is drawn when the user descends, not here.
 * A link that crosses scopes is drawn to the subnet icon, which is what a user sees and therefore
   what the hit test measures against.
+* `position_of` takes the SCOPE it is asking about, and a link's position is the midpoint of the
+  two objects it is DRAWN between. It did not, and that was a trap this layer held: see item 11 of
+  section 8 and `sim/docs/ui-canvas.md` 3.3.
+* `layout_of_scope` is the same answer for the whole scope in ONE pass - `objects_of_scope`'s
+  objects, in its order, each with where it is drawn and, for a link, its two drawn ends. A view
+  repainting six thousand objects cannot ask per object.
 * `objects_in` (the rubber band) takes a node or subnet whose position is inside the rectangle and
   a link only when **both** ends are — the rule that makes a band select a sub-network rather than
   every wire that happens to cross it. The rectangle is normalised, so a band drawn up and to the
@@ -415,8 +421,8 @@ is about what a run produces; this is about when a window repaints.
 
 ## 7. Tests
 
-`netlab_ui_core_tests`, one ctest suite, **125 test cases / 6658 assertions** at this
-revision - the two reviews of 2026-12-11 added 32 cases between them, the correctness review 13
+`netlab_ui_core_tests`, one ctest suite, **128 test cases / 6770 assertions** at this
+revision (the canvas's three: the scope-aware geometry, `MoveSubnet`, and `NothingToDo`) - the two reviews of 2026-12-11 added 32 cases between them, the correctness review 13
 and the robustness review 19 (`tests/test_hostile.cpp`, `tests/test_lifetime.cpp` and
 `tests/test_scale.cpp`; section 9 says what they hold). `tests/sample.hpp` holds the
 model they edit: lists in an order that is not the order their references are in, two subnets one
@@ -483,22 +489,26 @@ Honestly, and in the order someone will miss them:
     and `run_coalescing` makes a drag of ONE node one undo entry (section 2); a drag of a
     multi-object selection is still one command per object per event, and wants a command that
     moves a set.
-11. **`position_of` for a link is scope-free**, reporting the midpoint between its two *nodes*
-    rather than between the objects it is drawn between in the current scope. The hit test uses
-    the scope-aware endpoints; a label placed with `position_of` in a scope where one end is a
-    subnet icon would be in the wrong place.
+11. ~~**`position_of` for a link is scope-free.**~~ **Fixed** by the project canvas
+    (`sim/docs/ui-canvas.md` 3.3): `position_of` now takes the scope, a link's position is the
+    midpoint of the two objects it is *drawn between*, and an object that is not drawn in the
+    scope asked about has no position in it. The old signature is gone rather than deprecated, so
+    no later editor can call the wrong one, and `layout_of_scope` is the batched form of the same
+    answer. `tests/test_selection.cpp` holds the case that used to be wrong.
 12. **Qt absence is argued, not measured here.** Qt 6.10.2 *is* installed on the project server,
     so "builds with Qt absent" was verified the only way it can be on this machine: `ui::core`
     includes nothing from Qt, and with the default `-DNETLAB_BUILD_UI=OFF` the configure never
     calls `find_package(Qt6)` (the call is inside the option's `if` in `sim/ui/CMakeLists.txt`).
-13. **Nothing refuses a command that changes nothing.** A `MoveNode` to the position the node
-    already holds, a `SetAttr` to the value it already has, a `ReorderField`/`ReorderTransition`
-    with `from == to`: each returns `Ok`, joins the undo stack and marks the document modified.
-    A canvas produces the first of those on every plain click of a node, so the document will
-    claim unsaved changes and offer an undo that does nothing. Fixing it properly means either an
-    `EditError` value for "nothing to do" (which every exhaustive `switch` on `EditError` in the
-    app layer would then have to handle) or a `Command` hook that says whether an apply changed
-    anything; both are decisions for whoever owns the app layer, so this review left them alone.
+13. **Nothing refuses a command that changes nothing - except the two moves.** The decision this
+    review left to the app layer was taken by the project canvas, which is the editor that pays
+    for it: `EditError::NothingToDo` exists, and `MoveNode` and `MoveSubnet` return it when the
+    object is already where the command asks. An error value rather than a successful no-op,
+    because `Ok` costs an undo entry, a discarded redo branch, a modified flag and a
+    revalidation; a view treats it as success with nothing to say.
+    **Still open**: a `SetAttr` to the value it already has, and a `ReorderField` /
+    `ReorderTransition` with `from == to`, both still return `Ok`. They belong to editors that do
+    not exist yet, and their authors now have the value to return. See `sim/docs/ui-canvas.md`
+    3.4.
 14. **The document's validity says nothing about the state machines.** `Document::validity()` is
     `model::validate`, and to the model format a `state_table` is an opaque `Value` tree. So a
     machine with a forced loop, a state with no outgoing transition, or a table this build cannot

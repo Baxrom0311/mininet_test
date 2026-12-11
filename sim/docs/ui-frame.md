@@ -56,6 +56,14 @@ without a widget, never a back door here.
 exactly as it was and **no notification is sent**, so a view must report a refused edit from the
 return value rather than wait to be told.
 
+There is a fourth function, added by the project canvas and defaulting to `submit`:
+`submit_coalescing`, for every edit of one GESTURE after its first. It reaches
+`ui::Document::run_coalescing`, so a drag that emits a move per mouse event is ONE undo entry
+whose revert goes back to where the gesture started. It is a second entry point rather than
+something `submit` works out for itself because only a view knows where a gesture begins - two
+deliberate drags of one node a minute apart are two edits. A host that does not override it still
+works; the drag is then many entries. `sim/docs/ui-canvas.md` 3.5.
+
 Two guarantees worth relying on:
 
 - the `model::Model&` **reference** is stable for the host's lifetime, `File > Open` included, so
@@ -422,9 +430,10 @@ no Qt Charts.
 
 ## 8. What is NOT done
 
-1. **No real editor exists yet.** The frame hosts tabs; the project canvas, node, process,
-   packet-format, scenario and results editors are the next wave. `OutlineEditor` is a worked
-   example of the API, not a substitute for the project editor.
+1. ~~**No real editor exists yet.**~~ The **project canvas** is built: `sim/ui/app/canvas`,
+   `sim/docs/ui-canvas.md`, and it is `netlab-studio`'s first tab. The node, process,
+   packet-format, scenario and results editors are still to come. `OutlineEditor` remains the
+   worked example of the API, beside a real editor written against it.
 2. **One document per window.** `FrameHost` holds one `ui::Document`. Several documents open at
    once would be several windows, and nothing supports that yet; `ui::core` would not need to
    change for it.
@@ -439,10 +448,10 @@ no Qt Charts.
    a user will notice before they notice anything else on this list.
 5. **No scenario or statistic editing, no run, no results.** `Scenario`, `StatSelection` and
    everything in section 4.5-4.6 of the specification are untouched here.
-6. **Nothing highlights the offending object yet.** `frame::object_at_path` turns the
-   validator's path into a `Selection` and the status area uses it, so the line reads
-   `Invalid: coordinates must be finite at node 'n1'` - but no editor draws anything from it,
-   because no editor draws anything yet. The canvas is where this becomes visible.
+6. ~~**Nothing highlights the offending object yet.**~~ The canvas does:
+   `frame::object_at_path` turns the validator's path into a `Selection`, the status area says it
+   in words, and `CanvasEditor` rings that object on the sheet when it is in the current scope
+   (`sim/docs/ui-canvas.md` 3.10). No other editor draws anything from it yet.
 7. **A list element cannot be reordered or inserted**, only appended and removed. Reordering is
    expressible through `SetAttr` exactly as append is; it just needs a gesture.
 8. **No settings, no window-state persistence, no recent-files list, no keyboard-shortcut
