@@ -59,6 +59,13 @@ RunEditor::RunEditor(DocumentHost& host, DocumentFile file, QWidget* parent)
     banner_->setText(banner());
 }
 
+// See the comment on the declaration: the dialog's destructor talks to the controller, and Qt
+// would otherwise run it after the controller has gone.
+RunEditor::~RunEditor() {
+    delete dialog_;
+    dialog_ = nullptr;
+}
+
 QList<QAction*> RunEditor::menu_actions() const { return {run_action_, open_action_}; }
 
 QString RunEditor::banner() const {
@@ -77,6 +84,12 @@ void RunEditor::document_changed(ChangeScope scope) {
         // just closed, and the numbers in it are not this document's - leaving them on screen
         // under a new document's name is the one thing a results viewer must not do.
         results_->close_run();
+        // A run that is still going belongs to the document that was just closed. It is not
+        // stopped - it is a run of a file, and that file is still on disk - but it must not be
+        // opened in the viewer when it ends either, because closing the viewer now and then
+        // filling it with the closed document's numbers a minute later is the same defect with a
+        // delay on it.
+        if (controller_.busy()) run_outlived_document_ = true;
         banner_->setText(banner());
     }
     // No command is submitted from here, and nothing else is rebuilt: the results viewer's
@@ -101,6 +114,14 @@ void RunEditor::open_results() {
 void RunEditor::on_run_finished() {
     banner_->setText(banner());
     const QString dir = controller_.out_dir();
+    if (run_outlived_document_) {
+        run_outlived_document_ = false;
+        banner_->setText(banner() +
+                         QStringLiteral("  It was a run of the document that has since been "
+                                        "closed, so its results are not shown here: %1.")
+                             .arg(dir.isEmpty() ? QStringLiteral("none were written") : dir));
+        return;
+    }
     if (dir.isEmpty()) {
         banner_->setText(banner() + QStringLiteral("  The run was asked not to write results."));
         return;

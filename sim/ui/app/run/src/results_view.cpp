@@ -231,8 +231,14 @@ bool ResultsView::open(const QString& dir) {
     }
     meta_->setText(meta);
 
+    // Built into a list and added in ONE call rather than one at a time. A run of a campus model
+    // records a series per statistic per module, so this list is tens of thousands of rows, and
+    // every `new QTreeWidgetItem(list_)` is a model insertion the view answers on its own.
+    QList<QTreeWidgetItem*> rows;
+    rows.reserve(static_cast<qsizetype>(reader_->vectors().size() +
+                                        reader_->scalars().records().size()));
     for (const results::VectorInfo& v : reader_->vectors()) {
-        auto* item = new QTreeWidgetItem(list_);
+        auto* item = new QTreeWidgetItem;
         item->setText(0, QString::fromStdString(v.name));
         item->setText(1, QString::fromStdString(v.owner));
         QString samples = QString::number(v.count);
@@ -246,16 +252,19 @@ bool ResultsView::open(const QString& dir) {
         item->setData(0, kKindRole, kSeriesItem);
         item->setData(0, kOwnerRole, QString::fromStdString(v.owner));
         item->setData(0, kNameRole, QString::fromStdString(v.name));
+        rows.push_back(item);
     }
     for (const results::ScalarRecord& r : reader_->scalars().records()) {
-        auto* item = new QTreeWidgetItem(list_);
+        auto* item = new QTreeWidgetItem;
         item->setText(0, QString::fromStdString(r.name));
         item->setText(1, QString::fromStdString(r.owner));
         item->setText(2, kind_text(r.kind));
         item->setData(0, kKindRole, kScalarItem);
         item->setData(0, kOwnerRole, QString::fromStdString(r.owner));
         item->setData(0, kNameRole, QString::fromStdString(r.name));
+        rows.push_back(item);
     }
+    list_->addTopLevelItems(rows);
     list_->resizeColumnToContents(0);
 
     message_->setText(QStringLiteral("%1: %2 sample series, %3 scalar(s).")
