@@ -309,3 +309,31 @@ TEST_CASE("a parent chain that is a cycle does not hang the hit test") {
     CHECK(netlab::ui::objects_of_scope(m, "").empty() == false);  // a and b are still drawn
     CHECK(netlab::ui::hit_test(m, "", Point{0.0, 0.0}) == node("a"));
 }
+
+TEST_CASE("a subnet's hit area is the square it is drawn as, not a circle inside it") {
+    // A canvas draws a subnet as a box `2 x subnet_radius` across - a container rather than a
+    // thing - and the whole of what is drawn has to be the thing the hit test measures. Tested
+    // as a radius, the four corners of that box are not part of it: `campus` is at (100,100)
+    // with a half-extent of 16, so a click at (114,114) is inside the box, and inside its inner
+    // outline too, while being 19.8 away in a straight line.
+    const model::Model m = sample();
+    CHECK(netlab::ui::hit_test(m, "", Point{114.0, 114.0}) == subnet("campus"));
+    CHECK(netlab::ui::hit_test(m, "", Point{100.0 - 16.0, 100.0 + 16.0}) == subnet("campus"));
+    // And it ends where the icon ends: one unit past the edge on either axis is outside.
+    CHECK_FALSE(netlab::ui::hit_test(m, "", Point{117.0, 114.0}).has_value());
+    CHECK_FALSE(netlab::ui::hit_test(m, "", Point{114.0, 117.0}).has_value());
+    // The parameter still means what a zoomed view passes: a quarter of it at 4x.
+    netlab::ui::HitParams quarter;
+    quarter.subnet_radius = 4.0;
+    CHECK(netlab::ui::hit_test(m, "", Point{103.0, 103.0}, quarter) == subnet("campus"));
+    CHECK_FALSE(netlab::ui::hit_test(m, "", Point{105.0, 103.0}, quarter).has_value());
+    SECTION("half a position that is a NaN is a miss on both axes, not a hit on one") {
+        model::Model broken = sample();
+        broken.subnets[0].y = std::numeric_limits<double>::quiet_NaN();
+        // The x axis would agree; the y axis cannot be compared at all, so there is nothing
+        // under the pointer. An axis-at-a-time test written with `std::max` would answer
+        // `campus` here, because `std::max(a, NaN)` is `a`.
+        CHECK_FALSE(netlab::ui::hit_test(broken, "", Point{100.0, 100.0}).has_value());
+        CHECK_FALSE(netlab::ui::hit_test(broken, "", Point{100.0, 0.0}).has_value());
+    }
+}
