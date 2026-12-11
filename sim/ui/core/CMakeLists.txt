@@ -23,10 +23,13 @@ add_executable(netlab_ui_core_tests
   tests/test_document.cpp
   tests/test_fsm_codec.cpp
   tests/test_fsm_commands.cpp
+  tests/test_hostile.cpp
+  tests/test_lifetime.cpp
   tests/test_node_model_commands.cpp
   tests/test_packet_commands.cpp
   tests/test_palette.cpp
   tests/test_run_driver.cpp
+  tests/test_scale.cpp
   tests/test_scenario_commands.cpp
   tests/test_selection.cpp)
 target_link_libraries(netlab_ui_core_tests PRIVATE netlab_ui_core netlab_warnings Catch2::Catch2WithMain)
