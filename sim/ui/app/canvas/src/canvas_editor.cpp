@@ -562,7 +562,12 @@ void CanvasEditor::refresh_actions() {
     const std::optional<ui::ObjectRef> one = s.single();
     enter_->setEnabled(one.has_value() && one->kind == ui::ObjectKind::Subnet);
     up_->setEnabled(!view_->scope().empty());
-    place_->setEnabled(palette_list_->currentItem() != nullptr);
+    // The same question `arm_from_palette` asks, and it has to be the same one: a row can be
+    // CURRENT without being SELECTED - a control-click on the selected row of a single-selection
+    // list leaves it current and deselected - and the action was then live while triggering it
+    // armed nothing. A menu item that is offered and does nothing is a lie about the tool.
+    const QListWidgetItem* row = palette_list_->currentItem();
+    place_->setEnabled(row != nullptr && row->isSelected());
     select_all_->setEnabled(!view_->items().empty());
 }
 

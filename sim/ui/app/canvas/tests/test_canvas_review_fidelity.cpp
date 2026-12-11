@@ -6,7 +6,9 @@
 // canvas has to keep them true.
 #include "canvas_fixture.hpp"
 
+#include <QKeyEvent>
 #include <QListWidget>
+#include <QListWidgetItem>
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QToolButton>
@@ -295,7 +297,41 @@ TEST_CASE("a scope falling back to the top level lands on the top level") {
     CHECK(px.y() <= static_cast<double>(editor.view()->viewport()->height()));
 }
 
-// --- 6. coverage: the places this review looked hard and found nothing ---------------------
+// --- 6. a menu item that is offered has to do something -----------------------------------
+
+TEST_CASE("Place from palette is live exactly when something is armed") {
+    Fixture f;
+    CHECK_FALSE(f.editor()->action_place()->isEnabled());
+    pick_palette(f, QStringLiteral("station"));
+    REQUIRE(f.view()->tool() == Tool::PlaceNode);
+    CHECK(f.editor()->action_place()->isEnabled());
+
+    SECTION("deselecting the row puts the tool away, and the action with it") {
+        // A row can be CURRENT without being SELECTED, which is what a control-click on the
+        // selected row of a single-selection list leaves behind. `arm_from_palette` asks
+        // `isSelected()` and disarms, but the action's enabled state asked only whether a row
+        // was current - so the menu offered "Place from palette" for a tool that was not armed
+        // and that triggering it would not arm.
+        f.editor()->palette_list()->clearSelection();
+        CHECK(f.view()->tool() == Tool::Select);
+        CHECK_FALSE(f.editor()->action_place()->isEnabled());
+        // And triggering it anyway - which is how a keyboard shortcut arrives - still places
+        // nothing.
+        f.editor()->action_place()->trigger();
+        click(f.view()->viewport(), QPoint(400, 300));
+        CHECK(node_of(f.model(), "node_1") == nullptr);
+        CHECK_FALSE(f.document().modified());
+    }
+    SECTION("escape disarms the view, and the row is still the one to go back to") {
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(f.view(), &escape);
+        CHECK(f.view()->tool() == Tool::Select);
+        f.editor()->action_place()->trigger();
+        CHECK(f.view()->tool() == Tool::PlaceNode);
+    }
+}
+
+// --- 7. coverage: the places this review looked hard and found nothing ---------------------
 
 TEST_CASE("coverage: a subnet selected on the sheet reaches the inspector as a subnet") {
     // The canvas's `ui::ObjectKind` and the frame's `Selection::Kind` are two enums with the
