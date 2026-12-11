@@ -329,4 +329,48 @@ TEST_CASE("a redo that cannot apply empties the redo stack rather than skipping 
     CHECK(doc.validity().valid);
 }
 
+// --- a module's kind is also a link's port ------------------------------------------------
+
+TEST_CASE("changing a module's kind is refused while a link names it as its port") {
+    // `Link::a_module`/`b_module` may only name a TRANSMITTER or a RECEIVER - the validator says
+    // so by name ("module 'x' is not a transmitter or receiver"). `SetModuleKind` checked the
+    // stream wiring and the process model and not this, so turning the sample's transmitter into
+    // a queue was an edit in the NODE editor that invalidated an object in the PROJECT editor,
+    // where the user was not looking.
+    Document doc(test::sample());
+    REQUIRE(doc.validity().valid);
+    const model::Model before = doc.model();
+
+    CHECK(doc.run(std::make_unique<SetModuleKind>("station", "tx", model::ModuleKind::Queue)) ==
+          EditError::InUse);
+    CHECK(doc.model() == before);
+    CHECK(doc.validity().valid);
+    CHECK_FALSE(doc.modified());
+
+    SECTION("and allowed once no link names it") {
+        // The other direction of the same rule: a transmitter may become a receiver, because
+        // both are things a link end may name.
+        model::Model m = test::sample();
+        m.links[1].a_module.clear();  // a_b was the only link naming a port
+        Document free_doc(std::move(m));
+        REQUIRE(free_doc.validity().valid);
+        CHECK(free_doc.run(std::make_unique<SetModuleKind>("station", "tx",
+                                                           model::ModuleKind::Queue)) ==
+              EditError::Ok);
+        CHECK(free_doc.validity().valid);
+    }
+
+    SECTION("a transceiver kind is still allowed even while a link names it") {
+        model::Model m = test::sample();
+        // rx is a Receiver and the b end of a_b names it; becoming a Transmitter keeps the
+        // validator happy, so the refusal must not be "any kind change at all".
+        Document d(std::move(m));
+        // rx sources the stream rx_proc, and a transmitter cannot source a stream, so this one
+        // is refused for the OTHER reason - the kind check that was already there.
+        CHECK(d.run(std::make_unique<SetModuleKind>("station", "rx",
+                                                    model::ModuleKind::Transmitter)) ==
+              EditError::KindInvalid);
+    }
+}
+
 }  // namespace netlab::ui

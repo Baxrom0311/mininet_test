@@ -78,8 +78,10 @@ promoted; a node model is wired up over several minutes. So validation is contin
 document is allowed to be invalid while it is being built. Refusing those edits would make the
 tool unusable; reporting them is the whole of section 3.2 of the specification.
 
-The two places where this layer refuses something the *loader* would accept are deliberate, and
-both are the engine's rule rather than taste:
+Where this layer refuses something the *loader* would accept, it is the engine's rule rather
+than taste. Note that the loader cannot see inside a `state_table` at all - it is an opaque
+`Value` tree to `model::validate` - so every refusal in `fsm_commands.hpp` is in this category by
+construction; the three worth naming are:
 
 * **A second stream out of one output index** (`Connect` → `InUse`).
   `netmodel`'s `Network::add_stream` reports `Errc::Duplicate` for it, so a node model
@@ -88,6 +90,10 @@ both are the engine's rule rather than taste:
   one input index, and this layer accepts what the engine accepts.
 * **Deleting the state a machine starts in** (`DeleteState` → `InUse`) while other states
   remain. The alternative is choosing a new initial state on the user's behalf.
+* **A second `default` transition out of one state** (`AddTransition`,
+  `SetTransitionCondition` → `DuplicateDefault`). `FsmEngine::compile` refuses exactly this
+  ("state '<s>' has two defaults"), so the second one would make the machine uncompilable while
+  looking like an ordinary edit in a numbered list.
 
 ### 2.1.1 What a delete owns, and what a rename remembers
 
@@ -132,7 +138,7 @@ Node editor (`node_model_commands.hpp`):
 | `AddModule` | a taken name; a processor with no process model; a transmitter/receiver/sink with one; a process model that is not in the document |
 | `DeleteModule` | — it cascades: the connections that end on the module go with it, and every link endpoint that named the module is cleared (the link stays, because a link with no named port is valid and a link naming a module that is gone is not). `connections_removed()` and `endpoints_cleared()` say what it cost; all of it comes back on revert |
 | `RenameModule` | a taken name — and it follows into the connections *and* into the `a_module`/`b_module` of every link whose node is built from **this** node model, which is tested against a second node model with a module of the same name |
-| `SetModuleKind` | a kind that cannot source or sink the streams already wired to the module, or that cannot hold the process model it already has |
+| `SetModuleKind` | a kind that cannot source or sink the streams already wired to the module, that cannot hold the process model it already has, or — `InUse` — that is not a transmitter or a receiver while a link names the module as its port, which is the only thing `Link::a_module` may be |
 | `SetProcessModel` | an unknown process model; a kind that may not have one; clearing a processor's |
 | `SetModuleAttr` | — the module form of `SetAttr` (a module needs the node model's name as well as its own, which is why it is not another `SetAttr::Target`) |
 | `Connect` | see 2.1; plus statwire rules (both statistic names required, indices must be 0) and stream rules (no statistic names, indices 0..65535) |

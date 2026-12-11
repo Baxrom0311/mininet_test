@@ -29,6 +29,12 @@ bool endpoint_names(const Model& m, const std::string& node_model, const std::st
     return n != nullptr && n->node_model == node_model;
 }
 
+// The kinds a link end may name. `Link::a_module`/`b_module` is the transmitter or receiver the
+// link attaches to, and the validator accepts nothing else there.
+bool can_be_port(model::ModuleKind k) {
+    return k == model::ModuleKind::Transmitter || k == model::ModuleKind::Receiver;
+}
+
 EditError check_connection(const model::NodeModel& nm, const model::Connection& c) {
     if (EditError e = check_name(c.name); e != EditError::Ok) return e;
     if (find_by_name(nm.connections, c.name) != nullptr) return EditError::NameInUse;
@@ -216,6 +222,18 @@ EditError SetModuleKind::apply(Model& m) {
         if (c.kind != model::ConnKind::Stream) continue;
         if (c.src_module == module_ && !can_source_stream(kind_)) return EditError::KindInvalid;
         if (c.dst_module == module_ && !can_sink_stream(kind_)) return EditError::KindInvalid;
+    }
+    // A module a link names as its port has to stay something a link may name. The validator's
+    // rule is exactly the two transceiver kinds ("module 'x' is not a transmitter or receiver"),
+    // and the links live in another editor entirely: a node-editor edit that invalidates an
+    // object on the project canvas is a complaint the user sees nowhere near what they did.
+    if (!can_be_port(kind_)) {
+        for (const model::Link& l : m.links) {
+            if (endpoint_names(m, nm_, l.a, l.a_module, module_) ||
+                endpoint_names(m, nm_, l.b, l.b_module, module_)) {
+                return EditError::InUse;
+            }
+        }
     }
     old_kind_ = mod->kind;
     mod->kind = kind_;
