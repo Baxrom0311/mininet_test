@@ -1,0 +1,368 @@
+#include "netlab/ui/commands.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace netlab::ui {
+namespace {
+
+using model::Model;
+
+template <typename T>
+T* find_by_name(std::vector<T>& v, const std::string& name) {
+    auto it = std::find_if(v.begin(), v.end(), [&](const T& e) { return e.name == name; });
+    return it == v.end() ? nullptr : &*it;
+}
+
+template <typename T>
+const T* find_by_name(const std::vector<T>& v, const std::string& name) {
+    auto it = std::find_if(v.begin(), v.end(), [&](const T& e) { return e.name == name; });
+    return it == v.end() ? nullptr : &*it;
+}
+
+// A name has to survive a round trip through the file format, so the format's own limit is the
+// one checked here rather than a limit of this layer's choosing.
+EditError check_name(const std::string& n) {
+    if (n.empty() || n.size() > model::kMaxNameLength) return EditError::NameInvalid;
+    return EditError::Ok;
+}
+
+// True when `candidate` is `root` or lies below it in the subnet tree. Walks the parent chain
+// rather than comparing names once, because a one-level check lets A be moved into B while B
+// sits under A, which loses both of them from every view that descends from the top.
+bool is_at_or_below(const Model& m, const std::string& candidate, const std::string& root) {
+    std::string cur = candidate;
+    for (std::size_t guard = 0; guard <= m.subnets.size(); ++guard) {
+        if (cur.empty()) return false;
+        if (cur == root) return true;
+        const model::Subnet* s = find_by_name(m.subnets, cur);
+        if (s == nullptr) return false;
+        cur = s->parent;
+    }
+    return false;  // a parent chain longer than the subnet count is already a cycle
+}
+
+std::vector<model::NamedValue>* attrs_of(Model& m, SetAttr::Target t, const std::string& object) {
+    if (t == SetAttr::Target::Node) {
+        model::Node* n = find_by_name(m.nodes, object);
+        return n == nullptr ? nullptr : &n->attrs;
+    }
+    model::Link* l = find_by_name(m.links, object);
+    return l == nullptr ? nullptr : &l->attrs;
+}
+
+}  // namespace
+
+const char* describe(EditError e) {
+    switch (e) {
+        case EditError::Ok: return "ok";
+        case EditError::NoSuchObject: return "there is no object of that name";
+        case EditError::NameInUse: return "that name is already taken";
+        case EditError::NameInvalid: return "that is not a usable name";
+        case EditError::EndpointInvalid: return "those endpoints cannot be joined";
+        case EditError::WouldCycle: return "that would put a subnet inside itself";
+        case EditError::IndexOutOfRange: return "that position does not exist";
+    }
+    return "unknown";
+}
+
+// --- AddNode -----------------------------------------------------------------------------
+
+AddNode::AddNode(std::string name, std::string node_model, double x, double y, std::string subnet) {
+    node_.name = std::move(name);
+    node_.node_model = std::move(node_model);
+    node_.x = x;
+    node_.y = y;
+    node_.subnet = std::move(subnet);
+}
+
+std::string AddNode::describe() const { return "add " + node_.name; }
+
+EditError AddNode::apply(Model& m) {
+    if (EditError e = check_name(node_.name); e != EditError::Ok) return e;
+    if (find_by_name(m.nodes, node_.name) != nullptr) return EditError::NameInUse;
+    if (!node_.subnet.empty() && find_by_name(m.subnets, node_.subnet) == nullptr) {
+        return EditError::NoSuchObject;
+    }
+    m.nodes.push_back(node_);
+    return EditError::Ok;
+}
+
+void AddNode::revert(Model& m) {
+    // The node was appended and nothing since has touched the list, so it is the last entry.
+    m.nodes.pop_back();
+}
+
+// --- DeleteNode --------------------------------------------------------------------------
+
+DeleteNode::DeleteNode(std::string name) : name_(std::move(name)) {}
+
+std::string DeleteNode::describe() const { return "delete " + name_; }
+
+EditError DeleteNode::apply(Model& m) {
+    auto it = std::find_if(m.nodes.begin(), m.nodes.end(),
+                           [&](const model::Node& n) { return n.name == name_; });
+    if (it == m.nodes.end()) return EditError::NoSuchObject;
+
+    node_ = *it;
+    node_index_ = static_cast<std::size_t>(it - m.nodes.begin());
+
+    links_.clear();
+    for (std::size_t i = 0; i < m.links.size(); ++i) {
+        if (m.links[i].a == name_ || m.links[i].b == name_) links_.emplace_back(i, m.links[i]);
+    }
+    // Erase from the back so each recorded index still names the right element as we go.
+    for (auto r = links_.rbegin(); r != links_.rend(); ++r) {
+        m.links.erase(m.links.begin() + static_cast<std::ptrdiff_t>(r->first));
+    }
+    m.nodes.erase(m.nodes.begin() + static_cast<std::ptrdiff_t>(node_index_));
+    return EditError::Ok;
+}
+
+void DeleteNode::revert(Model& m) {
+    m.nodes.insert(m.nodes.begin() + static_cast<std::ptrdiff_t>(node_index_), node_);
+    // Ascending, so every earlier link is already back before a later index is used.
+    for (const auto& [index, link] : links_) {
+        m.links.insert(m.links.begin() + static_cast<std::ptrdiff_t>(index), link);
+    }
+}
+
+// --- MoveNode ----------------------------------------------------------------------------
+
+MoveNode::MoveNode(std::string name, double x, double y) : name_(std::move(name)), x_(x), y_(y) {}
+
+std::string MoveNode::describe() const { return "move " + name_; }
+
+EditError MoveNode::apply(Model& m) {
+    model::Node* n = find_by_name(m.nodes, name_);
+    if (n == nullptr) return EditError::NoSuchObject;
+    old_x_ = n->x;
+    old_y_ = n->y;
+    n->x = x_;
+    n->y = y_;
+    return EditError::Ok;
+}
+
+void MoveNode::revert(Model& m) {
+    if (model::Node* n = find_by_name(m.nodes, name_); n != nullptr) {
+        n->x = old_x_;
+        n->y = old_y_;
+    }
+}
+
+bool MoveNode::merge(const MoveNode& next) {
+    if (next.name_ != name_) return false;
+    // Keep the ORIGINAL old position: the whole drag has to undo to where it started, not to
+    // wherever the pointer was one event ago.
+    x_ = next.x_;
+    y_ = next.y_;
+    return true;
+}
+
+// --- RenameNode --------------------------------------------------------------------------
+
+RenameNode::RenameNode(std::string from, std::string to)
+    : from_(std::move(from)), to_(std::move(to)) {}
+
+std::string RenameNode::describe() const { return "rename " + from_ + " to " + to_; }
+
+EditError RenameNode::apply(Model& m) {
+    if (EditError e = check_name(to_); e != EditError::Ok) return e;
+    if (find_by_name(m.nodes, from_) == nullptr) return EditError::NoSuchObject;
+    if (to_ != from_ && find_by_name(m.nodes, to_) != nullptr) return EditError::NameInUse;
+
+    links_ = overrides_ = stats_ = 0;
+    find_by_name(m.nodes, from_)->name = to_;
+    for (model::Link& l : m.links) {
+        if (l.a == from_) { l.a = to_; ++links_; }
+        if (l.b == from_) { l.b = to_; ++links_; }
+    }
+    for (model::Scenario& s : m.scenarios) {
+        for (model::Override& o : s.overrides) {
+            if (o.target_kind == model::TargetKind::Node && o.target == from_) {
+                o.target = to_;
+                ++overrides_;
+            }
+        }
+        for (model::StatSelection& ss : s.statistics) {
+            if (ss.scope == from_) { ss.scope = to_; ++stats_; }
+        }
+    }
+    return EditError::Ok;
+}
+
+void RenameNode::revert(Model& m) {
+    if (model::Node* n = find_by_name(m.nodes, to_); n != nullptr) n->name = from_;
+    for (model::Link& l : m.links) {
+        if (l.a == to_) l.a = from_;
+        if (l.b == to_) l.b = from_;
+    }
+    for (model::Scenario& s : m.scenarios) {
+        for (model::Override& o : s.overrides) {
+            if (o.target_kind == model::TargetKind::Node && o.target == to_) o.target = from_;
+        }
+        for (model::StatSelection& ss : s.statistics) {
+            if (ss.scope == to_) ss.scope = from_;
+        }
+    }
+}
+
+// --- AddLink / DeleteLink ------------------------------------------------------------------
+
+AddLink::AddLink(std::string name, std::string link_model, std::string a, std::string b) {
+    link_.name = std::move(name);
+    link_.link_model = std::move(link_model);
+    link_.a = std::move(a);
+    link_.b = std::move(b);
+}
+
+std::string AddLink::describe() const { return "connect " + link_.a + " to " + link_.b; }
+
+EditError AddLink::apply(Model& m) {
+    if (EditError e = check_name(link_.name); e != EditError::Ok) return e;
+    if (find_by_name(m.links, link_.name) != nullptr) return EditError::NameInUse;
+    if (link_.a == link_.b) return EditError::EndpointInvalid;
+    if (find_by_name(m.nodes, link_.a) == nullptr) return EditError::NoSuchObject;
+    if (find_by_name(m.nodes, link_.b) == nullptr) return EditError::NoSuchObject;
+    m.links.push_back(link_);
+    return EditError::Ok;
+}
+
+void AddLink::revert(Model& m) { m.links.pop_back(); }
+
+DeleteLink::DeleteLink(std::string name) : name_(std::move(name)) {}
+
+std::string DeleteLink::describe() const { return "delete link " + name_; }
+
+EditError DeleteLink::apply(Model& m) {
+    auto it = std::find_if(m.links.begin(), m.links.end(),
+                           [&](const model::Link& l) { return l.name == name_; });
+    if (it == m.links.end()) return EditError::NoSuchObject;
+    link_ = *it;
+    index_ = static_cast<std::size_t>(it - m.links.begin());
+    m.links.erase(it);
+    return EditError::Ok;
+}
+
+void DeleteLink::revert(Model& m) {
+    m.links.insert(m.links.begin() + static_cast<std::ptrdiff_t>(index_), link_);
+}
+
+// --- AddSubnet / Reparent ------------------------------------------------------------------
+
+AddSubnet::AddSubnet(std::string name, double x, double y, std::string parent) {
+    subnet_.name = std::move(name);
+    subnet_.x = x;
+    subnet_.y = y;
+    subnet_.parent = std::move(parent);
+}
+
+std::string AddSubnet::describe() const { return "add subnet " + subnet_.name; }
+
+EditError AddSubnet::apply(Model& m) {
+    if (EditError e = check_name(subnet_.name); e != EditError::Ok) return e;
+    if (find_by_name(m.subnets, subnet_.name) != nullptr) return EditError::NameInUse;
+    if (!subnet_.parent.empty() && find_by_name(m.subnets, subnet_.parent) == nullptr) {
+        return EditError::NoSuchObject;
+    }
+    m.subnets.push_back(subnet_);
+    return EditError::Ok;
+}
+
+void AddSubnet::revert(Model& m) { m.subnets.pop_back(); }
+
+Reparent::Reparent(Kind kind, std::string name, std::string new_parent)
+    : kind_(kind), name_(std::move(name)), new_parent_(std::move(new_parent)) {}
+
+std::string Reparent::describe() const {
+    return "move " + name_ + (new_parent_.empty() ? " to the top level" : " into " + new_parent_);
+}
+
+EditError Reparent::apply(Model& m) {
+    if (!new_parent_.empty() && find_by_name(m.subnets, new_parent_) == nullptr) {
+        return EditError::NoSuchObject;
+    }
+    if (kind_ == Kind::Node) {
+        model::Node* n = find_by_name(m.nodes, name_);
+        if (n == nullptr) return EditError::NoSuchObject;
+        old_parent_ = n->subnet;
+        n->subnet = new_parent_;
+        return EditError::Ok;
+    }
+    model::Subnet* s = find_by_name(m.subnets, name_);
+    if (s == nullptr) return EditError::NoSuchObject;
+    if (is_at_or_below(m, new_parent_, name_)) return EditError::WouldCycle;
+    old_parent_ = s->parent;
+    s->parent = new_parent_;
+    return EditError::Ok;
+}
+
+void Reparent::revert(Model& m) {
+    if (kind_ == Kind::Node) {
+        if (model::Node* n = find_by_name(m.nodes, name_); n != nullptr) n->subnet = old_parent_;
+        return;
+    }
+    if (model::Subnet* s = find_by_name(m.subnets, name_); s != nullptr) s->parent = old_parent_;
+}
+
+// --- SetAttr / ClearAttr --------------------------------------------------------------------
+
+SetAttr::SetAttr(Target target, std::string object, std::string attr, model::Value value)
+    : target_(target), object_(std::move(object)), attr_(std::move(attr)), value_(std::move(value)) {}
+
+std::string SetAttr::describe() const { return "set " + attr_ + " on " + object_; }
+
+EditError SetAttr::apply(Model& m) {
+    if (EditError e = check_name(attr_); e != EditError::Ok) return e;
+    std::vector<model::NamedValue>* attrs = attrs_of(m, target_, object_);
+    if (attrs == nullptr) return EditError::NoSuchObject;
+
+    auto it = std::find_if(attrs->begin(), attrs->end(),
+                           [&](const model::NamedValue& nv) { return nv.name == attr_; });
+    if (it == attrs->end()) {
+        existed_ = false;
+        index_ = attrs->size();
+        attrs->push_back(model::NamedValue{attr_, value_});
+        return EditError::Ok;
+    }
+    existed_ = true;
+    index_ = static_cast<std::size_t>(it - attrs->begin());
+    old_value_ = it->value;
+    it->value = value_;
+    return EditError::Ok;
+}
+
+void SetAttr::revert(Model& m) {
+    std::vector<model::NamedValue>* attrs = attrs_of(m, target_, object_);
+    if (attrs == nullptr || index_ >= attrs->size()) return;
+    if (existed_) {
+        (*attrs)[index_].value = old_value_;
+    } else {
+        attrs->erase(attrs->begin() + static_cast<std::ptrdiff_t>(index_));
+    }
+}
+
+ClearAttr::ClearAttr(SetAttr::Target target, std::string object, std::string attr)
+    : target_(target), object_(std::move(object)), attr_(std::move(attr)) {}
+
+std::string ClearAttr::describe() const { return "clear " + attr_ + " on " + object_; }
+
+EditError ClearAttr::apply(Model& m) {
+    std::vector<model::NamedValue>* attrs = attrs_of(m, target_, object_);
+    if (attrs == nullptr) return EditError::NoSuchObject;
+    auto it = std::find_if(attrs->begin(), attrs->end(),
+                           [&](const model::NamedValue& nv) { return nv.name == attr_; });
+    if (it == attrs->end()) return EditError::NoSuchObject;
+    old_ = *it;
+    index_ = static_cast<std::size_t>(it - attrs->begin());
+    attrs->erase(it);
+    return EditError::Ok;
+}
+
+void ClearAttr::revert(Model& m) {
+    std::vector<model::NamedValue>* attrs = attrs_of(m, target_, object_);
+    if (attrs == nullptr) return;
+    attrs->insert(attrs->begin() + static_cast<std::ptrdiff_t>(std::min(index_, attrs->size())), old_);
+}
+
+}  // namespace netlab::ui

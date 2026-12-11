@@ -1,0 +1,104 @@
+#include "netlab/ui/document.hpp"
+
+#include <utility>
+
+namespace netlab::ui {
+
+Document::Document(model::Model m, std::string path)
+    : model_(std::move(m)), path_(std::move(path)) {
+    revalidate();
+}
+
+void Document::revalidate() {
+    const std::expected<void, model::Error> r = model::validate(model_);
+    if (r.has_value()) {
+        validity_ = Validity{};
+        return;
+    }
+    validity_.valid = false;
+    validity_.message = r.error().message;
+    validity_.object = r.error().path;
+}
+
+EditError Document::run(CommandPtr c) {
+    if (!c) return EditError::NoSuchObject;
+    const EditError e = c->apply(model_);
+    if (e != EditError::Ok) return e;  // the command left the model alone, so nothing else moves
+
+    // Measured BEFORE the push: the new command will sit at this depth, so a save recorded any
+    // deeper than it was on the branch this edit has just discarded and can never be undone back
+    // to. A save at exactly this depth is the state we are editing from and survives. Comparing
+    // after the push instead is off by one, and the document then calls itself unmodified while
+    // holding something no file contains - which the test for it caught.
+    const std::ptrdiff_t depth_before = static_cast<std::ptrdiff_t>(done_.size());
+    done_.push_back(std::move(c));
+    undone_.clear();
+    if (saved_depth_ > depth_before) saved_depth_ = -1;
+    modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
+    revalidate();
+    return EditError::Ok;
+}
+
+std::string Document::undo_text() const {
+    return done_.empty() ? std::string{} : done_.back()->describe();
+}
+
+std::string Document::redo_text() const {
+    return undone_.empty() ? std::string{} : undone_.back()->describe();
+}
+
+bool Document::undo() {
+    if (done_.empty()) return false;
+    CommandPtr c = std::move(done_.back());
+    done_.pop_back();
+    c->revert(model_);
+    undone_.push_back(std::move(c));
+    modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
+    revalidate();
+    return true;
+}
+
+bool Document::redo() {
+    if (undone_.empty()) return false;
+    CommandPtr c = std::move(undone_.back());
+    undone_.pop_back();
+    // This command applied once already at this exact point in the history, so it applies again.
+    // If it somehow does not, the stack would be lying about what the model holds, so the
+    // command is dropped rather than pushed back onto the done stack.
+    if (c->apply(model_) != EditError::Ok) {
+        revalidate();
+        return false;
+    }
+    done_.push_back(std::move(c));
+    modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
+    revalidate();
+    return true;
+}
+
+void Document::mark_saved() {
+    saved_depth_ = static_cast<std::ptrdiff_t>(done_.size());
+    modified_ = false;
+}
+
+std::expected<Document, model::Error> Document::open(const std::string& path) {
+    std::expected<model::Model, model::Error> m = model::load_file(path);
+    if (!m.has_value()) return std::unexpected(m.error());
+    return Document(std::move(*m), path);
+}
+
+std::expected<void, model::Error> Document::save() {
+    const std::expected<void, model::Error> r = model::write_file(model_, path_);
+    if (!r.has_value()) return r;
+    mark_saved();
+    return {};
+}
+
+std::expected<void, model::Error> Document::save_as(const std::string& path) {
+    const std::expected<void, model::Error> r = model::write_file(model_, path);
+    if (!r.has_value()) return r;
+    path_ = path;
+    mark_saved();
+    return {};
+}
+
+}  // namespace netlab::ui

@@ -33,3 +33,8 @@ foreach(m ${NETLAB_MODULES})
     add_subdirectory(modules/${m})
   endif()
 endforeach()
+
+# The desktop interface is a layer above the modules, not one of them, so it is added by name
+# rather than swept up by the glob above: nothing under modules/ may depend on it, and it is the
+# only part of the tree allowed to depend on anything outside the standard library.
+add_subdirectory(ui)

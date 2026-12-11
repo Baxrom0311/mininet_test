@@ -1,0 +1,51 @@
+// An edit to a model, and the stack that remembers them.
+//
+// Nothing outside this layer mutates a `model::Model`. The app layer holds a `const Model&` and
+// a `Document`, and every change it wants goes through a `Command`. That is not about the undo
+// menu: a command that can revert itself is a command a test can check, by applying it,
+// reverting it, and requiring the model to compare equal to what it started as. Every structure
+// in `model.hpp` has `operator==` defaulted, so that check is exact and costs one line.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "netlab/model/model.hpp"
+
+namespace netlab::ui {
+
+// Why a command did not apply. A command that returns anything but `Ok` must leave the model
+// EXACTLY as it found it - half-applied commands are what make an undo stack lie.
+enum class EditError : std::uint8_t {
+    Ok = 0,
+    NoSuchObject,     // the node, link, subnet, module or state named is not in the model
+    NameInUse,        // a sibling of the same kind already has that name
+    NameInvalid,      // empty, too long, or otherwise not a name this format can carry
+    EndpointInvalid,  // a link whose endpoints are the same object, or are not nodes
+    WouldCycle,       // a subnet moved inside itself or one of its own descendants
+    IndexOutOfRange,  // a stream index or list position outside what the object has
+};
+
+const char* describe(EditError e);
+
+class Command {
+public:
+    virtual ~Command() = default;
+
+    // Shown in the undo menu, so it is written for a user: "delete node_4", not "DeleteNode".
+    virtual std::string describe() const = 0;
+
+    // Applies the edit. On anything but `Ok` the model is untouched. On `Ok` the command has
+    // stored whatever `revert` will need - a deleted node's attributes, the links that went with
+    // it, the position a list entry came from.
+    virtual EditError apply(model::Model& m) = 0;
+
+    // Undoes exactly what `apply` did. Only ever called on a command whose `apply` returned `Ok`
+    // and whose effects are still the most recent on the model.
+    virtual void revert(model::Model& m) = 0;
+};
+
+using CommandPtr = std::unique_ptr<Command>;
+
+}  // namespace netlab::ui
