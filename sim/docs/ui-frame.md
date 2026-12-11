@@ -263,8 +263,10 @@ Two decisions that are behaviour, not taste, and that a reviewer should weigh:
   it will take back.
 - **Title**: `*net.nlm - NetLab`, the asterisk being the modified flag. Undoing back to the point
   the document was last saved at clears it, which `ui::core` already gets right.
-- **Status area**: one label, `Model valid` or `Invalid: <message> at <path>` from
-  `Document::validity()`, recomputed after every edit. It is a label and **never** a dialog: a
+- **Status area**: one label, `Model valid` or `Invalid: coordinates must be finite at node
+  'n1'` from `Document::validity()`, recomputed after every edit. The validator's own path is
+  positional (`nodes[2].x`), which is not what the user called the thing, so
+  `frame::object_at_path` resolves it against the model and the raw path goes in the tooltip. It is a label and **never** a dialog: a
   model is *allowed* to be invalid while it is being built (you cannot draw a link before the
   node it ends on exists), and a tool that interrupts you about it is a tool you stop using.
 - **Close**: a modified document asks Save / Discard / Cancel. Cancel keeps the window and the
@@ -287,7 +289,7 @@ equivalent for the frame's own code.
 
 `netlab_ui_frame_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
 first widget), `QT_QPA_PLATFORM=offscreen` set on the ctest test and defaulted in the binary.
-**16 test cases, 238 assertions**, measured by running the binary.
+**17 test cases, 259 assertions**, measured by running the binary.
 
 They drive the frame the way a user does - find the `QAction`, trigger it, look at what the
 document and the widgets then say - rather than calling internal helpers:
@@ -301,7 +303,8 @@ document and the widgets then say - rather than calling internal helpers:
   not a model; `File > New`; the status area carrying an invalid model without one dialog; an
   editor's menu appearing only while its tab is current; the inspector following the current
   editor and ignoring a background tab; the outline's containment, selection survival and
-  selection drop on delete.
+  selection drop on delete; and `object_at_path` over its whole edge - a stale index, a path
+  that names no canvas object, a negative index and one too large for `std::size_t`.
 - `test_inspector.cpp`: the row list against the schema exactly; an edit of **each** attribute
   type and the command it produces, by name, plus the model value afterwards; a compound field
   and a list element's field editing through their root with the siblings intact; list append and
@@ -323,7 +326,12 @@ cases.
 ### 6.1 What was measured, and with what
 
 - GCC 15, `-DNETLAB_BUILD_UI=ON`, ASan+UBSan, `-Wall -Wextra -Wpedantic -Wshadow -Wconversion
-  -Werror`: the whole tree builds (660 targets) and `netlab_ui_frame_tests` passes, 0.13 s.
+  -Werror`: the whole tree builds and the WHOLE suite passes - `ctest -j2 --timeout 9000`,
+  **34/34, 0 failed, 1637 s**, the two long validation gates included (`netlab_validate_suite`
+  792 s, `netlab_validate_case_eth_coax_collisions` 1259 s). `netlab_ui_frame_tests` is 0.16 s
+  of that. Four of this branch's commits landed after that run started, so its copy of the
+  frame's test binary is a few revisions old; the binary was rebuilt and re-run after each of
+  them, under GCC and under Clang.
 - The tests are leak-free under LeakSanitizer, and LeakSanitizer is really on here: a
   deliberately leaking two-line program built with the same `-fsanitize=address` reports its 16
   bytes and exits 1, which is the check that makes "no leaks" mean something. Widgets are either
@@ -388,9 +396,10 @@ no Qt Charts.
    a user will notice before they notice anything else on this list.
 5. **No scenario or statistic editing, no run, no results.** `Scenario`, `StatSelection` and
    everything in section 4.5-4.6 of the specification are untouched here.
-6. **The validity read-out does not highlight the offending object.** It names it as
-   `model::Error::path` gives it (`nodes[12].x`); turning that path into a selection an editor
-   can highlight is not written. The information is all there - `Validity::object`.
+6. **Nothing highlights the offending object yet.** `frame::object_at_path` turns the
+   validator's path into a `Selection` and the status area uses it, so the line reads
+   `Invalid: coordinates must be finite at node 'n1'` - but no editor draws anything from it,
+   because no editor draws anything yet. The canvas is where this becomes visible.
 7. **A list element cannot be reordered or inserted**, only appended and removed. Reordering is
    expressible through `SetAttr` exactly as append is; it just needs a gesture.
 8. **No settings, no window-state persistence, no recent-files list, no keyboard-shortcut
