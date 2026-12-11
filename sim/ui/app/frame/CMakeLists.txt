@@ -43,6 +43,7 @@ add_executable(netlab_ui_frame_tests
   tests/test_frame.cpp
   tests/test_inspector.cpp
   tests/test_editor_contract.cpp
+  tests/test_robustness.cpp
   tests/qt_strings.hpp)
 target_link_libraries(netlab_ui_frame_tests
   PRIVATE netlab_ui_frame netlab_ui_core netlab_warnings Catch2::Catch2)

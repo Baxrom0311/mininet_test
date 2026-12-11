@@ -18,6 +18,8 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 
 #include "netlab/ui/commands.hpp"
@@ -31,6 +33,14 @@ using model::Value;
 using model::ValueKind;
 
 constexpr int kDepthLimit = model::kMaxValueDepth;
+
+// How many elements of a list attribute get a row of their own. Nothing in the `.nlm` format or
+// in `model::validate` limits a list's length - a twenty-thousand-element list is a valid value
+// in a file under a megabyte - and one row, one tree item and one editing widget per element is
+// a sheet nobody can read built over minutes nobody will wait. The rest are counted in one row
+// that says how many there are, which is the same decision `kDepthLimit` already makes about a
+// value that nests too far.
+constexpr std::size_t kMaxListRows = 256;
 
 bool is_container(ValueKind k) { return k == ValueKind::List || k == ValueKind::Compound; }
 
@@ -206,6 +216,17 @@ const T* find_named(const std::vector<T>& v, const std::string& name) {
     return nullptr;
 }
 
+// The same, given the position the name was at when the row was built. A `SetAttr` appends, so
+// the positions of the entries already there do not move and the hint holds; when it does not -
+// a `ClearAttr` erased an earlier one, or the document was replaced - the name check fails and
+// the scan answers. One comparison instead of one scan per row is the difference between linear
+// and quadratic in the size of an attribute interface.
+template <class T>
+const T* find_named_at(const std::vector<T>& v, const std::string& name, std::size_t hint) {
+    if (hint < v.size() && v[hint].name == name) return &v[hint];
+    return find_named(v, name);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -315,12 +336,20 @@ model::Value AttributeInspector::row_value(const Row& row) const {
     const std::vector<model::AttrDef>* defs = target_defs();
     const std::vector<model::NamedValue>* attrs = target_attrs();
     if (defs == nullptr || attrs == nullptr) return Value{};
-    const AttrDef* root_def = find_named(*defs, row.root_attr);
+    const AttrDef* root_def = find_named_at(*defs, row.root.name, row.root.def_at);
     if (root_def == nullptr) return Value{};
-    const NamedValue* assigned = find_named(*attrs, row.root_attr);
-    const Value root = assigned != nullptr ? assigned->value : conforming_value(*root_def);
+    const NamedValue* assigned = find_named_at(*attrs, row.root.name, row.root.attr_at);
+    // Read THROUGH the assignment rather than copying it first. The copy cost one deep copy of
+    // the root attribute's whole value per row, which for a list attribute is one copy of the
+    // list per element - quadratic, and measurably so: a 20000-element list took seven minutes
+    // to put on screen, nearly all of it here.
+    if (assigned != nullptr) {
+        std::optional<Value> v = value_at(assigned->value, *root_def, row.steps);
+        return v.has_value() ? std::move(*v) : Value{};
+    }
+    const Value root = conforming_value(*root_def);
     std::optional<Value> v = value_at(root, *root_def, row.steps);
-    return v.has_value() ? *v : Value{};
+    return v.has_value() ? std::move(*v) : Value{};
 }
 
 QStringList AttributeInspector::rows() const {
@@ -370,13 +399,22 @@ bool AttributeInspector::list_shape_changed() const {
     for (const Row& r : rows_) {
         if (!r.is_list || r.item == nullptr) continue;
         const Value v = row_value(r);
-        // How many child rows this list WOULD have now. A value whose kind is not a list at all
-        // (a document the validator has already rejected, which the sheet still has to show) has
-        // no element rows, so a row set built from it is still current. Calling that a change
-        // rebuilt the sheet on every refresh - which is every edit - and so destroyed the editing
-        // widget the edit had just come out of, inside its own signal.
+        // How many element rows this value WOULD be built from now. Both reviews of this frame
+        // landed on this line from opposite sides and each was right about one half:
+        //
+        //   * a value whose kind is not a list at all (a document the validator has already
+        //     rejected, which the sheet still has to show) is built from NO elements, so a row
+        //     set built from it is still current. Calling that a change rebuilt the sheet on
+        //     every refresh - which is every edit - and so destroyed the editing widget the edit
+        //     had just come out of, inside its own signal.
+        //   * the comparison has to be against the length the rows were BUILT from and not
+        //     against the number of child items, because past `kMaxListRows` those two stop
+        //     being the same number and a list that grows from 300 to 301 would look unchanged.
+        //
+        // `list_items` is 0 unless the rows were built from a list, so one comparison answers
+        // both, including a value that stopped being a list: 0 against the length it had.
         const std::size_t expected = v.kind == ValueKind::List ? v.items.size() : 0;
-        if (static_cast<std::size_t>(r.item->childCount()) != expected) return true;
+        if (expected != r.list_items) return true;
     }
     return false;
 }
@@ -412,13 +450,31 @@ void AttributeInspector::rebuild() {
     }
     built_defs_ = *defs;
 
-    for (const AttrDef& def : *defs) {
+    // Where each assignment sits, looked up once for the whole sheet rather than scanned once
+    // per row. Only ever looked up, never iterated, so it puts no order into anything
+    // (sim/CONTRACT.md).
+    const std::vector<NamedValue>* attrs = target_attrs();
+    std::unordered_map<std::string_view, std::size_t> assigned_at;
+    if (attrs != nullptr) {
+        assigned_at.reserve(attrs->size() * 2);
+        for (std::size_t i = 0; i < attrs->size(); ++i) {
+            assigned_at.emplace(std::string_view((*attrs)[i].name), i);
+        }
+    }
+
+    for (std::size_t i = 0; i < defs->size(); ++i) {
+        const AttrDef& def = (*defs)[i];
         // `model::validate` refuses an instance assignment to an attribute that is derived or
         // not promoted, so offering an editor for one would be offering an edit that cannot be
         // saved. They are shown, because the value is worth seeing, and not editable.
         const bool editable = def.promoted && def.derived.empty();
+        RootRef root;
+        root.name = def.name;
+        root.def_at = i;
+        const auto at = assigned_at.find(std::string_view(def.name));
+        root.attr_at = at == assigned_at.end() ? 0 : at->second;
         build_rows(nullptr, QString::fromStdString(def.name), QString::fromStdString(def.name),
-                   def.name, {}, def, editable, 0);
+                   root, {}, def, editable, 0);
     }
     tree_->expandAll();
 
@@ -430,7 +486,7 @@ void AttributeInspector::rebuild() {
 }
 
 void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& label,
-                                    const QString& path, const std::string& root_attr,
+                                    const QString& path, const RootRef& root,
                                     std::vector<AttrStep> steps, const model::AttrDef& def,
                                     bool editable, int depth) {
     // `model::kMaxValueDepth` is 32 and a document that reaches it is one the validator has
@@ -467,7 +523,7 @@ void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& labe
 
     Row row;
     row.path = path;
-    row.root_attr = root_attr;
+    row.root = root;
     row.steps = std::move(steps);
     row.def = def;
     row.is_list = def.kind == ValueKind::List;
@@ -479,6 +535,7 @@ void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& labe
     rows_.push_back(std::move(row));
 
     const Value value = row_value(rows_[index]);
+    if (value.kind == ValueKind::List) rows_[index].list_items = value.items.size();
     if (rows_[index].editable) {
         QWidget* w = make_editor(index);
         rows_[index].editor = w;
@@ -493,17 +550,30 @@ void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& labe
             std::vector<AttrStep> child = rows_[index].steps;
             child.push_back(AttrStep{false, 0, f.name});
             build_rows(item, QString::fromStdString(f.name),
-                       path + QStringLiteral(".") + QString::fromStdString(f.name), root_attr,
+                       path + QStringLiteral(".") + QString::fromStdString(f.name), root,
                        std::move(child), f, editable, depth + 1);
         }
     } else if (def.kind == ValueKind::List && value.kind == ValueKind::List) {
         const AttrDef ed = element_def(def);
-        for (std::size_t i = 0; i < value.items.size(); ++i) {
+        const std::size_t with_rows = std::min(value.items.size(), kMaxListRows);
+        for (std::size_t i = 0; i < with_rows; ++i) {
             std::vector<AttrStep> child = rows_[index].steps;
             child.push_back(AttrStep{true, i, {}});
             build_rows(item, QStringLiteral("[%1]").arg(i),
-                       path + QStringLiteral("[%1]").arg(i), root_attr, std::move(child), ed,
+                       path + QStringLiteral("[%1]").arg(i), root, std::move(child), ed,
                        editable, depth + 1);
+        }
+        if (with_rows < value.items.size()) {
+            // Counted, not hidden: the sheet says how much of the value it is not showing, so a
+            // list the user cannot scroll to the end of is still a list they can see the size of.
+            const std::size_t rest = value.items.size() - with_rows;
+            auto* more = new QTreeWidgetItem(item);
+            more->setText(0,
+                          QStringLiteral("[%1...%2]").arg(with_rows).arg(value.items.size() - 1));
+            more->setText(1, QStringLiteral("%1 more element%2; not shown")
+                                 .arg(rest)
+                                 .arg(rest == 1 ? QString() : QStringLiteral("s")));
+            more->setFlags(Qt::ItemIsEnabled);
         }
     }
 }
@@ -594,12 +664,21 @@ void AttributeInspector::commit(std::size_t row_index) {
             if (line == nullptr) return;
             bool ok = false;
             const double parsed = line->text().trimmed().toDouble(&ok);
-            // Not finite is not a number this format can carry: `model::check_value` refuses it,
-            // so "nan" would land in the document and leave it unsaveable - and the range clamp
-            // cannot stop it, because every comparison against a NaN is false and it walks
-            // straight through min and max. "inf" is refused rather than clamped to the maximum
-            // for the same reason the text is refused: a user who typed it did not ask for the
-            // biggest legal number.
+            // `QString::toDouble` accepts "nan", "inf" and "-inf" and reports SUCCESS for
+            // them, and not finite is not a number this format can carry: `model::check_value`
+            // refuses it and `model::write` validates before it serialises, so taking one would
+            // cost the user the ability to SAVE. Both reviews of this frame found this
+            // independently and wrote the same line; each saw a consequence the other did not:
+            //
+            //   * the range clamp cannot stop it, because every comparison against a NaN is
+            //     false and it walks straight through min and max.
+            //   * the attribute would then differ from itself, which makes every later pass of
+            //     the focus through this field another undo step.
+            //
+            // "inf" is refused rather than clamped to the maximum for the same reason the text
+            // is refused: a user who typed it did not ask for the biggest legal number. It is
+            // not a number of this type, and the same answer is given as for "twelve" - the
+            // model is left alone and the field is put back to what the model says.
             if (!ok || !std::isfinite(parsed)) { update_in_place(); return; }
             leaf.d = clamp_to_range(row.def, parsed);
             break;
@@ -630,16 +709,16 @@ bool AttributeInspector::write_row(const Row& row, const model::Value& leaf) {
     const std::vector<model::AttrDef>* defs = target_defs();
     const std::vector<model::NamedValue>* attrs = target_attrs();
     if (defs == nullptr || attrs == nullptr) return false;
-    const AttrDef* root_def = find_named(*defs, row.root_attr);
+    const AttrDef* root_def = find_named_at(*defs, row.root.name, row.root.def_at);
     if (root_def == nullptr) return false;
 
-    const NamedValue* assigned = find_named(*attrs, row.root_attr);
+    const NamedValue* assigned = find_named_at(*attrs, row.root.name, row.root.attr_at);
     Value root = assigned != nullptr ? assigned->value : conforming_value(*root_def);
     if (!set_at(root, *root_def, row.steps, leaf)) return false;
 
     const SetAttr::Target t = target_.kind == Selection::Kind::Node ? SetAttr::Target::Node
                                                                     : SetAttr::Target::Link;
-    return host_.submit(std::make_unique<SetAttr>(t, target_.object, row.root_attr,
+    return host_.submit(std::make_unique<SetAttr>(t, target_.object, row.root.name,
                                                   std::move(root))) == EditError::Ok;
 }
 
