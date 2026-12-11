@@ -59,8 +59,21 @@ public:
     double gain_db(double azimuth_deg, double elevation_deg) const;
 
 private:
+    // The three trigonometric values of a tabulated direction. They are constants of the point,
+    // so computing them once when the table is built instead of once per candidate per lookup
+    // turns five transcendental calls per candidate into one. It is BIT-IDENTICAL, not an
+    // approximation: `gain_db` evaluates the same expression on the same doubles, it just does
+    // not recompute `sin`, `cos` and the degree-to-radian conversion of a fixed table entry on
+    // every call. Measured in sim/docs/wireless.md section 11.
+    struct PointTrig {
+        double sin_el = 0.0, cos_el = 1.0, az_rad = 0.0;
+    };
+    static std::vector<PointTrig> precompute(const std::vector<PatternPoint>& pts);
+    std::size_t nearest_slow(double azimuth_deg, double elevation_deg) const;
+
     std::string name_ = "isotropic";
     std::vector<PatternPoint> pts_;
+    std::vector<PointTrig> trig_;  // same size and order as pts_
 };
 
 // Where an antenna points. `boresight_*` rotate the pattern; the default points along +x.

@@ -22,15 +22,16 @@ double angular_distance(double az1, double el1, double az2, double el2) {
     return std::acos(c);
 }
 
-// Azimuth folded into (-180, 180]. `fmod` rather than a subtract-in-a-loop: a boresight of
-// 1e300 (nothing validates an orientation) would spin that loop for the rest of the run, and a
-// NaN would spin it for ever.
+// Fold an azimuth into [-180, 180]. `AntennaOrientation` is a plain struct that nothing
+// validates, and the argument here is `direction - boresight`, so this has to cope with whatever
+// a scenario put in the boresight. The subtract-in-a-loop version this replaces took about
+// 2.8 million iterations for a boresight of 1e9 degrees and never terminated for 1e300 (measured:
+// the review's test was killed after 25 s). `std::remainder` lands in [-180, 180] by definition;
+// a non-finite boresight has no direction at all, so it is read as "on boresight" rather than
+// propagating a NaN into the gain table lookup.
 double wrap_azimuth(double deg) {
     if (!std::isfinite(deg)) return 0.0;
-    deg = std::fmod(deg, 360.0);
-    if (deg > 180.0) deg -= 360.0;
-    if (deg < -180.0) deg += 360.0;
-    return deg;
+    return std::remainder(deg, 360.0);
 }
 
 }  // namespace
@@ -47,7 +48,19 @@ std::expected<AntennaPattern, std::string> AntennaPattern::from_points(std::stri
     AntennaPattern a;
     a.name_ = std::move(name);
     a.pts_ = std::move(pts);
+    a.trig_ = precompute(a.pts_);
     return a;
+}
+
+std::vector<AntennaPattern::PointTrig> AntennaPattern::precompute(
+    const std::vector<PatternPoint>& pts) {
+    std::vector<PointTrig> out;
+    out.reserve(pts.size());
+    for (const PatternPoint& p : pts) {
+        const double e = to_rad(p.elevation_deg);
+        out.push_back(PointTrig{std::sin(e), std::cos(e), to_rad(p.azimuth_deg)});
+    }
+    return out;
 }
 
 AntennaPattern AntennaPattern::isotropic() { return AntennaPattern{}; }
@@ -74,12 +87,40 @@ AntennaPattern AntennaPattern::sector(double peak_gain_db, double beamwidth_deg,
             a.pts_.push_back(PatternPoint{static_cast<double>(az), static_cast<double>(el), g});
         }
     }
+    a.trig_ = precompute(a.pts_);
     return a;
 }
 
 double AntennaPattern::gain_db(double azimuth_deg, double elevation_deg) const {
     if (pts_.empty()) return 0.0;
-    const double az = wrap_azimuth(azimuth_deg);
+    if (trig_.size() != pts_.size())  // defensive: a pattern built without its cache
+        return pts_[nearest_slow(wrap_azimuth(azimuth_deg), elevation_deg)].gain_db;
+    const double a1 = to_rad(wrap_azimuth(azimuth_deg));
+    const double e1 = to_rad(elevation_deg);
+    const double sin_e1 = std::sin(e1), cos_e1 = std::cos(e1);
+    // Exactly the expression `angular_distance` evaluates, with the table's own sines, cosines
+    // and radians taken from the cache instead of recomputed: same operands, same order, same
+    // bits. `acos` is kept so that the comparison - and therefore which point wins a near-tie,
+    // which the class documents as "the order the caller declared" - is unchanged.
+    const auto dist = [&](std::size_t i) {
+        double c = sin_e1 * trig_[i].sin_el + cos_e1 * trig_[i].cos_el * std::cos(a1 - trig_[i].az_rad);
+        if (c > 1.0) c = 1.0;
+        if (c < -1.0) c = -1.0;
+        return std::acos(c);
+    };
+    std::size_t best = 0;
+    double best_d = dist(0);
+    for (std::size_t i = 1; i < pts_.size(); ++i) {
+        const double d = dist(i);
+        if (d < best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    return pts_[best].gain_db;
+}
+
+std::size_t AntennaPattern::nearest_slow(double az, double elevation_deg) const {
     std::size_t best = 0;
     double best_d = angular_distance(az, elevation_deg, pts_[0].azimuth_deg, pts_[0].elevation_deg);
     for (std::size_t i = 1; i < pts_.size(); ++i) {
@@ -89,7 +130,7 @@ double AntennaPattern::gain_db(double azimuth_deg, double elevation_deg) const {
             best = i;
         }
     }
-    return pts_[best].gain_db;
+    return best;
 }
 
 Direction direction_between(const Position& from, const Position& to) {
@@ -108,8 +149,10 @@ double antenna_gain_db(const AntennaPattern& pattern, const AntennaOrientation& 
                        const Position& from, const Position& to) {
     if (pattern.isotropic_table()) return 0.0;
     const Direction d = direction_between(from, to);
-    return pattern.gain_db(wrap_azimuth(d.azimuth_deg - o.boresight_azimuth_deg),
-                           d.elevation_deg - o.boresight_elevation_deg);
+    const double el = std::isfinite(o.boresight_elevation_deg)
+                          ? d.elevation_deg - o.boresight_elevation_deg
+                          : d.elevation_deg;
+    return pattern.gain_db(wrap_azimuth(d.azimuth_deg - o.boresight_azimuth_deg), el);
 }
 
 }  // namespace netlab::wireless

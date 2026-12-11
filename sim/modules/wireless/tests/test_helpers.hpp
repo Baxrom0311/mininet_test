@@ -19,7 +19,13 @@ struct Scenario {
     std::unique_ptr<process::Network> net;
     std::unique_ptr<WlanBuilder> builder;
 
-    explicit Scenario(std::uint64_t seed = 1, std::uint32_t partitions = 1, std::uint32_t threads = 1);
+    // `end_lookahead` is NetworkConfig::end_lookahead, i.e. the kernel's `max_run_ahead`. Zero
+    // (the default) keeps every partition in simulation-time lockstep: no partition may execute
+    // an event later than the earliest event still unexecuted anywhere. A positive value lets the
+    // partitions genuinely run ahead of each other by that much, which is the only way a
+    // partition sweep exercises a YAWNS window wider than one timestamp.
+    explicit Scenario(std::uint64_t seed = 1, std::uint32_t partitions = 1, std::uint32_t threads = 1,
+                      SimTime end_lookahead = SimTime{});
 
     process::Network& n() { return *net; }
     WlanBuilder& b() { return *builder; }
