@@ -77,6 +77,11 @@ Two causes, both fixed:
   that says how many they are, which is the decision `kMaxValueDepth` already makes about a value
   that nests too far.
 
+One consequence to know about: `Add item` on a list already past 256 appends to the model
+correctly but the new element has no row, so the user sees the count on the summary row go up and
+nothing else. Insert and reorder are already on the builder's not-done list; whoever adds them
+should give the sheet a way to page through a long list at the same time.
+
 Same document, after: **28 ms** and 257 rows. An element that is shown still edits through its
 root attribute with the 19 744 that are not shown left exactly as they were, which the test
 asserts.
