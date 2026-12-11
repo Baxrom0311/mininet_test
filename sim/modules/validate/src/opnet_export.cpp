@@ -683,21 +683,45 @@ bool row_is_unwritten(const VectorHeaderRow& row) {
            zero(row.expected);
 }
 
-Result<double> header_value(const VectorHeaderRow& row, Reduction r, const std::string& pattern) {
+// `sum` and `count` from a summary row have to subtract the converter's own end-of-vector marker
+// when the export window reached the end of the run, and must NOT subtract it when the window
+// stopped short - because the marker sits at the vector's last grid point, inside the window in
+// the first case and outside it in the second. MEASURED on this project's own staging files
+// (sim/docs/validation.md section 6): every export whose window stops short carries a fractional
+// `Max Time` one sample past the bound (10.0055, 20.0044, 40.0027 s), while every export that
+// runs to the end carries a `Max Time` exactly equal to the run's `-duration` - and the audit of
+// `eth-coax-collisions` confirmed the consequence directly, re-exporting seed 1 as a raw series
+// beside its summary: 2958 counted elements against 2957 values plus one `Vector end` row.
+//
+// The run length comes from the staging header's own `-duration` record, so the decision is made
+// from what the file says rather than from a guess. A staging file written before that record
+// existed has `has_duration == false`; there the marker cannot be detected and the old arithmetic
+// stands, which is the conservative choice - it reproduces what the checked-in reference numbers
+// were derived with.
+Result<double> header_value(const VectorHeaderRow& row, Reduction r, const std::string& pattern,
+                            const ExportHeader& h) {
+    // True when the converter's terminator is one of the elements this row counted.
+    const bool counts_terminator = h.has_duration && row.t_max && *row.t_max >= h.duration - 1e-9;
+    const auto elements = [&]() -> std::optional<double> {
+        if (!row.count) return std::nullopt;
+        return counts_terminator ? *row.count - 1.0 : *row.count;
+    };
     const auto need = [&](const std::optional<double>& v, const char* column) -> Result<double> {
         if (!v) return fail(Errc::Parse, "statistic '" + pattern + "': the export has no " + column + " column");
         return *v;
     };
     switch (r) {
         case Reduction::Mean: return need(row.mean, "sample-mean");
-        case Reduction::Count: return need(row.count, "element-count");
+        case Reduction::Count: return need(elements(), "element-count");
         case Reduction::Min: return need(row.v_min, "min-value");
         case Reduction::Max: return need(row.v_max, "max-value");
         case Reduction::Last: return need(row.last, "last-value");
         case Reduction::Sum: {
             if (!row.mean || !row.count)
                 return fail(Errc::Parse, "statistic '" + pattern + "': sum needs the sample-mean and element-count columns");
-            return *row.mean * *row.count;
+            // The Sample Mean is the mean of the real samples - the terminator is not one of
+            // them - so the sum is that mean times the real count, not the counted one.
+            return *row.mean * *elements();
         }
         case Reduction::TimeAverage:
         case Reduction::SumPerTime:
@@ -902,7 +926,7 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
                                         "sample series (mode vector_data), where the two are different documents - "
                                         "and check the scenario's traffic and that the run was told to record "
                                         "statistics");
-                    auto v = header_value(row, m.key.reduction, m.opnet_pattern);
+                    auto v = header_value(row, m.key.reduction, m.opnet_pattern, doc.header);
                     if (!v) return std::unexpected(v.error());
                     value = *v;
                 }
