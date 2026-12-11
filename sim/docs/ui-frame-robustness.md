@@ -167,6 +167,11 @@ and survived.
   message, and the frame reports it and keeps the document that was open. The widgets' hostile
   input is not a file; it is an in-memory document, which is why 1.1 matters and why the tests
   build their broken models directly.
+- **A long session does not grow.** With the sanitizer's quarantine turned down to 1 MB so that
+  the figure means something, a thousand edits on the 2000-node project through the whole window
+  cost 34 MB of RSS - allocator churn from a thousand revalidations, not a stack of a thousand
+  documents - and the thousand undos that followed left the model and the view exactly as the
+  first edit found them.
 - **The undo stack is commands, not snapshots.** One copy of a 2000-node document is 1188 kB of
   RSS; a thousand commands on top of it are below the noise floor of the measurement (the figure
   came out NEGATIVE, -16 MB, because the allocator returns the churn of a thousand
@@ -183,7 +188,9 @@ and survived.
   empty file and 4 kB of `/dev/urandom`: each reported on stderr with exit 2, no crash under
   ASan. And 2000 bit-flipped mutants of a real `.nlm` (1 to 8 flips each) through the window's
   `File > Open`: 71 still loaded, 1929 were refused with a reported error, nothing crashed, hung
-  or tripped a sanitizer.
+  or tripped a sanitizer. A longer run of 10 000 mutants (1 to 12 flips each) that also drove the
+  outline and the inspector over **every row** of each of the 260 that loaded - 9088 property
+  sheet rows built in all - likewise finished alive with nothing reported.
 - **A widget destroyed while its own signal is in flight is survivable, but by Qt's mechanism
   rather than by the frame's design.** An editor that reports a selection from inside
   `document_changed` - which the contract allows; only submitting is ruled out - makes the
