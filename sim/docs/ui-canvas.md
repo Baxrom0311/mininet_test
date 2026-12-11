@@ -593,9 +593,13 @@ The first wave's list, plus what this review added:
   stack), in **both** builds. The first wave ran it 20 times consecutively; this review ran it 12
   times consecutively, four times with `--order rand` and once with `--order decl`, all green - no
   failure, no flake. The suite is 38 s in `ctest`, most of that the measurements of 8.4 to 8.6.
-- **Clang 21**, same options, separate build directory: all four UI targets build with **no
-  warning**, and `netlab_ui_canvas_tests`, `netlab_ui_core_tests` and `netlab_ui_frame_tests` all
-  pass there.
+- **Clang 21** (21.1.8), same options, separate build directory: all four UI targets build with
+  **no warning**, and `netlab_ui_canvas_tests`, `netlab_ui_core_tests` and
+  `netlab_ui_frame_tests` all pass there. Re-run at this revision: 305 targets, no warning, and
+  the three suites report the same 1194, 6814 and 4533 assertions they do under GCC. (The
+  dependencies have to be pointed at an existing `_deps` with `FETCHCONTENT_SOURCE_DIR_*` and
+  `FETCHCONTENT_FULLY_DISCONNECTED=ON`; a fresh configure tries to clone them and this machine has
+  no network.)
 - `netlab_ui_core_tests` after the changes of section 6: 128 cases, 6770 assertions, pass; **130
   cases and 6814 assertions** after this review's two additions to that layer.
 - `netlab_ui_frame_tests` after `submit_coalescing`: 41 cases, 4509 assertions, pass; **43 cases
