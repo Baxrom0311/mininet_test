@@ -8,6 +8,7 @@
 #include <QStringList>
 #include <cstdio>
 
+#include "netlab/ui/canvas/canvas_editor.hpp"
 #include "netlab/ui/frame/host.hpp"
 #include "netlab/ui/frame/main_window.hpp"
 #include "netlab/ui/frame/outline.hpp"
@@ -29,6 +30,8 @@ int main(int argc, char** argv) {
     // The host owns the document and outlives the window; see host.hpp.
     netlab::ui::frame::FrameHost host(netlab::ui::frame::new_document());
     netlab::ui::frame::MainWindow window(host);
+    // The project canvas first, because it is the editor a user works in; the outline beside it.
+    window.add_editor(new netlab::ui::canvas::CanvasEditor(host));
     window.add_editor(new netlab::ui::frame::OutlineEditor(host));
     window.resize(1100, 740);
 
