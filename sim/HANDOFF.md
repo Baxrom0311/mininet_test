@@ -66,16 +66,59 @@ Commit messages in this repository carry no attribution trailer and no co-author
 unpushed history was rewritten once to remove them, and `.git/hooks/commit-msg` strips them from
 every future commit, including those made by agents in worktrees of this repository.
 
-## Status (2026-12-11, after wave 5)
+## Status (2026-12-11, after wave 6a)
 28 modules on `main` (and on `sim/foundation`, which is kept in step with it): core, kernel, rng,
 results, model, packet, netaddr, netmodel, process (waves 1-2), ethernet, arp, ip, udp, tcp,
 apps, cli, validate (wave 3), rtesupport, rip, ospf, bgp, eigrp, isis, mpls, multicast (wave 4),
-atm, framerelay, wireless (wave 5). 234 489 lines of C++ and headers in 878 files, 2648 test
-cases, 32 ctest suites, 40 documents in sim/docs.
-All 32 suites pass under GCC 15 + ASan/UBSan on the merged trunk. Each wave-5 module was also run
+atm, framerelay, wireless (wave 5), plus the first two layers of the interface in sim/ui (wave
+6a): sim/ui/core, which holds the editing rules and is Qt-free, and sim/ui/app/frame, the Qt 6
+window. 248 714 lines of C++ and headers in 935 files, 2814 test cases, 34 ctest suites, 44
+documents in sim/docs.
+All 34 suites pass under GCC 15 + ASan/UBSan on the merged trunk, the two interface suites
+included: `netlab_ui_frame_tests` runs headless with QT_QPA_PLATFORM=offscreen, so a machine with
+no display runs the whole tree. Configure with -DNETLAB_BUILD_UI=ON to get them; the default is
+OFF and then the configure never calls find_package(Qt6), so the simulator still builds on a
+machine with no Qt at all. Each wave-5 module was also run
 by its own reviewers under Clang 21 + ASan/UBSan and GCC + TSAN on their branches; those two
 toolchains have not been re-run on the merged trunk, and the module documents say so where they
 quote a figure from a branch measurement.
+
+### Wave 6a (2026-12-11): the interface's first two layers
+Six agents: a builder and two independent adversarial reviewers for each of two pieces, one
+reading for correctness and the editor contract, one for cost, scale, hostile input and lifetime.
+38 defects found, 34 fixed on the branches; the remaining four are listed in the pieces'
+documents. Merged as six pull requests, #68 to #73.
+
+The layering is the decision everything else follows from. `sim/ui/core` is **Qt-free**: the
+document, the command stack, every editing rule, hit-testing as geometry over the model, the
+palette, the FSM <-> state-table codec, and the run driver. `sim/ui/app/frame` is the Qt 6 window,
+and an editor's whole access to the document is three functions - `model()`, `validity()`,
+`submit(command)`. There is no non-const `model::Model` anywhere an editor can reach, so "an
+editor must not mutate the model" is not a rule an author has to remember; it is a thing the
+types do not let them write. An edit the command set cannot express is a new command in
+`sim/ui/core`, with its own tests, never a back door in the app layer.
+
+What this wave's method produced that a single pass would not have:
+
+- the two reviewers of a piece reached the **same defect independently** three times - a cyclic
+  subnet parent chain hanging the editor (`QTreeWidgetItem::addChild` never returns once the item
+  graph closes a cycle, verified against Qt 6.10.2 with two bare items and no NetLab code),
+  `nan` typed into a double attribute making the document unsaveable, and the inspector's
+  row-set check;
+- **twice the two fixes corrected each other**, and in the row-set check either side alone
+  reintroduced the other's defect;
+- once git merged the two sides **silently and wrongly**: both suites passed on their branches
+  and the merge did not compile, because one review added a caller of a helper while the other
+  changed that helper's signature for speed. Only a build of the merged tree caught it;
+- one review's test, written to PIN a defect it had left open because the fix belonged in the
+  other layer, FAILED on the merge - because the other layer's reviewer had found the same defect
+  from the inside and fixed it. The test now asserts the fix.
+
+Nothing was measured in this layer before this wave, and the figures are the reason the
+robustness lens exists: one click on an ordinary 2000-node project cost **35 ms**, a long list
+attribute took **430 s** to show, and the attribute inspector was quadratic in the SIZE OF THE
+MODEL SCHEMA - a cost that arrives with the model library rather than with anything the user did.
+None of those failed a test.
 
 ### Wave 5 (2026-12-11): atm, framerelay, wireless
 Nine agents: one builder and two independent adversarial reviewers per module, one reading for
