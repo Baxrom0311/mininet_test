@@ -118,6 +118,10 @@ ResultsView::ResultsView(QWidget* parent) : QWidget(parent) {
     list_->setColumnCount(3);
     list_->setHeaderLabels({QStringLiteral("Statistic"), QStringLiteral("Owner"), QStringLiteral("Samples")});
     list_->setRootIsDecorated(false);
+    // Every column sized to what is in it: a statistic's name is long, its owner is not, and a
+    // list whose first column swallows the other two leaves a user unable to tell a sample
+    // series from a scalar record - which was exactly what the first render of this showed.
+    for (int c = 0; c < 3; ++c) list_->header()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
     split->addWidget(list_);
 
     auto* right = new QWidget(split);
@@ -151,12 +155,18 @@ ResultsView::ResultsView(QWidget* parent) : QWidget(parent) {
     table_->setObjectName(QStringLiteral("results.table"));
     model_ = new SeriesTableModel(this);
     table_->setModel(model_);
+    // A fixed width rather than `resizeColumnsToContents()`: that walks every row, and this
+    // table can have two million of them.
+    table_->horizontalHeader()->setDefaultSectionSize(150);
+    table_->horizontalHeader()->resizeSection(0, 60);
     table_->horizontalHeader()->setStretchLastSection(true);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     right_column->addWidget(table_, 1);
 
     split->addWidget(right);
     split->setStretchFactor(1, 1);
+    // The list needs about a third: a statistic's name is the longest string in this window.
+    split->setSizes({480, 720});
     column->addWidget(split, 1);
 
     connect(list_, &QTreeWidget::itemSelectionChanged, this, &ResultsView::on_selection_changed);

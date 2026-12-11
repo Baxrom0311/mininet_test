@@ -9,6 +9,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <QAction>
 #include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
@@ -16,13 +17,17 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QTableWidget>
+#include <QMenuBar>
 #include <QTreeWidget>
 #include <filesystem>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "netlab/model/io.hpp"
 #include "netlab/ui/frame/host.hpp"
+#include "netlab/ui/frame/main_window.hpp"
 #include "netlab/ui/run/run_editor.hpp"
 #include "qt_events.hpp"
 #include "run_fixture.hpp"
@@ -462,4 +467,79 @@ TEST_CASE("the editor drops a run's results when the document is replaced") {
     CHECK(h.editor().results()->run_dir().isEmpty());
     // And the dialog is on the new document's scenario.
     CHECK(h.dialog().scenario() == QStringLiteral("base"));
+}
+
+TEST_CASE("the run editor plugs into the real window, as a tab with its own menu") {
+    const TempDir dir("window");
+    // The host is constructed before the window and outlives it, which is the order host.hpp
+    // states and the order `main()` uses.
+    // Braces, not parentheses: written with parentheses this is the most vexing parse, and
+    // Clang 21 reads it as a function declaration and refuses the whole test case
+    // (-Wvexing-parse, which is an error here). GCC 15 accepted the same line as a variable,
+    // which is why this needed the second compiler to find at all.
+    ui::frame::FrameHost host{ui::Document(netlab::ui::run::test::runnable_model())};
+    {
+        ui::frame::MainWindow window(host);
+        netlab::ui::run::DocumentFile file;
+        file.path = [&host] { return host.document().path(); };
+        file.modified = [&host] { return host.document().modified(); };
+        file.save = [&window] { return window.do_save(); };
+        auto* editor = new RunEditor(host, file);
+        window.add_editor(editor);
+        window.resize(1100, 740);
+        window.show();
+        pump();
+
+        REQUIRE(window.editor_count() == 1);
+        CHECK(window.editor_at(0) == editor);
+        CHECK(editor->tab_title() == QStringLiteral("Run"));
+        // The two actions this editor contributes, found the way a keyboard-shortcut editor or a
+        // test finds any action in this application: by objectName.
+        CHECK(editor->menu_actions().size() == 2);
+        CHECK(window.findChild<QAction*>(QStringLiteral("run.show_dialog")) != nullptr);
+        CHECK(window.findChild<QAction*>(QStringLiteral("run.open_results")) != nullptr);
+        // Its menu is in the menu bar while its tab is current, which it is - it is the only one.
+        bool has_run_menu = false;
+        const QList<QAction*> menus = window.menuBar()->actions();
+        for (const QAction* a : menus) {
+            if (a->text() == QStringLiteral("Run")) has_run_menu = true;
+        }
+        CHECK(has_run_menu);
+
+        SECTION("the window's own File > Save is what the dialog saves through") {
+            const QString path = QString::fromStdString(dir.file("saved.nlm"));
+            window.set_save_chooser([&path](const QString&) { return std::optional<QString>(path); });
+            // Nothing of the frame is reimplemented here: the dialog asks, the window saves.
+            editor->dialog()->show();
+            pump();
+            editor->dialog()->simulator_field()->setText(QStringLiteral("/nonexistent/netlab"));
+            pump();
+            click(editor->dialog()->run_button());
+            // The run could not start (there is no such simulator), but the document went to
+            // disk through the window's chooser first, which is the order that matters.
+            CHECK(host.document().path() == path.toStdString());
+            CHECK(std::filesystem::exists(path.toStdString()));
+            CHECK(editor->dialog()->status().contains(QStringLiteral("could not be started")));
+        }
+
+        SECTION("File > Open drops the results of the document that was closed") {
+            REQUIRE(model::write_file(netlab::ui::run::test::runnable_model(), dir.file("other.nlm")).has_value());
+            netlab::ui::run::test::write_series_run(dir.path() / "run", "n1.proc", "throughput", {{0, 1.0}});
+            REQUIRE(editor->results()->open(QString::fromStdString((dir.path() / "run").string())));
+            REQUIRE_FALSE(editor->results()->statistic_names().isEmpty());
+
+            window.set_open_chooser([&dir](const QString&) {
+                return std::optional<QString>(QString::fromStdString(dir.file("other.nlm")));
+            });
+            QAction* open = window.action(ui::frame::MainWindow::Action::Open);
+            REQUIRE(open != nullptr);
+            open->trigger();  // the action a user picks from the File menu
+            pump();
+            CHECK(editor->results()->statistic_names().isEmpty());
+            CHECK(editor->dialog()->scenario() == QStringLiteral("base"));
+        }
+    }
+    // The window and the editor are gone; the host is still here, which is the whole point of
+    // constructing it first.
+    CHECK(host.model().name == "ui_run_case");
 }

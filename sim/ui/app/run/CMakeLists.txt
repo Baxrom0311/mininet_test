@@ -60,8 +60,13 @@ target_compile_definitions(netlab_ui_run_tests PRIVATE NETLAB_UI_RUN_SIM_EXE="$<
 add_test(NAME netlab_ui_run_tests COMMAND netlab_ui_run_tests)
 set_tests_properties(netlab_ui_run_tests PROPERTIES
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-  # It runs two real simulations and writes a 2.5-million-sample results file. Measured at 21 s
-  # in the development build (unoptimised, ASan+UBSan) on a shared machine; the budget is about
-  # six times that, because the simulations are started as child processes and compete with
-  # whatever else the machine is doing.
-  TIMEOUT 600)
+  # It starts four real simulations (one to the end, three cancelled) and writes a
+  # 2.5-million-sample results file. MEASURED, whole binary, by running it: 4.4 s in the
+  # development build (unoptimised, ASan+UBSan) and 0.9 s at -O2 with the sanitizers off.
+  #
+  # The budget is far above both on purpose, and not by doubling a measurement: three of those
+  # simulations are CHILD PROCESSES this test asks to stop, and each wait for one is bounded at
+  # 60 s inside the test. A child that refuses to die turns into a failed assertion after a
+  # minute rather than a killed test with no output, and 300 s leaves room for all of them on a
+  # machine carrying other agents.
+  TIMEOUT 300)

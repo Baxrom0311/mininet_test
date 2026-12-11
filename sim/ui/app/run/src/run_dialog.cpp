@@ -280,7 +280,12 @@ RunDialog::RunDialog(frame::DocumentHost& host, RunController& controller, Docum
     statistics_->setColumnCount(4);
     statistics_->setHorizontalHeaderLabels({QStringLiteral("On"), QStringLiteral("Scope"),
                                             QStringLiteral("Statistic"), QStringLiteral("Mode")});
-    statistics_->horizontalHeader()->setStretchLastSection(true);
+    statistics_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    statistics_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    // The statistic's NAME is the long one ("Traffic Sink.Traffic Received (packets/sec)"), so
+    // it is the column that gets the room rather than the mode combo at the end.
+    statistics_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    statistics_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     statistics_->setSelectionBehavior(QAbstractItemView::SelectRows);
     stats_column->addWidget(statistics_);
     auto* stat_row = new QHBoxLayout;
@@ -503,10 +508,17 @@ void RunDialog::rebuild_fields() {
         seed_->setEnabled(true);
         duration_->setEnabled(true);
         seed_->setText(QString::number(s->seed));
-        duration_->setText(exact(s->duration.seconds()));
-        description_->setText(s->description.empty() ? QStringLiteral("%1 ps of simulated time")
-                                                           .arg(static_cast<qlonglong>(s->duration.ps()))
-                                                     : QString::fromStdString(s->description));
+        // Seconds at fifteen significant digits, not the shortest round-trip form: a duration of
+        // 200000000000 ps is 0.19999999999999998 s as a double, and a field that answered "0.2"
+        // with that would be a field nobody types into twice. Fifteen digits print it as 0.2,
+        // `SimTime::from_seconds` rounds that back to the same picosecond, and the exact
+        // picosecond count is on the line underneath, where it cannot be rounded at all.
+        duration_->setText(QString::fromStdString(validate::format_number(s->duration.seconds(), 15)));
+        description_->setText(
+            QStringLiteral("%1 ps of simulated time%2")
+                .arg(static_cast<qlonglong>(s->duration.ps()))
+                .arg(s->description.empty() ? QString()
+                                            : QStringLiteral(" - %1").arg(QString::fromStdString(s->description))));
     }
     const QString suggested = suggested_out_dir();
     if (out_dir_->text().isEmpty() && !suggested.isEmpty()) out_dir_->setText(suggested);
