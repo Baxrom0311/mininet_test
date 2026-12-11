@@ -494,7 +494,14 @@ test that is not a benchmark**: it times `hit_test` and `prune` at 1000/2000 and
 2000/4000, alternating between the two sizes and taking the minimum of three rounds, and requires
 the larger to cost less than three times the smaller. Doubling the project doubles the work
 (measured 2.0-2.1 across runs); before the index it was 3.6 and 4.1, which is the shape of a
-square.
+square. The ratio is the assertion rather than a millisecond figure because this server is shared:
+a threshold in milliseconds would fail on a busy afternoon and pass at night, and a test that
+fails for a reason that is not in the code gets switched off.
+
+The measurements cost the suite 11 of its 30 seconds with the sanitizers on (19 s without them,
+2 s at `-O2`), which is why they are tagged: `netlab_ui_core_tests ~[scale]` is the suite without
+them, and the regression test above is deliberately NOT tagged, so an ordinary run still catches a
+return to nodes x links.
 
 What was measured and left alone: `visible()` copies the list (52 us for 8000 entries), and
 `hit_test` still rebuilds its index per call. A canvas that hit-tests on every mouse-move at 60 Hz
