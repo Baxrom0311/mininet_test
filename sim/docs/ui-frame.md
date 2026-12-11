@@ -263,6 +263,12 @@ cases.
 
 - GCC 15, `-DNETLAB_BUILD_UI=ON`, ASan+UBSan, `-Wall -Wextra -Wpedantic -Wshadow -Wconversion
   -Werror`: the whole tree builds (660 targets) and `netlab_ui_frame_tests` passes, 0.13 s.
+- The tests are leak-free under LeakSanitizer, and LeakSanitizer is really on here: a
+  deliberately leaking two-line program built with the same `-fsanitize=address` reports its 16
+  bytes and exits 1, which is the check that makes "no leaks" mean something. Widgets are either
+  on the stack or parented, so the window's children go with it.
+- 20 consecutive runs of `netlab_ui_frame_tests`, plus `--order rand` and `--order decl`: no
+  failure, no flake.
 - Clang 21, same options, separate build directory: `netlab_ui_frame`, `netlab-studio` and both
   UI test binaries build with no warning, and `netlab_ui_core_tests` and
   `netlab_ui_frame_tests` pass.
