@@ -1,0 +1,21 @@
+# One person, ten identities. This file maps them together for `git log`, `git shortlog`,
+# `git blame` and anything else that honours a mailmap. It changes NO commit: the history is
+# untouched, deliberately, because unifying it for real would mean rewriting published commits
+# and force-pushing them, and the pull-request record attached to this repository is worth more
+# than a tidy author column.
+#
+# GitHub's own contributors graph and commit attribution do NOT read this file - they go by the
+# commit's email address and which account that address is registered to. So the repository page
+# will keep showing the older accounts for the older commits. Everything from 2026-12-11 onwards
+# is authored with the canonical address below, which is the account that owns this repository.
+Baxrom0311 <162051565+Baxrom0311@users.noreply.github.com> <b20060311@gmail.com>
+Baxrom0311 <162051565+Baxrom0311@users.noreply.github.com> <162051565+Bahrom0311@users.noreply.github.com>
+Baxrom0311 <162051565+Baxrom0311@users.noreply.github.com> <bahromreyimberganov0311@gmail.com>
+Baxrom0311 <162051565+Baxrom0311@users.noreply.github.com> <reyimberganovb2@gmail.com>
+Baxrom0311 <162051565+Baxrom0311@users.noreply.github.com> <noreply@example.com>
+Baxrom0311 <162051565+Baxrom0311@users.noreply.github.com> <dev@netlab>
+Baxrom0311 <162051565+Baxrom0311@users.noreply.github.com> Bakhrom <162051565+Baxrom0311@users.noreply.github.com>
+# The 48 commits authored by the assistant's own identity on old pull requests belong to the
+# same person's work and are mapped with the rest; see sim/CONTRACT.md and the commit-msg hook,
+# which keep that identity out of every message written since.
+Baxrom0311 <162051565+Baxrom0311@users.noreply.github.com> <noreply@anthropic.com>
