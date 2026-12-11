@@ -56,9 +56,11 @@ public:
     void revert(model::Model& m) override;
 
     // Dragging produces a stream of moves of one object; collapsing them keeps one drag worth
-    // one undo. Returns false when `next` is a move of a different node, which the document
-    // takes as "this drag is over".
+    // one undo. Returns false when `next` is a move of a different node, which the caller takes
+    // as "this drag is over". `Document::run_coalescing` is what reaches this through `absorb`;
+    // `Document::run` never collapses anything, because it cannot know where a gesture begins.
     bool merge(const MoveNode& next);
+    bool absorb(const Command& next) override;
 
 private:
     std::string name_;

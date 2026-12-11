@@ -24,7 +24,27 @@ EditError Document::run(CommandPtr c) {
     if (!c) return EditError::NoSuchObject;
     const EditError e = c->apply(model_);
     if (e != EditError::Ok) return e;  // the command left the model alone, so nothing else moves
+    push(std::move(c));
+    return EditError::Ok;
+}
 
+EditError Document::run_coalescing(CommandPtr c) {
+    if (!c) return EditError::NoSuchObject;
+    const EditError e = c->apply(model_);
+    if (e != EditError::Ok) return e;
+    if (!done_.empty() && done_.back()->absorb(*c)) {
+        // The model already holds what `c` did, and the entry under it now describes the whole
+        // gesture, so `c` itself is dropped instead of becoming a second undo step. The depth
+        // below the top is what a save has to be compared against: the command at the top is not
+        // the one that was there when the save happened.
+        after_edit(static_cast<std::ptrdiff_t>(done_.size()) - 1);
+        return EditError::Ok;
+    }
+    push(std::move(c));
+    return EditError::Ok;
+}
+
+void Document::push(CommandPtr c) {
     // Measured BEFORE the push: the new command will sit at this depth, so a save recorded any
     // deeper than it was on the branch this edit has just discarded and can never be undone back
     // to. A save at exactly this depth is the state we are editing from and survives. Comparing
@@ -35,6 +55,10 @@ EditError Document::run(CommandPtr c) {
     done_.push_back(std::move(c));
     done_cost_.push_back(cost);
     history_bytes_ += cost;
+    after_edit(depth_before);
+}
+
+void Document::after_edit(std::ptrdiff_t depth_before) {
     for (const std::size_t gone : undone_cost_) history_bytes_ -= gone;
     undone_.clear();
     undone_cost_.clear();
@@ -43,7 +67,6 @@ EditError Document::run(CommandPtr c) {
     modified_ = saved_depth_ != static_cast<std::ptrdiff_t>(done_.size());
     revalidate();
     prune_selection();
-    return EditError::Ok;
 }
 
 void Document::trim_history() {

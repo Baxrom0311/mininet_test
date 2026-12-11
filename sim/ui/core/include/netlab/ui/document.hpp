@@ -64,6 +64,19 @@ public:
     // the model, not the stacks, not the modified flag - and the reason is returned.
     EditError run(CommandPtr c);
 
+    // The same, for the moves AFTER the first of one gesture: a drag of a node produces a
+    // command per mouse event, and a hundred undo steps for one drag is not what a user means by
+    // "undo that". When the command already on top of the stack can absorb this one
+    // (`Command::absorb`), the two become one entry whose revert goes back to where the gesture
+    // started; otherwise this is exactly `run`.
+    //
+    // It is a SEPARATE entry point rather than something `run` does by itself, because only the
+    // caller knows where a gesture begins: two deliberate drags of one node a minute apart are
+    // two edits, and collapsing them because they happen to be adjacent on the stack would take
+    // an undo step away that the user does want. A canvas calls `run` on mouse-down's first
+    // move and this for the rest of the drag.
+    EditError run_coalescing(CommandPtr c);
+
     bool can_undo() const { return !done_.empty(); }
     bool can_redo() const { return !undone_.empty(); }
     // What the history is holding, and how much it is allowed to hold. A document whose oldest
@@ -92,6 +105,8 @@ public:
 
 private:
     void revalidate();
+    void push(CommandPtr c);                      // an applied command joins the history
+    void after_edit(std::ptrdiff_t depth_before); // what every edit does to the rest of the state
     // Drops the oldest edits until the history fits its budget. The newest are kept: undo is
     // asked for backwards from now.
     void trim_history();

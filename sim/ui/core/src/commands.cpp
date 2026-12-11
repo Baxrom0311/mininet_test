@@ -125,6 +125,11 @@ void MoveNode::revert(Model& m) {
     }
 }
 
+bool MoveNode::absorb(const Command& next) {
+    const MoveNode* m = dynamic_cast<const MoveNode*>(&next);
+    return m != nullptr && merge(*m);
+}
+
 bool MoveNode::merge(const MoveNode& next) {
     if (next.name_ != name_) return false;
     // Keep the ORIGINAL old position: the whole drag has to undo to where it started, not to

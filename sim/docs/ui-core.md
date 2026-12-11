@@ -53,6 +53,14 @@ Two invariants, and the tests are written against both:
   differ only in list order are not equal, and an undo that gets the order wrong produces a
   document that no longer matches the file it was loaded from.
 
+**A gesture is one edit.** `MoveNode::merge` collapses a stream of moves of one node into one
+undo entry, and until this branch nothing could reach it: `Document::run` never collapsed
+anything, so a canvas issuing a move per mouse event produced one undo step and one
+`model::validate` per event. `Document::run_coalescing` is the way in - `Command::absorb` is the
+virtual behind it - and it is a separate entry point on purpose: only the caller knows where a
+gesture begins, and two deliberate drags of one node a minute apart are two edits. A canvas calls
+`run` for the first move of a drag and `run_coalescing` for the rest.
+
 **What a command costs to keep.** `Command::footprint()` is a rough number of bytes a command is
 holding on to so that it can revert itself; a command that does not override it is taken to be
 small, which nearly all of them are. The document adds it up and keeps the history inside
@@ -435,8 +443,10 @@ Honestly, and in the order someone will miss them:
    the model's modules actually register. That list comes from the engine's registry (what
    `netlab info` prints), and this layer does not read it yet: `SetStatSelection` takes whatever
    name it is given.
-10. **No clipboard, no grouping, no alignment, no multi-object move.** `MoveNode` moves one node;
-    a drag of a selection is several commands today and should become one.
+10. **No clipboard, no grouping, no alignment, no multi-object move.** `MoveNode` moves one node,
+    and `run_coalescing` makes a drag of ONE node one undo entry (section 2); a drag of a
+    multi-object selection is still one command per object per event, and wants a command that
+    moves a set.
 11. **`position_of` for a link is scope-free**, reporting the midpoint between its two *nodes*
     rather than between the objects it is drawn between in the current scope. The hit test uses
     the scope-aware endpoints; a label placed with `position_of` in a scope where one end is a

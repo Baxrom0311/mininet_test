@@ -124,6 +124,61 @@ TEST_CASE("runs that are dropped without being polled cost nothing permanent") {
     }
 }
 
+TEST_CASE("a drag is one undo step, not one per mouse event") {
+    // `MoveNode::merge` existed and was tested, and nothing could reach it: `Document::run`
+    // never collapsed anything, so a canvas issuing a move per mouse event got a hundred undo
+    // entries and a hundred revalidations for one drag. `run_coalescing` is the way in.
+    Document doc(sample());
+    const model::Model before = doc.model();
+    doc.mark_saved();
+
+    REQUIRE(doc.run(std::make_unique<MoveNode>("a", 1.0, 1.0)) == EditError::Ok);
+    for (int i = 2; i <= 100; ++i) {
+        REQUIRE(doc.run_coalescing(std::make_unique<MoveNode>(
+                    "a", static_cast<double>(i), static_cast<double>(i))) == EditError::Ok);
+    }
+    // One entry for the whole drag, and the model holds where the pointer ended.
+    CHECK(doc.can_undo());
+    CHECK(doc.undo_text() == "move a");
+    CHECK(doc.model().nodes[0].x == 100.0);
+    CHECK(doc.modified());
+    // And undoing it goes back to where the drag STARTED, in one step.
+    REQUIRE(doc.undo());
+    CHECK(doc.model() == before);
+    CHECK_FALSE(doc.can_undo());
+    CHECK_FALSE(doc.modified());
+
+    SECTION("a move of another object ends the gesture rather than being swallowed") {
+        REQUIRE(doc.redo());
+        REQUIRE(doc.run_coalescing(std::make_unique<MoveNode>("b", 7.0, 7.0)) == EditError::Ok);
+        CHECK(doc.undo_text() == "move b");
+        REQUIRE(doc.undo());
+        CHECK(doc.model().nodes[0].x == 100.0);  // the drag of `a` is still there, intact
+        REQUIRE(doc.undo());
+        CHECK(doc.model() == before);
+    }
+    SECTION("a command of another kind is never absorbed") {
+        REQUIRE(doc.redo());
+        REQUIRE(doc.run_coalescing(std::make_unique<RenameNode>("a", "a2")) == EditError::Ok);
+        CHECK(doc.undo_text() == "rename a to a2");
+    }
+    SECTION("coalescing with nothing on the stack is an ordinary edit") {
+        Document fresh(sample());
+        REQUIRE(fresh.run_coalescing(std::make_unique<MoveNode>("a", 4.0, 4.0)) == EditError::Ok);
+        CHECK(fresh.can_undo());
+        REQUIRE(fresh.undo());
+        CHECK(fresh.model() == sample());
+    }
+    SECTION("a refused coalescing edit changes nothing at all") {
+        const model::Model held = doc.model();
+        CHECK(doc.run_coalescing(std::make_unique<MoveNode>("gone", 1.0, 1.0)) ==
+              EditError::NoSuchObject);
+        CHECK(doc.model() == held);
+        CHECK(doc.run_coalescing(nullptr) == EditError::NoSuchObject);
+        CHECK(doc.model() == held);
+    }
+}
+
 TEST_CASE("a long session in the process editor does not grow without end") {
     // Each FSM command keeps the whole previous state table so that its revert cannot lose a
     // field a later encoding added. That is the right trade for one command and the wrong one
