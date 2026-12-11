@@ -13,6 +13,47 @@ using detail::check_name;
 using detail::find_by_name;
 using detail::is_at_or_below;
 
+// The objects a delete is taking out of the model, as a scenario override names them.
+using OverrideTarget = std::pair<model::TargetKind, std::string>;
+
+// Every override that names one of `targets`, removed and recorded with the position it held in
+// the scenario that held it. ONE pass over each scenario, so every recorded index is an index
+// into the list as it was before the delete and `restore_overrides` can put them back by
+// inserting in ascending order. Two passes would record the second target's indices against an
+// already shortened list and the undo would reorder the scenario.
+void take_overrides(Model& m, const std::vector<OverrideTarget>& targets,
+                    std::vector<RemovedOverride>* out) {
+    const auto wanted = [&](const model::Override& o) {
+        for (const OverrideTarget& t : targets) {
+            if (o.target_kind == t.first && o.target == t.second) return true;
+        }
+        return false;
+    };
+    for (std::size_t si = 0; si < m.scenarios.size(); ++si) {
+        std::vector<model::Override>& ovs = m.scenarios[si].overrides;
+        std::vector<std::size_t> hit;
+        for (std::size_t i = 0; i < ovs.size(); ++i) {
+            if (wanted(ovs[i])) hit.push_back(i);
+        }
+        for (std::size_t i : hit) out->push_back(RemovedOverride{si, i, ovs[i]});
+        // Erase from the back so each recorded index still names the right element as we go.
+        for (auto r = hit.rbegin(); r != hit.rend(); ++r) {
+            ovs.erase(ovs.begin() + static_cast<std::ptrdiff_t>(*r));
+        }
+    }
+}
+
+// Ascending in (scenario, index), so every earlier entry of a scenario is back before a later
+// index of the same scenario is used - the same rule the removed links follow.
+void restore_overrides(Model& m, const std::vector<RemovedOverride>& taken) {
+    for (const RemovedOverride& r : taken) {
+        if (r.scenario >= m.scenarios.size()) continue;
+        std::vector<model::Override>& ovs = m.scenarios[r.scenario].overrides;
+        ovs.insert(ovs.begin() + static_cast<std::ptrdiff_t>(std::min(r.index, ovs.size())),
+                   r.override_);
+    }
+}
+
 std::vector<model::NamedValue>* attrs_of(Model& m, SetAttr::Target t, const std::string& object) {
     if (t == SetAttr::Target::Node) {
         model::Node* n = find_by_name(m.nodes, object);
@@ -91,6 +132,17 @@ EditError DeleteNode::apply(Model& m) {
         m.links.erase(m.links.begin() + static_cast<std::ptrdiff_t>(r->first));
     }
     m.nodes.erase(m.nodes.begin() + static_cast<std::ptrdiff_t>(node_index_));
+
+    // The node AND the links that went with it: an override naming either of them is an
+    // override of something the model no longer holds, which the validator refuses outright.
+    // The node model's own attribute is gone with the node, so there is nothing left for the
+    // override to apply to and nothing for a user to repair it against.
+    std::vector<OverrideTarget> targets{{model::TargetKind::Node, name_}};
+    for (const auto& [index, link] : links_) {
+        targets.emplace_back(model::TargetKind::Link, link.name);
+    }
+    overrides_.clear();
+    take_overrides(m, targets, &overrides_);
     return EditError::Ok;
 }
 
@@ -100,6 +152,7 @@ void DeleteNode::revert(Model& m) {
     for (const auto& [index, link] : links_) {
         m.links.insert(m.links.begin() + static_cast<std::ptrdiff_t>(index), link);
     }
+    restore_overrides(m, overrides_);
 }
 
 // --- MoveNode ----------------------------------------------------------------------------
@@ -146,39 +199,55 @@ EditError RenameNode::apply(Model& m) {
     if (find_by_name(m.nodes, from_) == nullptr) return EditError::NoSuchObject;
     if (to_ != from_ && find_by_name(m.nodes, to_) != nullptr) return EditError::NameInUse;
 
-    links_ = overrides_ = stats_ = 0;
+    link_refs_.clear();
+    override_refs_.clear();
+    stat_refs_.clear();
     find_by_name(m.nodes, from_)->name = to_;
-    for (model::Link& l : m.links) {
-        if (l.a == from_) { l.a = to_; ++links_; }
-        if (l.b == from_) { l.b = to_; ++links_; }
+    for (std::size_t i = 0; i < m.links.size(); ++i) {
+        if (m.links[i].a == from_) { m.links[i].a = to_; link_refs_.push_back(LinkRef{i, false}); }
+        if (m.links[i].b == from_) { m.links[i].b = to_; link_refs_.push_back(LinkRef{i, true}); }
     }
-    for (model::Scenario& s : m.scenarios) {
-        for (model::Override& o : s.overrides) {
-            if (o.target_kind == model::TargetKind::Node && o.target == from_) {
-                o.target = to_;
-                ++overrides_;
+    for (std::size_t si = 0; si < m.scenarios.size(); ++si) {
+        model::Scenario& s = m.scenarios[si];
+        for (std::size_t i = 0; i < s.overrides.size(); ++i) {
+            if (s.overrides[i].target_kind == model::TargetKind::Node &&
+                s.overrides[i].target == from_) {
+                s.overrides[i].target = to_;
+                override_refs_.push_back(ScenarioRef{si, i});
             }
         }
-        for (model::StatSelection& ss : s.statistics) {
-            if (ss.scope == from_) { ss.scope = to_; ++stats_; }
+        for (std::size_t i = 0; i < s.statistics.size(); ++i) {
+            if (s.statistics[i].scope == from_) {
+                s.statistics[i].scope = to_;
+                stat_refs_.push_back(ScenarioRef{si, i});
+            }
         }
     }
+    links_ = link_refs_.size();
+    overrides_ = override_refs_.size();
+    stats_ = stat_refs_.size();
     return EditError::Ok;
 }
 
 void RenameNode::revert(Model& m) {
     if (model::Node* n = find_by_name(m.nodes, to_); n != nullptr) n->name = from_;
-    for (model::Link& l : m.links) {
-        if (l.a == to_) l.a = from_;
-        if (l.b == to_) l.b = from_;
+    for (const LinkRef& r : link_refs_) {
+        if (r.index >= m.links.size()) continue;
+        if (r.second) {
+            m.links[r.index].b = from_;
+        } else {
+            m.links[r.index].a = from_;
+        }
     }
-    for (model::Scenario& s : m.scenarios) {
-        for (model::Override& o : s.overrides) {
-            if (o.target_kind == model::TargetKind::Node && o.target == to_) o.target = from_;
-        }
-        for (model::StatSelection& ss : s.statistics) {
-            if (ss.scope == to_) ss.scope = from_;
-        }
+    for (const ScenarioRef& r : override_refs_) {
+        if (r.scenario >= m.scenarios.size()) continue;
+        std::vector<model::Override>& ovs = m.scenarios[r.scenario].overrides;
+        if (r.index < ovs.size()) ovs[r.index].target = from_;
+    }
+    for (const ScenarioRef& r : stat_refs_) {
+        if (r.scenario >= m.scenarios.size()) continue;
+        std::vector<model::StatSelection>& sts = m.scenarios[r.scenario].statistics;
+        if (r.index < sts.size()) sts[r.index].scope = from_;
     }
 }
 
@@ -216,11 +285,14 @@ EditError DeleteLink::apply(Model& m) {
     link_ = *it;
     index_ = static_cast<std::size_t>(it - m.links.begin());
     m.links.erase(it);
+    overrides_.clear();
+    take_overrides(m, {{model::TargetKind::Link, name_}}, &overrides_);
     return EditError::Ok;
 }
 
 void DeleteLink::revert(Model& m) {
     m.links.insert(m.links.begin() + static_cast<std::ptrdiff_t>(index_), link_);
+    restore_overrides(m, overrides_);
 }
 
 // --- AddSubnet / Reparent ------------------------------------------------------------------
