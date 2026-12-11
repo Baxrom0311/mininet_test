@@ -1,11 +1,8 @@
 // Measurement, not assertion: what this layer costs on a model of ordinary size.
 #include <catch2/catch_test_macros.hpp>
 
-#include <unistd.h>
-
 #include <chrono>
 #include <cstdio>
-#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -18,11 +15,16 @@
 #include "netlab/ui/fsm_commands.hpp"
 #include "netlab/ui/palette.hpp"
 #include "netlab/ui/selection.hpp"
+#include "scratch.hpp"
 
 namespace netlab::ui::test {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+const Scratch g_scratch{"scale"};
+
+std::string scratch(const char* leaf) { return g_scratch.file(leaf); }
 
 double ms_since(Clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -93,10 +95,7 @@ TEST_CASE("scale: an ordinary project", "[scale]") {
     model::Model m = big_model(kNodes, kLinks);
     std::printf("build in memory: %.1f ms\n", ms_since(t0));
 
-    const std::string path =
-        (std::filesystem::temp_directory_path() /
-         ("netlab_ui_core_scale_" + std::to_string(static_cast<long long>(::getpid())) + ".nlm"))
-            .string();
+    const std::string path = scratch("scale.nlm");
     t0 = Clock::now();
     REQUIRE(model::write_file(m, path).has_value());
     std::printf("write: %.1f ms\n", ms_since(t0));

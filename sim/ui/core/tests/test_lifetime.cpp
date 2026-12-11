@@ -25,6 +25,7 @@
 #include "netlab/ui/palette.hpp"
 #include "netlab/ui/run_driver.hpp"
 #include "sample.hpp"
+#include "scratch.hpp"
 
 namespace netlab::ui::test {
 namespace {
@@ -46,16 +47,9 @@ model::Model library_named(const std::string& node_model) {
     return m;
 }
 
-// Per process: two builds of this suite can be running at once, and one of them rewriting the
-// model or the script the other is running is a failure that is not in the code.
-std::string scratch(const char* leaf) {
-    const std::filesystem::path dir =
-        std::filesystem::temp_directory_path() /
-        ("netlab_ui_core_lifetime_" + std::to_string(static_cast<long long>(::getpid())));
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    return (dir / leaf).string();
-}
+const Scratch g_scratch{"lifetime"};
+
+std::string scratch(const char* leaf) { return g_scratch.file(leaf); }
 
 RunRequest long_run() {
     RunRequest r;
