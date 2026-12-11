@@ -92,7 +92,9 @@ public:
 
     // Asks the child to stop: SIGTERM first, so that it can close what it has written, and
     // SIGKILL if it is still there `grace_ms` later (the escalation happens inside `poll`, which
-    // is where the clock is already being looked at). A run that ends after this reports
+    // is where the clock is already being looked at). A `grace_ms` of 0 sends SIGKILL alone -
+    // sending both at once would leave which of them ends the child to a race. A run that ends
+    // after this reports
     // `RunState::Cancelled` whatever its exit status was - a simulation killed mid-write may
     // exit any way it likes, and the user asked for it to stop, so that is not a failure.
     void cancel(int grace_ms = 2000);

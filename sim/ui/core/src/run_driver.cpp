@@ -310,11 +310,14 @@ void RunProcess::cancel(int grace_ms) {
     grace_ms_ = grace_ms < 0 ? 0 : grace_ms;
     cancel_at_ms_ = now_ms();
     cancelled_ = true;
-    ::kill(pid_, SIGTERM);
     if (grace_ms_ == 0) {
+        // No grace means no asking: sending both leaves which signal ends the child to a race,
+        // and a caller that allowed no time to close anything down meant the second one.
         ::kill(pid_, SIGKILL);
         killed_ = true;
+        return;
     }
+    ::kill(pid_, SIGTERM);
 }
 
 std::string RunProcess::summary() const {
