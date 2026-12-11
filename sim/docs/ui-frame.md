@@ -321,6 +321,13 @@ no Qt Charts.
 10. **`main()` is not covered by the test suite.** It is 30 lines with no logic of its own, and
     everything it does is reachable from a test without it, but the three command-line paths
     were checked by hand (6.1) and not by ctest. A test for them would have to start a process.
-11. **The window has never been seen.** Everything was run under `QT_QPA_PLATFORM=offscreen`, so
-    nothing here is a claim about layout, sizing, dock behaviour or how any of it looks on a
-    real display. The first person with a display should expect to move things.
+11. **The window has never been used, only rendered.** Everything ran under
+    `QT_QPA_PLATFORM=offscreen`. It was rendered once to a PNG (`QWidget::grab`, a throwaway
+    program kept out of the repository) and looked at, which is how the following are known:
+    the menu bar carries File, Edit and the current editor's own menu; the outline shows the
+    subnet containment with the node rows inside it; the sheet shows a check box, a ranged int
+    with its units in the label, an enum combo, a nested compound and a list element's fields;
+    the status bar reads `Model valid` and `not saved yet`. What is NOT known is anything
+    interactive, and two things the render makes obvious are worth fixing by whoever has a
+    display: the outline's object column is too narrow (a link's row elides to
+    `link_1: wkst...`), and the sheet's value column runs to the dock's edge with no margin.
