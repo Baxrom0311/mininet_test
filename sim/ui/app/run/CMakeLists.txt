@@ -46,6 +46,7 @@ add_executable(netlab_ui_run_tests
   tests/test_series.cpp
   tests/test_results_view.cpp
   tests/test_run_dialog.cpp
+  tests/test_review_fidelity.cpp
   tests/qt_events.hpp
   tests/run_fixture.hpp)
 target_include_directories(netlab_ui_run_tests PRIVATE tests)

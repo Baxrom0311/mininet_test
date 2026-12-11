@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <utility>
 
@@ -30,12 +31,31 @@ validate::Window whole_of(const std::vector<validate::Sample>& samples) {
     return w;
 }
 
+bool window_is_representable(const validate::Window& w) {
+    const std::int64_t lo = w.start.ps();
+    const std::int64_t hi = w.end.ps();
+    if (hi < lo) return false;  // `reduce` refuses this one itself, and says so
+    // The difference WITHOUT computing `hi - lo` in int64: unsigned arithmetic is modular and
+    // therefore defined, and for hi >= lo the modular difference is the exact one.
+    const std::uint64_t diff = static_cast<std::uint64_t>(hi) - static_cast<std::uint64_t>(lo);
+    return diff <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+}
+
 SeriesSummary summarize(const std::vector<validate::Sample>& samples, const validate::Window& w) {
     SeriesSummary out;
+    if (!window_is_representable(w)) {
+        // Asked before `reduce` rather than after, because `reduce` computes the window's length
+        // for every reduction and that subtraction is the undefined behaviour (see series.hpp).
+        out.problem =
+            "the first and last instants of this series are further apart than a picosecond "
+            "count can measure, so no window covers it: the file is damaged";
+        return out;
+    }
     // Count and Sum are defined over a window with nothing in it (0 and 0), so they are not
     // guarded by `known`; mean, min and max are not, and `reduce` returns the reason.
     if (const auto n = validate::reduce(validate::Reduction::Count, samples, w)) {
         out.count = static_cast<std::uint64_t>(*n);
+        out.counted = true;
     } else {
         out.problem = n.error().message;
         return out;

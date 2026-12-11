@@ -388,15 +388,23 @@ void ResultsView::refresh_summary() {
         window_label_->setText(QStringLiteral("no statistic shown"));
         return;
     }
-    count_->setText(QString::number(summary_.count));
-    sum_->setText(exact(summary_.sum));
+    const QString why = summary_.problem.empty() ? QStringLiteral("undefined")
+                                                 : QString::fromStdString(summary_.problem);
+    // `counted` rather than nothing: `Count` and `Sum` answer for every series a run wrote, but
+    // a window `reduce` will not accept leaves even those two unknown, and printing `count 0`
+    // over a table with rows in it would be this window's own invention rather than the file's.
+    if (summary_.counted) {
+        count_->setText(QString::number(summary_.count));
+        sum_->setText(exact(summary_.sum));
+    } else {
+        count_->setText(why);
+        sum_->setText(why);
+    }
     if (summary_.known) {
         mean_->setText(exact(summary_.mean));
         min_->setText(exact(summary_.min));
         max_->setText(exact(summary_.max));
     } else {
-        const QString why = summary_.problem.empty() ? QStringLiteral("undefined")
-                                                     : QString::fromStdString(summary_.problem);
         mean_->setText(why);
         min_->setText(why);
         max_->setText(why);

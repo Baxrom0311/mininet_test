@@ -377,7 +377,6 @@ RunDialog::RunDialog(frame::DocumentHost& host, RunController& controller, Docum
     auto* buttons = new QHBoxLayout;
     run_ = new QPushButton(QStringLiteral("Run"), this);
     run_->setObjectName(QStringLiteral("run.start"));
-    run_->setDefault(true);
     cancel_ = new QPushButton(QStringLiteral("Cancel run"), this);
     cancel_->setObjectName(QStringLiteral("run.cancel"));
     close_ = new QPushButton(QStringLiteral("Close"), this);
@@ -401,7 +400,13 @@ RunDialog::RunDialog(frame::DocumentHost& host, RunController& controller, Docum
     connect(seed_, &QLineEdit::editingFinished, this, &RunDialog::commit_seed);
     connect(duration_, &QLineEdit::editingFinished, this, &RunDialog::commit_duration);
     connect(threads_, &QSpinBox::valueChanged, this, [this](int) { refresh_command(); });
-    connect(simulator_, &QLineEdit::textChanged, this, [this](const QString&) { refresh_command(); });
+    // The simulator's path decides the Run button as well as the command line: with no simulator
+    // found the dialog opens with the field empty and Run disabled, and "type the path to the
+    // `netlab` binary" is the remedy it offers. It has to work, so the button follows the field.
+    connect(simulator_, &QLineEdit::textChanged, this, [this](const QString&) {
+        refresh_command();
+        refresh_run_state();
+    });
     connect(out_dir_, &QLineEdit::textChanged, this, [this](const QString&) { refresh_command(); });
     connect(force_, &QCheckBox::toggled, this, [this](bool) { refresh_command(); });
     connect(statistics_, &QTableWidget::itemChanged, this, &RunDialog::on_statistic_item_changed);
@@ -416,6 +421,27 @@ RunDialog::RunDialog(frame::DocumentHost& host, RunController& controller, Docum
     connect(close_, &QPushButton::clicked, this, &QDialog::close);
     connect(&controller_, &RunController::progressed, this, &RunDialog::on_progressed);
     connect(&controller_, &RunController::finished, this, &RunDialog::on_finished);
+
+    // RETURN MUST NOT ACTIVATE A BUTTON IN THIS DIALOG, and this loop is the whole of saying so.
+    //
+    // A `QLineEdit` does not consume Return: it emits `editingFinished` and then IGNORES the key
+    // event, which Qt propagates up to the window, where `QDialog::keyPressEvent` clicks the
+    // dialog's DEFAULT button. Every `QPushButton` under a `QDialog` is `autoDefault`, and the
+    // first one built becomes that default on its own, so there is always one unless it is
+    // taken away: finishing a number in the seed field clicked `Run` - saving the document to
+    // disk and starting a simulation - and with `Run` alone no longer the default it reached
+    // `Add scenario` instead, submitting a command with a name out of a field the user was not
+    // typing in. Neither is what the user did.
+    //
+    // Return now commits the field it was typed in, which is all it ever meant here. A button is
+    // activated by clicking it, or by Space while it has the keyboard focus, exactly as every
+    // other button in this application is. (`setDefault(false)` as well as
+    // `setAutoDefault(false)`: the first clears the flag `QDialog` looks at, the second stops a
+    // button restoring it when the focus leaves it.)
+    for (QPushButton* button : findChildren<QPushButton*>()) {
+        button->setDefault(false);
+        button->setAutoDefault(false);
+    }
 
     rebuild();
     refresh_run_state();
@@ -520,8 +546,21 @@ void RunDialog::rebuild_fields() {
                 .arg(s->description.empty() ? QString()
                                             : QStringLiteral(" - %1").arg(QString::fromStdString(s->description))));
     }
+    // The suggested results directory carries the SCENARIO's name and the model's own file, so
+    // it stops being the right suggestion the moment either of those moves: choosing another
+    // scenario, or opening another document, otherwise left a path on screen - and in the
+    // command line - that named a scenario the run would not be of, and the run would have
+    // written its results into another scenario's directory.
+    //
+    // What is replaced is only a path THIS DIALOG put there. One the user typed is theirs:
+    // `suggested_shown_` is the only thing that makes those two cases distinguishable, because
+    // the field itself cannot say where its text came from.
     const QString suggested = suggested_out_dir();
-    if (out_dir_->text().isEmpty() && !suggested.isEmpty()) out_dir_->setText(suggested);
+    if (!suggested.isEmpty() &&
+        (out_dir_->text().isEmpty() || out_dir_->text() == suggested_shown_)) {
+        out_dir_->setText(suggested);
+        suggested_shown_ = suggested;
+    }
     loading_ = false;
 }
 
@@ -676,10 +715,22 @@ bool RunDialog::submit_and_report(ui::CommandPtr command, const QString& what) {
         say(QStringLiteral("%1.").arg(QString::fromStdString(described)));
         return true;
     }
-    // A refused command changes nothing and notifies nobody, so the dialog says so itself and
-    // puts its own widgets back from the model.
-    say(QStringLiteral("%1 was refused: %2").arg(what, QString::fromLatin1(ui::describe(e))));
+    report_refusal(e, what);
     return false;
+}
+
+// A refused command changes nothing and notifies NOBODY (ui-frame.md 2), so the dialog has to do
+// both halves itself: say what was refused, and put its widgets back from the model.
+//
+// The second half is the one that is easy to leave out, because most widgets here are rebuilt
+// from the document anyway. The ones that are not are the ones the user has already changed
+// before the command is submitted: a check box in the statistic table carries its own state the
+// moment it is clicked, and a line edit holds what was typed into it. Left alone, they show an
+// edit the document refused - which is the same lie as a stale modified flag.
+void RunDialog::report_refusal(EditError e, const QString& what) {
+    // The rebuild first: it does not touch the status line, so the sentence survives it.
+    rebuild();
+    say(QStringLiteral("%1 was refused: %2").arg(what, QString::fromLatin1(ui::describe(e))));
 }
 
 // --- the edits ---------------------------------------------------------------------------------
@@ -699,7 +750,14 @@ void RunDialog::commit_seed() {
     // Nothing in `ui::core` refuses a command that changes nothing (ui-core.md 8.13): it would
     // join the undo stack and mark the document modified, and a dialog that is rebuilt on every
     // notification would then produce one of those per visit. So the comparison is here.
-    if (static_cast<std::uint64_t>(seed) == s->seed) return;
+    if (static_cast<std::uint64_t>(seed) == s->seed) {
+        // No command - and the FIELD still goes back, because "007" is not what the document
+        // holds even though it parses to it. ui-frame.md 4, the same rule the inspector follows
+        // and for the same reason: a widget showing a value the document does not hold is a lie
+        // whether the difference is in the value or only in how it is spelled.
+        rebuild_fields();
+        return;
+    }
     submit_and_report(std::make_unique<ui::SetScenarioSeed>(s->name, static_cast<std::uint64_t>(seed)),
                       QStringLiteral("the seed"));
 }
@@ -718,7 +776,23 @@ void RunDialog::commit_duration() {
         return;
     }
     const SimTime duration = SimTime::from_seconds(seconds);
-    if (duration == s->duration) return;
+    // A positive number of seconds can still be no simulated time at all: time is int64
+    // PICOSECONDS (sim/CONTRACT.md) and `from_seconds` rounds to the nearest one, so 1e-13 s is
+    // zero picoseconds and `SetScenarioDuration` refuses it. Reporting it here rather than
+    // letting the command refuse it is the dialog's own rule - a value that is not a value is
+    // not an edit - and it is also the only way the user is told what is actually wrong with a
+    // number they can see is positive.
+    if (duration.ps() <= 0) {
+        say(QStringLiteral("'%1' is less than one picosecond, which is the shortest a run can "
+                           "be, and nothing was changed")
+                .arg(duration_->text()));
+        rebuild_fields();
+        return;
+    }
+    if (duration == s->duration) {
+        rebuild_fields();  // as in commit_seed: "0.2000" is not what the document holds
+        return;
+    }
     submit_and_report(std::make_unique<ui::SetScenarioDuration>(s->name, duration),
                       QStringLiteral("the duration"));
 }
@@ -767,11 +841,19 @@ void RunDialog::on_add_scenario() {
     // Set BEFORE submitting: an accepted command announces itself, and the rebuild that follows
     // selects the scenario this dialog is on by NAME.
     scenario_name_ = name;
-    if (!submit_and_report(std::make_unique<ui::AddScenario>(name, 1, SimTime::from_seconds(1.0)),
-                           QStringLiteral("adding that scenario"))) {
+    auto command = std::make_unique<ui::AddScenario>(name, 1, SimTime::from_seconds(1.0));
+    const std::string described = command->describe();
+    const EditError e = host_.submit(std::move(command));
+    if (e != EditError::Ok) {
+        // The name goes back BEFORE the dialog is put back, because the one it was set to is a
+        // name the document does not hold: a rebuild that read it would drop to the first
+        // scenario and leave the combo saying one thing and this field another. That is why the
+        // refusal is reported here rather than through `submit_and_report`.
         scenario_name_ = previous;
+        report_refusal(e, QStringLiteral("adding that scenario"));
         return;
     }
+    say(QStringLiteral("%1.").arg(QString::fromStdString(described)));
     new_scenario_->clear();
 }
 
@@ -796,6 +878,19 @@ void RunDialog::on_add_statistic() {
     sel.name = stat_name_->text().trimmed().toStdString();
     sel.mode = model::StatMode::Normal;
     sel.enabled = true;
+    // The same rule as the seed and the duration: an edit that changes nothing is not submitted.
+    // `SetStatSelection` inserts OR overwrites, so re-adding a row the scenario already holds
+    // exactly is accepted by `ui::core` (ui-core.md 8.13) and would mark the document modified
+    // and put an undo entry on the stack that undoes nothing.
+    for (const model::StatSelection& existing : s->statistics) {
+        if (existing == sel) {
+            say(QStringLiteral("'%1' on '%2' is already recorded exactly like that, so nothing "
+                               "was changed")
+                    .arg(QString::fromStdString(sel.name), QString::fromStdString(sel.scope)));
+            stat_name_->clear();
+            return;
+        }
+    }
     if (submit_and_report(std::make_unique<ui::SetStatSelection>(s->name, sel),
                           QStringLiteral("recording that statistic"))) {
         stat_name_->clear();
@@ -923,8 +1018,13 @@ bool RunDialog::start_run() {
             say(why);
             return false;
         }
-        // The save moved the path, so the suggested results directory moves with it.
-        if (out_dir_->text().isEmpty()) out_dir_->setText(suggested_out_dir());
+        // The save moved the path, so the suggested results directory moves with it. (The
+        // `Metadata` notification the save sends has usually done this already; this is the case
+        // where the field was empty because the document had no path at all.)
+        if (out_dir_->text().isEmpty()) {
+            suggested_shown_ = suggested_out_dir();
+            out_dir_->setText(suggested_shown_);
+        }
     }
     const ui::RunRequest r = request();
     QString error;
@@ -972,8 +1072,10 @@ void RunDialog::on_finished() {
             .arg(controller_.status_line(),
                  controller_.out_dir().isEmpty() ? QStringLiteral("not written") : controller_.out_dir()));
     // The next run of this scenario goes somewhere else, so the one just written is not replaced
-    // by accident.
-    out_dir_->setText(suggested_out_dir());
+    // by accident. Recorded as the suggestion as well, so that a later change of scenario moves
+    // it on rather than treating it as a path the user typed.
+    suggested_shown_ = suggested_out_dir();
+    out_dir_->setText(suggested_shown_);
     Q_EMIT run_finished();
 }
 
