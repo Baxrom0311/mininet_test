@@ -1,6 +1,8 @@
 #include "netlab/ui/commands.hpp"
 
 #include <algorithm>
+#include <memory>
+#include <string>
 #include <utility>
 
 #include "edit_detail.hpp"
@@ -461,6 +463,69 @@ void ClearAttr::revert(Model& m) {
     std::vector<model::NamedValue>* attrs = attrs_of(m, target_, object_);
     if (attrs == nullptr) return;
     attrs->insert(attrs->begin() + static_cast<std::ptrdiff_t>(std::min(index_, attrs->size())), old_);
+}
+
+// --- DeleteObjects -------------------------------------------------------------------------
+
+DeleteObjects::DeleteObjects(std::vector<std::string> nodes, std::vector<std::string> links)
+    : nodes_(std::move(nodes)), links_(std::move(links)) {}
+
+std::string DeleteObjects::describe() const {
+    const std::size_t named = nodes_.size() + links_.size();
+    if (named == 1) {
+        return nodes_.empty() ? "delete link " + links_.front() : "delete " + nodes_.front();
+    }
+    return "delete " + std::to_string(named) + " objects";
+}
+
+EditError DeleteObjects::apply(Model& m) {
+    done_.clear();
+    nodes_done_ = 0;
+    links_done_ = 0;
+    // Links first: `DeleteNode` takes the links that end on its node with it, so a node deleted
+    // first would make an explicitly named link's own delete report an object that is not there.
+    for (const std::string& name : links_) {
+        auto one = std::make_unique<DeleteLink>(name);
+        const EditError e = one->apply(m);
+        if (e == EditError::NoSuchObject) continue;  // a name the model no longer holds
+        if (e != EditError::Ok) {
+            revert(m);  // half of a command is worse than none of it
+            done_.clear();
+            return e;
+        }
+        done_.push_back(std::move(one));
+        ++links_done_;
+    }
+    for (const std::string& name : nodes_) {
+        auto one = std::make_unique<DeleteNode>(name);
+        const EditError e = one->apply(m);
+        if (e == EditError::NoSuchObject) continue;
+        if (e != EditError::Ok) {
+            revert(m);
+            done_.clear();
+            return e;
+        }
+        done_.push_back(std::move(one));
+        ++nodes_done_;
+    }
+    // Nothing named was there, so there is nothing to undo and nothing happened. The contract is
+    // the same as every other refusal: the model is as it was found and no history entry is made.
+    if (done_.empty()) return EditError::NoSuchObject;
+    return EditError::Ok;
+}
+
+void DeleteObjects::revert(Model& m) {
+    // Backwards, so that each sub-command puts its own entries back into a list that is exactly
+    // the shape it was when that one removed them - which is what keeps `.nlm`'s canonical order.
+    for (auto it = done_.rbegin(); it != done_.rend(); ++it) (*it)->revert(m);
+}
+
+std::size_t DeleteObjects::footprint() const {
+    std::size_t total = 256;
+    for (const CommandPtr& c : done_) total += c->footprint();
+    for (const std::string& n : nodes_) total += n.size() + 32;
+    for (const std::string& l : links_) total += l.size() + 32;
+    return total;
 }
 
 }  // namespace netlab::ui
