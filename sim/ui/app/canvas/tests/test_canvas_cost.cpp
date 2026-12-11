@@ -262,9 +262,11 @@ TEST_CASE("a placement from the first library after a second one is opened", "[c
 TEST_CASE("the cost of a placement does not grow with the square of the project", "[canvas]") {
     // The editor names a new node `node_<n>`, and the document it is placing into is full of
     // `node_1 ... node_N` because this editor named those too. The search for an unused name was
-    // a scan of the document per candidate: 2000 scans of 2000 names for ONE click, 112 ms of it
-    // in this build. Sorted once and searched by bisection, the colliding document costs what the
-    // one with free names costs, and the ratio is the assertion.
+    // a scan of the document per candidate: 4000 scans of 4000 names for ONE click, which
+    // measured 565 ms in the development build and 10.5 ms optimised, against 36 ms and 1.2 ms
+    // into a document of the same size whose names do not collide. Sorted once and searched by
+    // bisection, the colliding document costs what the free one costs, and the ratio is the
+    // assertion.
     const std::size_t nodes = 4000;
     double each[2] = {0.0, 0.0};
     int which = 0;
@@ -282,15 +284,17 @@ TEST_CASE("the cost of a placement does not grow with the square of the project"
                 "node_1..node_%zu\n",
                 nodes, kBuild, each[0], each[1], nodes);
     // Generous on purpose: both measurements move together with the load on the machine, and the
-    // defect this guards against was a factor of 5 at this size and grows with the project.
+    // defect this guards against measured a factor of 16 at this size and grows with the
+    // project.
     CHECK(each[1] < 2.5 * each[0]);
 }
 
 TEST_CASE("the breadcrumb's walk does not grow with the square of the nesting", "[canvas]") {
     // The walk up the parent chain looked each step up with a linear search over the subnets, and
     // checked "have I been here before" with a linear search over the chain so far - quadratic
-    // twice over, and paid on every edit, because an edit refreshes the breadcrumb. 363 ms per
-    // keystroke on a document 2000 subnets deep in this build.
+    // twice over, and paid on every edit, because an edit refreshes the breadcrumb. On a document
+    // 4000 subnets deep that measured 1591 ms per edit in the development build and 24.5 ms
+    // optimised, against 29 ms and 0.54 ms at 500 deep.
     double each[2] = {0.0, 0.0};
     int which = 0;
     for (const std::size_t deep : {std::size_t{500}, std::size_t{4000}}) {
@@ -309,8 +313,8 @@ TEST_CASE("the breadcrumb's walk does not grow with the square of the nesting", 
                 "deep, %.2f ms at 4000 deep\n",
                 kBuild, each[0], each[1]);
     // EIGHT times deeper. Everything else an edit does here is linear in the subnet count, so
-    // linear is a ratio of 8 and the quadratic walk was 50 measured. The threshold sits between
-    // them with a factor of two either way, so neither the machine's load nor a cache decides it.
+    // linear is a ratio of 8 and the quadratic walk measured 55. The threshold sits between them
+    // with a factor of two either way, so neither the machine's load nor a cache decides it.
     CHECK(each[1] < 20.0 * each[0]);
 }
 

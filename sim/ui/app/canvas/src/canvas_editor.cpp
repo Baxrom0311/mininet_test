@@ -425,10 +425,12 @@ void CanvasEditor::on_delete() {
     }
     // ONE command for the whole selection, which is one undo entry and - the reason it had to
     // change - one notification. A command per object made the frame tell every editor once per
-    // object, and this editor rebuild the scope once per object: 2.7 ms per object optimised and
-    // 90 ms in the development build on a project of 2000 nodes and 4000 links, which is 16 s
-    // and 9 minutes for one press of Delete. `ui::DeleteObjects` orders the links before the
-    // nodes for the reason the loop used to (sim/docs/ui-canvas.md 3.6).
+    // object, and this editor rebuild its scope and its breadcrumb once per object. Measured on
+    // a sheet of 5908 objects with `Select all` and one press of Delete: 10 069 ms optimised and
+    // 337 624 ms - five minutes and thirty-eight seconds - in the development build, against
+    // 90 ms and 6189 ms now; and 5908 entries of undo history, so the Undo that followed brought
+    // back one object. `ui::DeleteObjects` orders the links before the nodes for the reason the
+    // loop used to (sim/docs/ui-canvas.md 3.6).
     const std::vector<std::string> link_names = picked.names(ui::ObjectKind::Link);
     const std::vector<std::string> node_names = picked.names(ui::ObjectKind::Node);
     const std::size_t subnets = picked.names(ui::ObjectKind::Subnet).size();

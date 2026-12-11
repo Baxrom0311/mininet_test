@@ -232,10 +232,11 @@ private:
 // a selection by submitting one command per object pays the whole document's price once per
 // object: every accepted command revalidates the model, prunes the selection and makes the frame
 // tell every editor, and an editor that redraws a scope then rebuilds it. Measured on a project
-// of 2000 nodes and 4000 links, deleting what `Select all` selects cost 2.7 ms per object
-// optimised and 90 ms per object in the development build - 16 s and 9 minutes for one press of
-// Delete, with the window answering nothing. It is also one undo entry rather than six thousand,
-// which is what a user means by "undo that delete".
+// of 2000 nodes and 4000 links, deleting the 5908 objects `Select all` selects cost 10 069 ms
+// optimised and 337 624 ms - five minutes and thirty-eight seconds - in the development build,
+// with the window answering nothing, against 90 ms and 6189 ms for the same delete as one
+// command. It is also one undo entry rather than 5908, which is what a user means by "undo that
+// delete": the Undo after the slow one brought back a single object.
 //
 // The order is the order a selection has to be deleted in: the links named here go first,
 // because `DeleteNode` takes the links that end on its node with it, and a node deleted first

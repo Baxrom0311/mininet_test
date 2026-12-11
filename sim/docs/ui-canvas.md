@@ -168,12 +168,35 @@ place. The default means every host written before it still compiles and still w
 `test_canvas_robustness.cpp` drives the canvas through a host that does not override it: the drag
 is then many undo entries, which is worse and not wrong.
 
-### 3.6 A delete is one command per object, and a subnet is not deleted at all
+### 3.6 A delete is ONE command for the whole selection, and a subnet is not deleted at all
 
-`sim/ui/core` has no command that deletes a set, so deleting three objects is three undo entries;
-the status line says so rather than leaving the user to discover it at the third undo. Links go
-first, because `DeleteNode` takes the links that end on the node with it and a node deleted first
-would leave an explicitly selected link already gone.
+This section used to say the opposite - one command per object, three undo entries for three
+objects, and the status line owning up to it - and the cost review that followed priced it: a
+command per object is **the whole document's price per object**. Every accepted command
+revalidates the model, prunes the selection and makes the frame tell every editor, and this
+editor answers each of those by rebuilding its scope's geometry from scratch. On 2000 nodes and
+4000 links that was 2.7 ms an object optimised and 90 ms an object in the development build, so
+`Select all` followed by Delete was **16 seconds** and **9 minutes** respectively, with the window
+answering nothing. Section 8.2 has the figures and the measurement.
+
+`ui::DeleteObjects` is the fix and it is in `sim/ui/core`, not here: it takes the names of the
+nodes and the links, applies a `DeleteLink` and a `DeleteNode` for each, and reverts them
+backwards so that every list entry goes back to the index it came from. Links go first, for the
+reason the loop in this editor used to: `DeleteNode` takes the links that end on the node with it,
+and a node deleted first would leave an explicitly selected link already gone. A name the model no
+longer holds is skipped rather than refused, because a selection is a set of names and another
+view may have taken one away; when nothing named is there at all, nothing happens and the answer
+is `NoSuchObject`, which is what every other refusal does.
+
+It is also **one undo entry**, which is what a user means by "undo that delete" - and the status
+line no longer has to warn about the undo steps, because there are not any.
+
+Two smaller things changed with it. The counts in the status line are read from the document
+before and after, not from the command - `submit` has taken the command and a refusal destroys it
+inside the document - so the link count now includes the links a node took with it, which is the
+number the user wants: a delete of one node that quietly removed three wires should say three. And
+a refusal is now one message ("nothing was deleted: ...") rather than the first object's
+complaint, because there is one command to refuse.
 
 There is **no `DeleteSubnet`** (`ui-core.md` item 8.1): what happens to what is inside a deleted
 subnet - go with it, or move up a level - is a product decision, not a mechanical one, and this
@@ -217,6 +240,11 @@ these is a case in `test_canvas_robustness.cpp`:
   been through, and the subnet count is the backstop), and `Up` goes **straight to the top** when
   the chain does not reach it. Stepping to the parent instead would walk round the cycle for as
   long as the user kept pressing. The frame's outline had to be fixed twice for this shape.
+  The walk itself is now `ui::scope_chain_of` and is asked for ONCE per refresh: in this
+  directory it was two walks, each looking a step up with a linear search over the subnets and
+  each noticing a repeat by searching the chain built so far, which is quadratic in the nesting
+  twice over and is paid on **every edit** because an edit refreshes the breadcrumb. Bounded is
+  not the same as affordable, and section 8.2 says what it cost.
 - a **link to a node that is not there** is simply not drawn - one of its ends is not an object of
   any scope - and the rest of the sheet is.
 - the breadcrumb is **bounded at 16 steps** whatever the nesting is, the deepest being the ones
@@ -274,9 +302,12 @@ With tests, in the same commit, and all of it Qt-free:
 | `ScopeItem` and `layout_of_scope(model, scope)` | the whole scope's drawing geometry in one pass, so a repaint is not nodes-times-links |
 | `MoveSubnet` | a subnet carries `x` and `y` exactly as a node does and the canvas draws it as an icon the user drags; nothing could move one |
 | `EditError::NothingToDo`, returned by `MoveNode` and `MoveSubnet` | section 3.4 |
+| `DeleteObjects(nodes, links)` | section 3.6. A delete of a selection has to be ONE command, and what a delete DOES - the links a node takes with it, the scenario overrides that went, the index every entry comes back to - is the thing `sim/ui/core`'s own apply-revert-compare-equal test checks without a widget |
+| `ScopeChain` and `scope_chain_of(model, scope)` | section 3.9. The containment of a scope is a query over the model, it has three shapes an invalid document can take, and it was being computed twice per edit by two linear walks in the widget |
 
 `tests/test_selection.cpp`, `tests/test_commands.cpp` and `tests/test_hostile.cpp` carry the cases;
-`netlab_ui_core_tests` is 128 cases / 6770 assertions after them, up from 125 / 6658.
+`netlab_ui_core_tests` is 130 cases / 6814 assertions after them, up from 125 / 6658 before this
+branch and 128 / 6770 before the cost review's two additions.
 
 One function was added to the frame: `DocumentHost::submit_coalescing` (section 3.5), with
 `Editor::submit_coalescing` beside `Editor::submit`.
@@ -284,8 +315,9 @@ One function was added to the frame: `DocumentHost::submit_coalescing` (section 
 ## 7. Tests
 
 `netlab_ui_canvas_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
-first widget), `QT_QPA_PLATFORM=offscreen`. **25 test cases, 617 assertions**, measured by running
-the binary.
+first widget), `QT_QPA_PLATFORM=offscreen`. **35 test cases, 1185 assertions**, measured by
+running the binary at this revision - 25 cases / 617 assertions when this section was written,
+the rest added by the cost review of section 8.2.
 
 Gestures are **real Qt events** - `QMouseEvent`, `QWheelEvent`, `QKeyEvent` sent to the view's
 viewport through `QApplication::sendEvent`, which is where a `QAbstractScrollArea` receives them.
@@ -317,6 +349,20 @@ which is the pixel the event carries.
   document replaced by a different one **that uses the same names**; `File > New`; a library not
   following into the next document; a host that does not implement `submit_coalescing`; and the
   measurements.
+- `test_canvas_cost.cpp` - the cost review's file, and it holds two kinds of case that should not
+  be confused. The **defences** assert, and each one asserts a SHAPE rather than a number of
+  milliseconds: a delete of a hundred selected objects produces exactly ONE notification (a count,
+  not a time, driven through a second editor that does nothing but count what the frame tells it);
+  a placement into a project whose nodes are already called `node_1 ... node_4000` costs no more
+  than 2.5 times a placement into one whose names are free; an edit while standing at the bottom
+  of a chain 4000 subnets deep costs no more than 20 times one at 500 deep, where linear is 8 and
+  the quadratic walk measured 53. Two **lifetime** cases are there as well: a drag in progress
+  when the document is replaced by one that uses the same names (the gesture is abandoned and the
+  new document's node of that name does not move), and a placement from the first library opened
+  after four more have been opened, which is the shape that would hand out a pointer into a
+  reallocated vector. The rest **print**: section 8.1's table, the 100000-deep chain, the
+  20000-row palette, the attribute sheet against the schema's size, and a hundred rounds of
+  editing and reloading against the process's own resident set size.
 
 Two of those cases are there because they failed first: the breadcrumb accumulating buttons (3.11)
 and `Up` walking round a cycle for ever (3.9) were both found by the test that now pins them.
@@ -328,6 +374,9 @@ and `Up` walking round a cycle for ever (3.9) were both found by the test that n
 | the drag never coalesces (every move its own `submit`) | 3 cases, 7 assertions, in `netlab_ui_canvas_tests` |
 | the 3-pixel drag threshold removed | 1 case, 2 assertions (the trembling hand) |
 | `MoveNode` no longer answers `NothingToDo` | 1 case, 5 assertions, in `netlab_ui_core_tests` - and **nothing** in the canvas's |
+| a delete submits one command per object again | 5 assertions in 2 cases: the counting editor was told 100 times instead of once, the undo menu read `delete node_9`, and one undo no longer brought the sheet back |
+| the name search scans the document per candidate again | 1 case, 1 assertion - and the figure in it: a placement into 4000 nodes went from 36 ms to **575 ms** |
+| the parent chain is walked with a linear search per step again | 1 case, 1 assertion - an edit at 4000 subnets deep went from 39 ms to **1631 ms** |
 
 The last row is worth keeping rather than tidying away: with the threshold in place the canvas
 never submits a zero-length move, so its own tests cannot tell whether the layer below refuses
@@ -335,6 +384,8 @@ one. The two defences of section 3.4 are tested where each of them lives, and ne
 standing in for the other.
 
 ## 8. What was measured, and on which build
+
+### 8.1 The first wave's figures: what one gesture costs
 
 Two builds of the same tests, on the project server (32 cores, shared with other agents), both
 GCC 15:
@@ -370,20 +421,189 @@ thousand must cost less than a repaint of the six thousand (measured 2.9 ms agai
 ratio is the assertion, because a threshold in milliseconds would fail on a busy afternoon and pass
 at night, and a test that fails for a reason that is not in the code gets switched off.
 
-Everything else that was run:
+### 8.2 The cost review: three quadratics, measured before and after
 
-- `netlab_ui_canvas_tests`: 25 cases, 617 assertions, leak-free under LeakSanitizer (widgets are
-  parented or on the stack). 20 consecutive runs, plus `--order rand` and `--order decl`: no
-  failure, no flake.
+Measured on 2026-12-11 on the same machine and the same two builds as 8.1, every figure printed by
+a test in `tests/test_canvas_cost.cpp` or `sim/ui/app/frame/tests/test_robustness.cpp` rather than
+reasoned about. The **before** column is not an extrapolation: the code that shipped was put back
+on top of the fixes, both builds were rebuilt, and the same cases were run again - which is also
+how each fix was shown to have a test that fails without it.
+
+| what one gesture cost | before, ASan+UBSan | after, ASan+UBSan | before, optimised | after, optimised |
+|---|---|---|---|---|
+| a placement click into a project of 4000 nodes named `node_1...node_4000` (3.6) | 564.8 ms | **52.4 ms** | 10.50 ms | **1.80 ms** |
+| the same click into a project of the same size whose names do not collide | 36.0 ms | 41.1 ms | 1.19 ms | 1.40 ms |
+| one edit with the breadcrumb standing 4000 subnets deep (3.9) | 1591.4 ms | **35.3 ms** | 24.51 ms | **1.98 ms** |
+| the same edit at 500 deep | 28.9 ms | 3.97 ms | 0.54 ms | 0.24 ms |
+| `Delete` with 20 nodes selected, on a sheet of 5908 objects (3.6) | 1873 ms | **284 ms** | - | **5.2 ms** |
+| `Select all` then `Delete` on that sheet | **337 624 ms** | **6189 ms** | **10 069 ms** | **90 ms** |
+| the Undo after it | one object came back | **all of it, 5381 ms** | one object came back | **all of it, 50 ms** |
+
+The only cell not re-run with the old code is the optimised `Delete` of 20, which is why it is
+blank rather than filled in from the per-object figure.
+
+The three are quadratic in three different things, which is why none of them appears in 8.1's
+figures: the first in the number of objects **this editor has already named**, the second in how
+deeply the document **nests**, the third in the size of the **selection**. A project of 2000 nodes
+with hand-written names and a flat structure pays none of them, and that is the project the first
+wave measured.
+
+The delete is the one worth reading twice. Per object it paid the whole document's price - a
+revalidation, a selection prune and a notification to every editor, which makes this editor rebuild
+its scope and its breadcrumb - so one press of Delete on a selected sheet was **five minutes and
+thirty-eight seconds** in the development build and **ten seconds** optimised, with the window
+answering nothing in between. It also left 5908 entries of undo history, so the Undo a user would
+reach for next brought back one object: the test that measures the before column fails on exactly
+that (`1 == 1981` nodes restored), which is the defect stated more plainly than any timing.
+
+### 8.3 The attribute sheet, and why the frame's own cost test could not see it
+
+The worst figure of this review was not in the canvas. A click reports a selection, the frame's
+attribute inspector builds one row per attribute of the object's model, and every editable row
+gets an editing widget of its own through `QTreeWidget::setItemWidget`. Qt re-lays out all the
+editors a **shown** view is already holding each time another one is added to it, so building N
+editable rows costs N^2 - in Qt's code, not in this program's.
+
+| attributes on the node's model | before, ASan+UBSan | after, ASan+UBSan | before, optimised | after, optimised |
+|---|---|---|---|---|
+| 125 | 155 ms | **10.2 ms** | 50 ms | **2.6 ms** |
+| 250 | 594 ms | **19.5 ms** | 193 ms | **4.9 ms** |
+| 500 | 3377 ms | **38.9 ms** | 870 ms | **9.7 ms** |
+| 1000 | - | **79.4 ms** | 3047 ms | **21.0 ms** |
+| 2000 | **27 598 ms** | **135.5 ms** | **11 267 ms** | **38.6 ms** |
+
+Three things are worth keeping about this one.
+
+**It was invisible to the test written for it.** `sim/ui/app/frame/tests/test_robustness.cpp`
+already had a case called "a wide attribute interface costs the interface, not its square", with
+4000 attributes and a ratio assertion, and it passed - because it builds a `MainWindow` and never
+calls `show()`, and a hidden view skips the re-layout entirely. The canvas found it because a
+canvas has to be shown to be clicked. The frame now has the same case **with** `window.show()`,
+which is the whole difference between the two: on the old code it fails (3435 ms against a bound
+of 1901), on the new one it reads 5.7 ms for 250 attributes and 25.0 ms for 1000.
+
+**The diagnosis was proved, not guessed.** With the identical schema marked `promoted = false`
+(read-only rows, no editing widgets) the same builds are linear: 1.8, 2.6, 1.6, 3.2, 4.6 ms for
+125 to 2000 rows. A throwaway Qt-only program with no NetLab code in it reproduces the curve from
+`setItemWidget` alone - 250, 500, 1000 and 2000 rows cost 182, 738, 3861 and 11 688 ms shown and
+3.5, 5.9, 12.0 and 23.4 ms hidden. `setUpdatesEnabled(false)` does not help (11.9 s at 2000 rows);
+a fixed column width instead of `ResizeToContents` only halves it.
+
+**The fix is four lines and no behaviour.** The sheet is built with the tree hidden and shown again
+on every way out of `rebuild()` (`BuiltHidden` in `sim/ui/app/frame/src/inspector.cpp`), inside one
+call with no event processed in between, so nothing repaints in the middle. The same throwaway
+program checked that every editor is in the right cell afterwards - 2000 of 2000 placed, 0
+misplaced - and the frame's case asserts that the last row's editor exists, is visible and still
+edits the model. What it does cost: a keyboard focus inside the tree moves out, which it was going
+to do anyway, because the rows are destroyed and rebuilt here.
+
+This is the one fix of this review outside the canvas's own directory, and it is reported as such.
+
+### 8.4 The lists nothing bounds, and the document a loader would not refuse
+
+| the thing | ASan+UBSan | optimised |
+|---|---|---|
+| a palette of **20 003 rows** (a library of 20 000 node models): opening the document | 1004 ms | 163 ms |
+| the same palette, an edit that changes what the document **defines** | 471 ms | 59 ms |
+| the same palette, an ordinary edit (a move) | 58.8 ms | 3.5 ms |
+| a **100 000-deep** subnet chain, at the top level: `model::validate` | 143 ms | 14 ms |
+| the same, opening the document (build, validate, first layout) | 1219 ms | 54 ms |
+| the same, one repaint | 4 ms | 2 ms |
+| the same, one edit | 633 ms | 29 ms |
+
+Neither is fixed here, and both are worth stating plainly.
+
+- **The palette has no row limit.** One row per node model, built eagerly, and the whole document
+  is copied into the palette's own source list when the library is opened. What keeps that off the
+  ordinary path is `palette_shape_changed()`: an edit that does not change what the document
+  defines is 3.5 ms optimised rather than 59, so the cost is paid on opening a library and on
+  adding to one. Item 15 of section 9.
+- **The deep chain does not crash.** Nothing on this path recurses: the layout, the hit test, the
+  breadcrumb and `scope_chain_of` are loops bounded by the subnet count, so a 100 000-deep chain -
+  a valid `.nlm` of about 4 MB, which is the shape that overflowed the frame's stack before its own
+  review - opens, paints and edits. What it is instead is **linear per edit**: 633 ms per keystroke
+  in the development build at the TOP level of that document, because `model::validate` and the
+  selection prune walk every subnet whatever the user is looking at. Item 19.
+
+### 8.5 A campus-sized project, gesture by gesture, after the fixes
+
+1981 nodes and 3926 links in one scope - 5908 objects drawn, 6001 selectable with the subnets -
+every figure from one run of `"the gestures a campus-sized project pays for"`:
+
+| gesture | ASan+UBSan | optimised |
+|---|---|---|
+| `model::validate` alone, which every edit pays | 8.0 ms | 0.6 ms |
+| `Select all`, 6001 objects | 13.7 ms | 0.3 ms |
+| one repaint with everything selected | 13.8 ms | 6.5 ms |
+| one zoom notch (the repaint it schedules is extra) | 0.0 ms | 0.0 ms |
+| one drag step, nothing selected | 79.5 ms | 2.4 ms |
+| one drag step, the **whole sheet** selected | 122.9 ms | 3.6 ms |
+| a scope change into a subnet | 24.2 ms | 1.0 ms |
+| a scope change back out | 77.3 ms | 2.0 ms |
+| one placement (a click that adds a node) | 96.4 ms | 3.2 ms |
+| `Delete` with 20 nodes selected | 283.7 ms | 5.2 ms |
+| `Select all` then `Delete`, 5908 objects | 6189 ms | 90 ms |
+| that delete, undone | 5381 ms | 50 ms |
+
+The selection is **linear**, not quadratic: a drag step with 6001 objects selected costs 1.5 times
+one with nothing selected, not 6001 times. What is left of a one-object edit at this size is
+`model::validate` plus the prune plus one layout, and that is the document's price rather than this
+editor's.
+
+### 8.6 A hundred rounds of opening, editing, undoing, redoing and reloading
+
+`"a hundred rounds of editing, undoing, redoing and reloading"`: 100 rounds of five edits, two
+undos, two redos, a `Select all`, a deselect and a **full document reload** on a 900-object
+project, with the window up throughout.
+
+- optimised: resident set **74 940 KiB at the start, 74 940 KiB at the end, peak 74 940 KiB** - no
+  growth at all - and 38.2 MB to 39.0 MB (+752 KiB) when the case runs on its own in a fresh
+  process. Nothing accumulates: the editor holds names, and a reload drops the old document whole.
+- development build: 574 MB to 522 MB, peak 622 MB. That is ASan's quarantine rather than a leak,
+  and the way to tell is to shrink it: the same hundred rounds with
+  `ASAN_OPTIONS=quarantine_size_mb=4` grow by **7.5 MB**. LeakSanitizer reports nothing at exit in
+  any of these runs.
+
+The undo history's own bound was checked once more at the size `DeleteObjects` now makes possible.
+One entry naming 5908 objects accounts for **1738 KiB** against the document's 256 MiB budget, and
+a throwaway program that ran fifty whole-sheet deletes and undos grew the whole process by 5.5 MB,
+so the budget's estimate is the right order and `trim_history` is still what bounds a long session.
+
+### 8.7 The run part, and determinism
+
+There is no run part in this piece, and that is a measurement rather than an assumption:
+`grep -rn 'run_driver|RunDriver|QProcess|fork|exec' sim/ui/app/canvas/` matches one line, the
+`add_executable` in `CMakeLists.txt`. The canvas starts no process, so "a run still going when the
+window closes" and "a cancelled run whose child has already exited" are the frame's and the run
+driver's questions (`sim/docs/ui-frame.md` 6, `ui-core.md` 6), not this editor's.
+
+What this editor could do to a result is change what a scenario says, and it cannot: every edit it
+makes is a `ui::Command` from `sim/ui/core`, and the only clock or hash-ordered container anywhere
+in `sim/ui/core` or `sim/ui/app/canvas` is the `steady_clock` the run driver waits on and two
+lookup-only `unordered_map`s in the frame (`grep -rn
+'unordered_|std::rand|random_device|chrono::|QDateTime|std::hash'`, at this revision). Same
+scenario and seed, same results file, whatever the interface did to get there.
+
+### 8.8 Everything else that was run
+
+The first wave's list, plus what this review added:
+
+- `netlab_ui_canvas_tests`: **35 cases, 1185 assertions** after this review (25 cases and 617
+  assertions in the first wave), leak-free under LeakSanitizer (widgets are parented or on the
+  stack), in **both** builds. 20 consecutive runs, plus `--order rand` and `--order decl`: no
+  failure, no flake. The suite is 38 s in `ctest`, most of it the measurements of 8.4 to 8.6.
 - **Clang 21**, same options, separate build directory: all four UI targets build with **no
   warning**, and `netlab_ui_canvas_tests`, `netlab_ui_core_tests` and `netlab_ui_frame_tests` all
   pass there.
-- `netlab_ui_core_tests` after the changes of section 6: 128 cases, 6770 assertions, pass.
-- `netlab_ui_frame_tests` after `submit_coalescing`: 41 cases, 4509 assertions, pass.
+- `netlab_ui_core_tests` after the changes of section 6: 128 cases, 6770 assertions, pass; **130
+  cases and 6814 assertions** after this review's two additions to that layer.
+- `netlab_ui_frame_tests` after `submit_coalescing`: 41 cases, 4509 assertions, pass; **42 cases
+  and 4522 assertions** after the sheet fix of 8.3, pass in both builds.
 - The whole tree, `-DNETLAB_BUILD_UI=ON`, GCC 15 with ASan and UBSan and
   `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`: **35 of 35 suites pass**, no warning,
   1102 s wall with `ctest -j4` (the two Ethernet validation gates are 719 s and 1102 s of that and
-  run in parallel with everything else).
+  run in parallel with everything else). Run again after this review's changes to `sim/ui/core`,
+  the canvas and the frame: **35 of 35, 0 failed, 1273 s**, no warning in 573 targets.
 - The optimised build of all four UI targets: **no warning**.
 - **The real executable, by hand**: `netlab-studio` now opens with the canvas as its first tab.
   A `.nlm` written by the model module's own writer (`demo`, 5 nodes, 3 links, two nested subnets)
@@ -409,7 +629,9 @@ Everything else that was run:
    `EditError` and nothing else. The message says that one of the models differs without naming it.
    Naming it needs the frame to hand the command back on refusal.
 4. **No multi-object move, no clipboard, no align, no distribute, no grouping** (`ui-core.md` 10).
-   A drag moves one object; copy and paste need a command that adds a set.
+   A drag moves one object; copy and paste need a command that adds a set. A delete of a set is no
+   longer on this list - `ui::DeleteObjects` is section 3.6 - and a move of a set is the same shape
+   of command: it is what would let a drag move a whole selection as one undo entry (section 3.7).
 5. **No `DeleteSubnet`,** so a subnet can be created and never removed (section 3.6). This is the
    gap a user meets first.
 6. **A node cannot be dragged into a subnet.** `ui::Reparent` exists and would do it; the gesture -
@@ -438,8 +660,14 @@ Everything else that was run:
     whether the 3-pixel drag threshold is right, whether 1.25 per zoom step is right, and whether
     the icons are the right size on a real display.
 15. **The palette is rebuilt whenever the document's set of model names changes,** which clears and
-    refills a `QListWidget`. On a document with thousands of node models that is visible work on
-    the path of an import. It was not measured.
+    refills a `QListWidget` - and the list has **no row limit**. It is measured now (section 8.4):
+    a document defining 20000 node models gives 20002 rows, which cost 1014 ms to open and 477 ms
+    for every edit that changes what the document defines, in the development build; 232 ms and
+    61 ms optimised. An ordinary edit does not pay it - `palette_shape_changed()` asks the cheap
+    question first and that is the one a user makes thousands of - so this is work on the path of
+    an import and of opening a document, not of a drag. Nothing is bounded here and nothing is
+    virtualised; a palette that wants to hold a real library's worth of models needs a filter
+    field and a model/view list rather than one `QListWidgetItem` per definition.
 16. **No keyboard navigation of the sheet.** Arrow keys scroll (the scroll area's own behaviour);
     there is no way to move between objects, nudge a selection, or place without a pointer.
 17. **A link model that clashes is not detected.** `ImportNodeModel` tells identical from
@@ -448,3 +676,18 @@ Everything else that was run:
     any name it finds, whatever it holds. So placing a bus link from a library into a document that
     already has a *different* link model of that name quietly uses the document's own, and the
     canvas cannot tell. The fix belongs in `sim/ui/core` beside the node-model one.
+18. **A click on an object with a large attribute schema costs the schema, and the sheet still
+    builds every row of it.** The quadratic is gone - section 8.3, and the fix is in the frame
+    rather than here - but a node model with 2000 attributes is still 2000 rows and 2000 editing
+    widgets on every click that selects such a node: 38.6 ms optimised and 135.5 ms in the
+    development build, where 125 attributes are 2.6 ms and 10.2 ms. The sheet is linear in the
+    schema and that is the right shape; what it does not have is a row limit of the kind
+    `kMaxListRows` already gives a list, or a delegate that builds an editor only for the row
+    being edited. Either would belong in `sim/ui/app/frame`, and neither is this editor's to
+    write.
+19. **A deep scope still costs the whole subnet list per edit.** `ui::scope_chain_of` is one
+    indexed walk now (section 3.9) but it builds its index per call, and `layout_of_scope` and
+    `model::validate` are both linear in the document, so an edit while standing 4000 subnets deep
+    is 35 ms in the development build against 4.0 ms at 500 deep. That is linear and affordable;
+    what it is not is free, and the way to make it free is an index the canvas keeps across edits
+    (item 12), not another walk.
