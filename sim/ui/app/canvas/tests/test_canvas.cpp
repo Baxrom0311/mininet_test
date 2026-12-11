@@ -311,17 +311,25 @@ TEST_CASE("deleting a selection") {
         f.window().action(frame::MainWindow::Action::Undo)->trigger();
         CHECK(f.model() == project());  // every list back in the order it held
     }
-    SECTION("several objects, one undo step each, and the line says so") {
+    SECTION("several objects are ONE edit, and one undo brings all of them back") {
         f.editor()->action_select_all()->trigger();
         REQUIRE(f.view()->selection().size() == 5);
         f.editor()->action_delete()->trigger();
         CHECK(f.model().nodes.size() == 3);  // a and b went; c, d and e are inside subnets
         CHECK(f.model().links.size() == 1);  // only d_e, inside floor1
-        CHECK(f.editor()->status_text().contains(QStringLiteral("undo steps")));
+        // One command for the whole selection: one notification to every editor instead of one
+        // per object, which is what a sheet-sized delete used to cost (sim/docs/ui-canvas.md 8),
+        // and one undo entry, which is what a user means by "undo that delete".
+        CHECK(f.document().undo_text() == "delete 4 objects");
+        CHECK(f.editor()->status_text().contains(QStringLiteral("deleted 2 node(s)")));
         // The subnet is in the selection and cannot go: `sim/ui/core` has no DeleteSubnet, and
         // what happens to what is inside one is a product decision this editor does not make.
         CHECK(subnet_of(f.model(), "campus") != nullptr);
         CHECK(f.editor()->status_text().contains(QStringLiteral("subnet cannot be deleted")));
+
+        f.window().action(frame::MainWindow::Action::Undo)->trigger();
+        CHECK(f.model() == project());  // every list back in the order it held
+        CHECK_FALSE(f.document().can_undo());
     }
     SECTION("nothing selected is not an edit") {
         // The action is not offered at all with nothing selected, which is the first line of

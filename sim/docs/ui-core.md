@@ -156,6 +156,7 @@ Project editor (`commands.hpp`, written in the first commit of this layer):
 | `AddNode`, `DeleteNode`, `MoveNode`, `RenameNode` | `Model::nodes` | `DeleteNode` takes the links that end on the node, and the scenario overrides that name the node or any of those links, and restores all of them at their positions; `MoveNode::merge` can collapse a drag into one undo entry, but the document does not call it (see section 8); `RenameNode` follows into links, overrides and statistic scopes |
 | `AddLink`, `DeleteLink` | `Model::links` | `DeleteLink` takes the scenario overrides that name the link |
 | `AddSubnet`, `MoveSubnet`, `Reparent` | `Model::subnets`, the `subnet`/`parent` of what moves | `Reparent` walks the parent chain, so a subnet cannot be moved below itself; `MoveSubnet` is `MoveNode`'s shape for a subnet icon, collapse of a drag included (added by the canvas, `sim/docs/ui-canvas.md` 6) |
+| `DeleteObjects` | `Model::nodes` and `Model::links` together | the delete of a SELECTION, as one command: a `DeleteLink` for each named link and then a `DeleteNode` for each named node, reverted backwards so every entry returns to its own index. A name the model does not hold is skipped; nothing named being there at all is `NoSuchObject` with the model untouched. It exists because a command per object costs the whole document's price per object - a revalidation, a prune and a notification to every editor - which is minutes for a sheet-sized selection (added by the canvas's cost review, `sim/docs/ui-canvas.md` 3.6 and 8.2) |
 | `SetAttr`, `ClearAttr` | the `attrs` of a node or a link | |
 
 Node editor (`node_model_commands.hpp`):
@@ -348,6 +349,12 @@ is elsewhere. That single rule decides the rest:
   left is the same band.
 * Every walk up a parent chain is bounded by the subnet count: a cycle is a model the loader
   refuses, but an editor can hold one between two commands and the canvas repaints in between.
+* `scope_chain_of` is that walk, once and indexed: the steps from the top level down to a scope,
+  plus whether the chain reaches the top at all (a parent that names no subnet, or a cycle). It is
+  here rather than in a view because bounded is not the same as affordable - the version in the
+  widget looked each step up with a linear search and noticed a repeat by searching the steps so
+  far, which is quadratic in the nesting twice over and was paid on every edit
+  (`sim/docs/ui-canvas.md` 3.9 and 8.2).
 * **Each query indexes the model once.** Resolving both ends of every link is nodes x links if
   each end is searched for linearly, and that was measured at 35 ms for one `hit_test` on 2000
   nodes and 4000 links. `hit_test_all`, `objects_of_scope` and `objects_in` build a `ScopeIndex`
@@ -441,10 +448,11 @@ is about what a run produces; this is about when a window repaints.
 
 ## 7. Tests
 
-`netlab_ui_core_tests`, one ctest suite, **129 test cases / 6778 assertions** at this
-revision (the canvas's three: the scope-aware geometry, `MoveSubnet`, and `NothingToDo`; and the
-canvas fidelity review's one, the subnet's hit shape) - the two reviews of 2026-12-11 added 32
-cases between them, the correctness review 13
+`netlab_ui_core_tests`, one ctest suite, **131 test cases / 6822 assertions** at this
+revision - the canvas and its two reviews added six commands and queries between them: the
+scope-aware geometry, `MoveSubnet` and `NothingToDo` from the editor itself, the subnet's hit
+shape from its fidelity review, and `DeleteObjects` and `scope_chain_of` from its cost review -
+the two reviews of 2026-12-11 added 32 cases between them, the correctness review 13
 and the robustness review 19 (`tests/test_hostile.cpp`, `tests/test_lifetime.cpp` and
 `tests/test_scale.cpp`; section 9 says what they hold). `tests/sample.hpp` holds the
 model they edit: lists in an order that is not the order their references are in, two subnets one
