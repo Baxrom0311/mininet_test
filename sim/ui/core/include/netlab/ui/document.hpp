@@ -82,7 +82,7 @@ public:
     // What the history is holding, and how much it is allowed to hold. A document whose oldest
     // edits have been forgotten reports `history_forgotten() > 0`, so a view can say so rather
     // than leaving a user to wonder why undo stopped. Setting the budget applies immediately.
-    std::size_t history_bytes() const { return history_bytes_; }
+    std::size_t history_bytes() const;
     std::size_t history_budget() const { return history_budget_; }
     void set_history_budget(std::size_t bytes);
     std::size_t history_forgotten() const { return forgotten_; }
@@ -116,14 +116,17 @@ private:
     bool modified_ = false;
     Validity validity_;
     Selection selection_;
-    std::vector<CommandPtr> done_;
-    std::vector<CommandPtr> undone_;
-    // Each command's footprint, measured once when it is pushed: asking a command again after
-    // its revert has handed its contents back would give a different answer, and a running total
-    // has to be able to subtract exactly what it added.
-    std::vector<std::size_t> done_cost_;
-    std::vector<std::size_t> undone_cost_;
-    std::size_t history_bytes_ = 0;
+    // A command and what it was measured to be holding. They are one object rather than two
+    // parallel lists on purpose: nothing can push to one and forget the other, and what the
+    // history costs is then a sum over the stacks rather than a running total that could drift
+    // away from them. The footprint is taken once, when the command is pushed - asking a command
+    // again after its revert has handed its contents back would give a different answer.
+    struct Entry {
+        CommandPtr command;
+        std::size_t cost = 0;
+    };
+    std::vector<Entry> done_;
+    std::vector<Entry> undone_;
     std::size_t history_budget_ = kDefaultHistoryBudgetBytes;
     std::size_t forgotten_ = 0;
     // How many commands deep the stack was when the document was last saved. `-1` means the
