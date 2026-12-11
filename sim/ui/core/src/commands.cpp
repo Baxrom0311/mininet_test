@@ -50,7 +50,7 @@ void restore_overrides(Model& m, const std::vector<RemovedOverride>& taken) {
         if (r.scenario >= m.scenarios.size()) continue;
         std::vector<model::Override>& ovs = m.scenarios[r.scenario].overrides;
         ovs.insert(ovs.begin() + static_cast<std::ptrdiff_t>(std::min(r.index, ovs.size())),
-                   r.override_);
+                   r.removed);
     }
 }
 

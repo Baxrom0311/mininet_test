@@ -18,7 +18,7 @@ namespace netlab::ui {
 struct RemovedOverride {
     std::size_t scenario = 0;
     std::size_t index = 0;
-    model::Override override_;
+    model::Override removed;
 };
 
 // --- nodes -------------------------------------------------------------------------------
