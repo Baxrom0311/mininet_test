@@ -37,6 +37,9 @@ EditError Document::run_coalescing(CommandPtr c) {
         // gesture, so `c` itself is dropped instead of becoming a second undo step. The depth
         // below the top is what a save has to be compared against: the command at the top is not
         // the one that was there when the save happened.
+        history_bytes_ -= done_cost_.back();
+        done_cost_.back() = done_.back()->footprint();  // it may be carrying more now
+        history_bytes_ += done_cost_.back();
         after_edit(static_cast<std::ptrdiff_t>(done_.size()) - 1);
         return EditError::Ok;
     }
