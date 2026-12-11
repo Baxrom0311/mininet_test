@@ -274,6 +274,9 @@ cases.
   `netlab_ui_frame_tests` pass.
 - `-DNETLAB_BUILD_UI=OFF` (the default): configures without looking for Qt at all - `ui/app` is
   not added, so there is no Qt in the configure log - builds, and `netlab_ui_core_tests` passes.
+- Each of the six public headers compiles on its own (`-fsyntax-only` on a translation unit that
+  includes nothing else), so an editor author can include the one they need without discovering
+  an include order.
 - TSAN was not run and is not applicable: the frame starts no thread and the engine runs in
   another process by design (`spec-ui.md` 4.6), which is not built yet.
 - The executable by hand, offscreen: `netlab-studio --version` prints `NetLab 0.1` and exits 0;
