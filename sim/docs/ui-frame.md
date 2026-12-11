@@ -230,14 +230,15 @@ equivalent for the frame's own code.
 
 `netlab_ui_frame_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
 first widget), `QT_QPA_PLATFORM=offscreen` set on the ctest test and defaulted in the binary.
-**15 test cases, 224 assertions**, measured by running the binary.
+**15 test cases, 226 assertions**, measured by running the binary.
 
 They drive the frame the way a user does - find the `QAction`, trigger it, look at what the
 document and the widgets then say - rather than calling internal helpers:
 
 - `test_frame.cpp`: every editor is told about every edit and a refused edit notifies nobody;
   undo and redo move the model and the menu text follows them; the title's modified marker
-  through an edit, a Save As and an undo back to the saved state; closing a modified document
+  through an edit, a Save As (which announces `Metadata` and nothing else) and an undo back to
+  the saved state; closing a modified document
   with each of the three answers, including a Save whose file dialog is cancelled; `File > Open`
   replacing the document, dropping the selection and the history, and reporting a file that is
   not a model; `File > New`; the status area carrying an invalid model without one dialog; an

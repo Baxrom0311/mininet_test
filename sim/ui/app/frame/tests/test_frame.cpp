@@ -216,9 +216,14 @@ TEST_CASE("the title shows the document and whether it has been changed", "[ui][
 
     // Save As through the action, with the chooser answering for the dialog.
     answers.save_path = path;
+    probe->scopes.clear();
     window.action(MainWindow::Action::SaveAs)->trigger();
     CHECK(answers.errors == 0);
     CHECK(window.windowTitle() == "net.nlm - NetLab");
+    // A save changes no model data, and an editor is told exactly that rather than being made
+    // to rebuild: it is the one notification almost every editor ignores.
+    REQUIRE(probe->scopes.size() == 1);
+    CHECK(probe->scopes.front() == ChangeScope::Metadata);
     CHECK_FALSE(host.document().modified());
     // And what was written is a model the loader accepts, with the edit in it.
     const std::expected<model::Model, model::Error> back = model::load_file(path.toStdString());
