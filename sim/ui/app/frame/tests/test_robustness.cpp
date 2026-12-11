@@ -576,6 +576,78 @@ TEST_CASE("a wide attribute interface on a window that is actually SHOWN") {
     REQUIRE(show[1] < show[0] * 10.0 + 50.0);
 }
 
+TEST_CASE("the row a user was on is still in sight after the sheet is rebuilt") {
+    // What the sheet being built HIDDEN (8.3 of sim/docs/ui-canvas.md) must not cost. Adding an
+    // element to a long list rebuilds the whole sheet, and the rebuild restores which row is
+    // current with `setCurrentItem`, which also scrolls to it - the question this case asks is
+    // whether a view that was hidden for the build still scrolls, because a user who presses
+    // "Add item" on row 150 of a list expects to still be looking at row 150.
+    //
+    // It does: the answer was checked both ways, with the scroll inside the hidden stretch and
+    // with it after the view is shown again, and the row is in sight either way, so the sheet
+    // keeps the simpler shape. The case stays because it is the only one that looks at where the
+    // view is pointing after a rebuild, which is the one thing a hidden build could plausibly
+    // have changed.
+    model::Model m;
+    m.name = "lists";
+    model::NodeModel nm;
+    nm.name = "station";
+    model::AttrDef list;
+    list.name = "ports";
+    list.kind = model::ValueKind::List;
+    list.element_kind = model::ValueKind::Int;
+    list.promoted = true;
+    nm.attributes.push_back(list);
+    model::Node node;
+    node.name = "n1";
+    node.node_model = "station";
+    model::Value v;
+    v.kind = model::ValueKind::List;
+    for (int i = 0; i < 200; ++i) v.items.push_back(model::Value::integer(i));
+    node.attrs.push_back(model::NamedValue{"ports", v});
+    m.node_models.push_back(std::move(nm));
+    m.nodes.push_back(std::move(node));
+    REQUIRE(model::validate(m).has_value());
+
+    FrameHost host{ui::Document(m)};
+    MainWindow window(host);
+    window.resize(900, 600);
+    window.show();
+    QApplication::processEvents();
+    AttributeInspector* sheet = window.inspector();
+    Selection s;
+    s.kind = Selection::Kind::Node;
+    s.object = "n1";
+    sheet->set_target(s);
+    REQUIRE(sheet->rows().size() == 201);  // the list and its 200 elements, none elided
+
+    auto* tree = sheet->findChild<QTreeWidget*>(QStringLiteral("inspector.tree"));
+    REQUIRE(tree != nullptr);
+    QTreeWidgetItem* deep = nullptr;
+    for (QTreeWidgetItemIterator it(tree); *it != nullptr; ++it) {
+        if ((*it)->text(0) == QStringLiteral("[150]")) deep = *it;
+    }
+    REQUIRE(deep != nullptr);
+    tree->setCurrentItem(deep);
+    tree->scrollToItem(deep);
+    QApplication::processEvents();
+    REQUIRE(tree->viewport()->rect().intersects(tree->visualItemRect(deep)));
+
+    // One element more, which is a new row set and therefore a whole rebuild.
+    REQUIRE(sheet->append_list_item(QStringLiteral("ports")));
+    sheet->refresh();
+    QApplication::processEvents();
+    REQUIRE(sheet->rows().size() == 202);
+    REQUIRE(sheet->current_path() == QStringLiteral("ports[150]"));
+    QTreeWidgetItem* again = nullptr;
+    for (QTreeWidgetItemIterator it(tree); *it != nullptr; ++it) {
+        if ((*it)->text(0) == QStringLiteral("[150]")) again = *it;
+    }
+    REQUIRE(again != nullptr);
+    CHECK(tree->currentItem() == again);
+    CHECK(tree->viewport()->rect().intersects(tree->visualItemRect(again)));
+}
+
 TEST_CASE("a cyclic subnet parent chain does not hang the outline") {
     // The sharpest of the lot, and the one that is not a slowdown but a stop: Qt's own
     // `QTreeWidgetItem::addChild` never returns once the item graph it is given closes a cycle,
