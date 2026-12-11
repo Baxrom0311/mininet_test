@@ -467,8 +467,18 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
         rec(t.lst->busy, now, 1.0);
         rec(t.lst->util, now, 100.0);
         rec(t.lst->qdelay, now, qd);
-        rec(t.lst->thr_bits, now, static_cast<double>(t.cur_bits));
-        rec(t.lst->thr_pkts, now, 1.0);
+        // A link's throughput is a different quantity on the two kinds of link, and issue E-V9
+        // in sim/docs/ethernet.md is what measuring that cost. On a POINT-TO-POINT link it is
+        // the transmitter's: the reference writes it at the first bit of a transmission, which
+        // is here (measured - 1000 at exactly k*10 ms, where an accepted reception would have
+        // landed a transmission time later). On a BUS it is the union over the medium's
+        // RECEIVERS of ACCEPTED receptions, so it is written in `rx_end` instead and nothing is
+        // written here. The two definitions coincide exactly on a lossless medium, which is why
+        // the difference stayed invisible until a case was built in which most packets die.
+        if (ms.kind != LinkKind::Bus) {
+            rec(t.lst->thr_bits, now, static_cast<double>(t.cur_bits));
+            rec(t.lst->thr_pkts, now, 1.0);
+        }
     }
     fire_wires(c, n, t.busy_wires, 1.0);
     kernel::Message msg;
@@ -523,8 +533,12 @@ void Network::Impl::tx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, kernel:
     if (t.lst) {
         rec(t.lst->busy, now, 0.0);
         rec(t.lst->util, now, 0.0);
-        rec(t.lst->thr_bits, now, 0.0);
-        rec(t.lst->thr_pkts, now, 0.0);
+        // Only the level this transmitter actually raised is lowered. On a bus the link's
+        // throughput was never raised here - see `start_tx` and issue E-V9.
+        if (ms.kind != LinkKind::Bus) {
+            rec(t.lst->thr_bits, now, 0.0);
+            rec(t.lst->thr_pkts, now, 0.0);
+        }
     }
     fire_wires(c, n, t.busy_wires, 0.0);
 }
@@ -668,6 +682,17 @@ void Network::Impl::rx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, std::ui
         if (td.accept) {  // receiver throughput = successfully received (kernel definition)
             rec(r.st.thr_bits, now, static_cast<double>(td.size_bits));
             rec(r.st.thr_pkts, now, 1.0);
+            // The bus LINK's copy, written here and only here, so that the link's throughput and
+            // the link's loss ratio finally have the same denominator - one reception - instead
+            // of the two different ones that were issue E-V9. On the reference side the bus
+            // link's series was sample-for-sample identical to the monitor receiver's own over
+            // three loads and every seed, which is the fact this reproduces. Note what it
+            // implies and ours now inherits: with two receivers tapped onto one bus, an accepted
+            // packet is counted twice, because the statistic is the union over the receivers.
+            if (ms.kind == LinkKind::Bus && r.lst) {
+                rec(r.lst->thr_bits, now, static_cast<double>(td.size_bits));
+                rec(r.lst->thr_pkts, now, 1.0);
+            }
         }
         rec(r.st.ber, now, ber);
         rec(r.st.bit_errors, now, static_cast<double>(td.num_errors));

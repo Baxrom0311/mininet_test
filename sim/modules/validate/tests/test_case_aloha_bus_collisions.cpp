@@ -301,7 +301,7 @@ private:
 
 }  // namespace
 
-TEST_CASE("E-V9: our bus link throughput counts transmissions, the receiver counts acceptances",
+TEST_CASE("E-V9 fixed: a bus link's throughput is its receivers' acceptances, like the reference's",
           "[validate][cases][aloha][isolation]") {
     constexpr double kRate = 1e6;
     constexpr std::uint64_t kBits = 1024;
@@ -367,20 +367,32 @@ TEST_CASE("E-V9: our bus link throughput counts transmissions, the receiver coun
     const auto* link_loss = net.stats().find("bus", "low-level bus.packet loss ratio");
     REQUIRE(link_pkts != nullptr);
     REQUIRE(link_loss != nullptr);
-    // THE DEFECT, pinned: the link's throughput is written for every TRANSMISSION, so it reads
-    // the 750 that were sent where the reference's reads the 250 the monitor accepted - a factor
-    // of 3 here and 7.3 at the case's heaviest load. Still not fixed: the fix is netmodel's,
-    // moving the two recordings onto the accepted-reception path beside `r.lst->loss`.
+    // E-V9, FIXED 2026-12-11. This assertion used to pin the DEFECT: the link's throughput was
+    // written for every TRANSMISSION, so it read the 750 that were sent where the reference's
+    // read the 250 the monitor accepted - a factor of 3 here and 7.3 at the case's heaviest
+    // load. `netmodel` now writes a BUS link's throughput on the accepted-reception path beside
+    // `r.lst->loss`, so the link's two statistics finally share one denominator.
     //
-    // `sum`, not `count`, is what pins it, and the difference is worth stating because this
-    // assertion changed on 2026-12-11 when issue N-V1 was fixed. That fix made every link
-    // throughput series a HELD LEVEL - the packet count written when the first bit goes out and a
-    // zero when the last one does - so a transmission is now two rows rather than one and `count`
-    // is 2 x offered. The quantity E-V9 is about never moved: the sum over the window is still
-    // one per transmission. A test that pins a defect by counting rows is pinning the shape of
-    // the series as well as the defect, and those are two different facts.
-    CHECK(link_pkts->count() == 2 * offered);
-    CHECK(link_pkts->sum() == 750.0);
+    // What is checked is the reference's own fact, not a number of ours: over three loads and
+    // every seed, its bus link series was SAMPLE FOR SAMPLE identical to the monitor receiver's
+    // own. So the test is that identity, which is stronger than any single figure - it fails if
+    // either series moves without the other.
+    CHECK(link_pkts->count() == good->count());
+    CHECK(link_pkts->sum() == good->sum());
+    CHECK(link_pkts->sum() == 250.0);
+    // And the bits series with it, since the fix mirrors both.
+    const auto* link_bits = net.stats().find("bus", "bus.throughput (bits/sec)");
+    const auto* good_bits =
+        net.stats().find("mon.bus_rx0.channel [0]", "bus receiver.throughput (bits/sec)");
+    REQUIRE(link_bits != nullptr);
+    REQUIRE(good_bits != nullptr);
+    CHECK(link_bits->count() == good_bits->count());
+    CHECK(link_bits->sum() == good_bits->sum());
+    // A point-to-point link keeps the transmitter-side definition, which is a DIFFERENT fact
+    // measured on a different case: its reference writes the level at the first bit of a
+    // transmission (issue N-V1), where an accepted reception would land a transmission time
+    // later. The two link kinds genuinely disagree in the reference, and this module now
+    // reproduces both rather than averaging them into one rule.
     // ... and the link's loss ratio is NOT affected, because it is mirrored from the receiver once
     // per reception. That asymmetry inside one link object is the whole of E-V9.
     CHECK(link_loss->count() == offered);
