@@ -315,7 +315,7 @@ One function was added to the frame: `DocumentHost::submit_coalescing` (section 
 ## 7. Tests
 
 `netlab_ui_canvas_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
-first widget), `QT_QPA_PLATFORM=offscreen`. **35 test cases, 1185 assertions**, measured by
+first widget), `QT_QPA_PLATFORM=offscreen`. **35 test cases, 1194 assertions**, measured by
 running the binary at this revision - 25 cases / 617 assertions when this section was written,
 the rest added by the cost review of section 8.2.
 
@@ -588,7 +588,7 @@ scenario and seed, same results file, whatever the interface did to get there.
 
 The first wave's list, plus what this review added:
 
-- `netlab_ui_canvas_tests`: **35 cases, 1185 assertions** after this review (25 cases and 617
+- `netlab_ui_canvas_tests`: **35 cases, 1194 assertions** after this review (25 cases and 617
   assertions in the first wave), leak-free under LeakSanitizer (widgets are parented or on the
   stack), in **both** builds. 20 consecutive runs, plus `--order rand` and `--order decl`: no
   failure, no flake. The suite is 38 s in `ctest`, most of it the measurements of 8.4 to 8.6.
