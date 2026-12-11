@@ -139,17 +139,34 @@ TEST_CASE("a delete reports the links that went with the nodes") {
         REQUIRE(f.view()->selection().size() == 2);
         f.editor()->action_delete()->trigger();
         const QString said = f.editor()->status_text();
-        // One node and one link went, in two commands. `a_b` was deleted by name first, so
-        // nothing "went along" with the node.
+        // One node and one link went, and `a_b` was named in the delete, so nothing "went along"
+        // with the node - the clause has to be absent, which is the half of this case that the
+        // defect was about: `links` counted from the document includes the links a node took, and
+        // without the saturating subtraction a hand-picked link would be reported twice over.
         CHECK(said.contains(QStringLiteral("1 node(s) and 1 link(s)")));
         CHECK_FALSE(said.contains(QStringLiteral("ended on a node that went")));
-        CHECK(said.contains(QStringLiteral("2 undo steps")));
+        // ONE undo entry, where this case asserted "2 undo steps" when it was written. A delete
+        // was one command per object then; the cost review of this editor made it one
+        // `ui::DeleteObjects` for the whole selection, because a command per object told every
+        // editor once per object and cost five minutes and thirty-eight seconds on a sheet of
+        // 5908. So the line must NOT carry a step count at all, and one undo must bring back
+        // both objects - which is the property the step count was standing in for.
+        CHECK_FALSE(said.contains(QStringLiteral("undo steps")));
+        REQUIRE(f.host().undo());  // the frame's own route, as File > Undo would
+        CHECK(node_of(f.model(), "a") != nullptr);
+        CHECK(link_of(f.model(), "a_b") != nullptr);
     }
-    SECTION("and a selection of everything still reports every step") {
+    SECTION("and a selection of everything is still one entry") {
+        const model::Model before = f.model();
         f.editor()->action_select_all()->trigger();
         f.editor()->action_delete()->trigger();
-        CHECK(f.editor()->status_text().contains(QStringLiteral("4 undo steps")));
+        CHECK_FALSE(f.editor()->status_text().contains(QStringLiteral("undo steps")));
         CHECK(f.editor()->status_text().contains(QStringLiteral("subnet cannot be deleted")));
+        // The whole sheet back in one step, every list in the order it was in. That is strictly
+        // more than the "4 undo steps" this case used to check, and it is what a user means by
+        // undo.
+        REQUIRE(f.host().undo());  // the frame's own route, as File > Undo would
+        CHECK(f.model() == before);
     }
 }
 

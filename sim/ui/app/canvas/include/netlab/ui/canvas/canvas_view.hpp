@@ -68,12 +68,14 @@ public:
     // "" is the top level. A name that is not a subnet of the model falls back to the top level
     // rather than showing an empty sheet the user cannot get out of.
     void set_scope(std::string name);
-    // The scope and its ancestors, outermost first, with the top level as an empty string at the
-    // front. Bounded by the subnet count: a parent chain is allowed to be a cycle in a document
-    // being built, and a breadcrumb that walks one for ever is a hung window.
+    // Where this scope sits in the subnet tree: the steps a breadcrumb shows and whether the
+    // chain reaches the top level at all. `ui::scope_chain_of` is the one walk, indexed and
+    // bounded - a parent chain is allowed to be a cycle in a document being built, and a
+    // breadcrumb that walks one for ever is a hung window. Ask for it ONCE per refresh: the walk
+    // is cheap but it is not free, and a breadcrumb is refreshed after every edit.
+    ui::ScopeChain scope_path() const;
+    // The two questions above, each as its own answer, for a caller that wants only one.
     std::vector<std::string> scope_chain() const;
-    // True when the chain out of the current scope closes into a cycle or names a subnet that is
-    // not there, which is a document the status area is already complaining about.
     bool scope_chain_broken() const;
     bool go_up();
 

@@ -322,8 +322,12 @@ equivalent for the frame's own code.
 
 `netlab_ui_frame_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
 first widget), `QT_QPA_PLATFORM=offscreen` set on the ctest test and defaulted in the binary.
-**41 test cases, 4509 assertions**, measured by running the binary at this revision - 27
-cases when this section was written, the rest added by the robustness review that followed.
+**43 test cases, 4533 assertions**, measured by running the binary at this revision - 27
+cases when this section was written, the rest added by the robustness review that followed and
+then by the canvas's cost review, which found the attribute sheet quadratic in the SIZE OF THE
+SCHEMA and, worth more than the fix, found that this suite's own cost case could not have seen
+it: it built a document wide in the wrong dimension. Both the fix and a case that fails without
+it are here.
 
 They drive the frame the way a user does - find the `QAction`, trigger it, look at what the
 document and the widgets then say - rather than calling internal helpers:

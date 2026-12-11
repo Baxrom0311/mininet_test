@@ -334,6 +334,37 @@ std::vector<ScopeItem> layout_of_scope(const model::Model& m, const std::string&
     return out;
 }
 
+ScopeChain scope_chain_of(const model::Model& m, const std::string& scope) {
+    ScopeChain out;
+    if (!scope.empty()) {
+        const ByName<model::Subnet> subnets(m.subnets);
+        // Visited by INDEX, so "have I been through this subnet already" is one bit rather than a
+        // search of the chain built so far. A document whose parents form a cycle is one the
+        // loader refuses and one an editor holds between two commands.
+        std::vector<bool> seen(m.subnets.size(), false);
+        std::string cur = scope;
+        for (std::size_t guard = 0; guard <= m.subnets.size(); ++guard) {
+            if (cur.empty()) break;  // it reached the top level, which is a whole chain
+            const std::size_t i = subnets.index_of(cur);
+            if (i >= m.subnets.size()) {
+                out.broken = true;  // a parent that is not a subnet of this document
+                break;
+            }
+            if (seen[i]) {
+                out.broken = true;  // the chain closes into a cycle
+                break;
+            }
+            seen[i] = true;
+            out.steps.push_back(cur);
+            cur = m.subnets[i].parent;
+        }
+        std::reverse(out.steps.begin(), out.steps.end());
+    }
+    // The top level is the front of every chain.
+    out.steps.insert(out.steps.begin(), std::string{});
+    return out;
+}
+
 std::vector<ObjectRef> hit_test_all(const model::Model& m, const std::string& scope, Point p,
                                     const HitParams& params) {
     const ScopeIndex index(m, scope);

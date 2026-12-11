@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "netlab/ui/commands.hpp"
+#include "netlab/ui/document.hpp"
+#include "netlab/ui/selection.hpp"
 
 using namespace netlab;
 using netlab::ui::EditError;
@@ -338,4 +340,113 @@ TEST_CASE("a drag of a subnet icon is one undo too", "[ui][command]") {
     CHECK_FALSE(s.absorb(n));
     CHECK_FALSE(n.absorb(s));
     CHECK(s.absorb(ui::MoveSubnet("campus", 21.0, 21.0)));
+}
+
+TEST_CASE("deleting a set is one command", "[ui][command]") {
+    // A view that deletes a selection one command at a time pays the whole document's price per
+    // object - a revalidation, a selection prune and a notification to every editor, which for an
+    // editor that redraws a scope is the scope again. `DeleteObjects` is one edit, and the thing
+    // it has to get exactly right is the one `DeleteNode` has to: a revert that puts every list
+    // entry back at the index it came from, because `.nlm` is written canonically.
+    SECTION("nodes and links together, reverted to exactly the model it was given") {
+        ui::DeleteObjects c({"a", "c"}, {"bc"});
+        const model::Model after = round_trip(c);
+        CHECK(after.nodes.size() == 1);
+        CHECK(after.nodes[0].name == "b");
+        CHECK(after.links.empty());  // bc named, ab and ac went with a and c
+        CHECK(c.nodes_deleted() == 2);
+        CHECK(c.links_deleted() == 1);
+        CHECK(c.describe() == "delete 3 objects");
+    }
+    SECTION("a link the user named that a node delete would have taken anyway") {
+        // The link goes first, deliberately: deleting the node first would leave this one's own
+        // delete reporting an object that is not there. Both orders have to end in the same model
+        // and the revert has to put the link back where it was in the list.
+        ui::DeleteObjects c({"b"}, {"ab"});
+        const model::Model after = round_trip(c);
+        REQUIRE(after.links.size() == 1);
+        CHECK(after.links[0].name == "ac");
+        CHECK(after.nodes.size() == 2);
+    }
+    SECTION("one object names itself in the undo menu") {
+        ui::DeleteObjects one({"a"}, {});
+        CHECK(one.describe() == "delete a");
+        ui::DeleteObjects wire({}, {"ab"});
+        CHECK(wire.describe() == "delete link ab");
+    }
+    SECTION("a name the model does not hold is skipped, not refused") {
+        // A selection is a set of NAMES and a view may hold one that an edit from somewhere else
+        // has taken away. The rest of the delete still happens.
+        model::Model m = sample();
+        const model::Model before = m;
+        ui::DeleteObjects c({"a", "ghost"}, {});
+        REQUIRE(c.apply(m) == EditError::Ok);
+        CHECK(c.nodes_deleted() == 1);
+        CHECK(m.nodes.size() == 2);
+        c.revert(m);
+        CHECK(m == before);
+    }
+    SECTION("nothing named is there: nothing happens and nothing is announced") {
+        model::Model m = sample();
+        const model::Model before = m;
+        ui::DeleteObjects c({"ghost"}, {"phantom"});
+        CHECK(c.apply(m) == EditError::NoSuchObject);
+        CHECK(m == before);  // untouched, exactly as every other refusal leaves it
+    }
+    SECTION("the overrides that named what went come back too") {
+        // `b` is the node the sample's scenario overrides and takes a statistic from, so this is
+        // the case where a revert has to restore more than two lists.
+        ui::DeleteObjects c({"b"}, {});
+        const model::Model after = round_trip(c);
+        CHECK(after.scenarios[0].overrides.empty());
+    }
+    SECTION("through a document, it is one entry in the history") {
+        ui::Document doc(sample());
+        const model::Model before = doc.model();
+        REQUIRE(doc.run(std::make_unique<ui::DeleteObjects>(
+                    std::vector<std::string>{"a", "b", "c"},
+                    std::vector<std::string>{"ab", "ac", "bc"})) == EditError::Ok);
+        CHECK(doc.model().nodes.empty());
+        CHECK(doc.model().links.empty());
+        CHECK(doc.undo_text() == "delete 6 objects");
+        REQUIRE(doc.undo());
+        CHECK(doc.model() == before);
+        CHECK_FALSE(doc.can_undo());  // ONE entry, not six
+    }
+}
+
+TEST_CASE("the containment of a scope, and the shapes it has to survive", "[ui][selection]") {
+    SECTION("the top level is one step, and a nested scope is its whole chain") {
+        const ui::ScopeChain top = ui::scope_chain_of(sample(), "");
+        CHECK(top.steps == std::vector<std::string>{""});
+        CHECK_FALSE(top.broken);
+        const ui::ScopeChain deep = ui::scope_chain_of(sample(), "floor1");
+        CHECK(deep.steps == std::vector<std::string>{"", "campus", "floor1"});
+        CHECK_FALSE(deep.broken);
+    }
+    SECTION("a parent that is not a subnet of this document") {
+        model::Model m = sample();
+        m.subnets[0].parent = "nowhere";
+        const ui::ScopeChain chain = ui::scope_chain_of(m, "floor1");
+        CHECK(chain.broken);
+        CHECK(chain.steps.front().empty());  // and there is still a way to the top
+        CHECK(chain.steps.size() <= m.subnets.size() + 1);
+    }
+    SECTION("a cycle shows no step twice and says it is broken") {
+        model::Model m = sample();
+        m.subnets[0].parent = "floor1";  // campus inside floor1 inside campus
+        const ui::ScopeChain chain = ui::scope_chain_of(m, "floor1");
+        CHECK(chain.broken);
+        CHECK(chain.steps == std::vector<std::string>{"", "campus", "floor1"});
+        model::Model self = sample();
+        self.subnets[0].parent = "campus";
+        const ui::ScopeChain own = ui::scope_chain_of(self, "campus");
+        CHECK(own.broken);
+        CHECK(own.steps == std::vector<std::string>{"", "campus"});
+    }
+    SECTION("a scope that is not a subnet at all") {
+        const ui::ScopeChain chain = ui::scope_chain_of(sample(), "no_such_thing");
+        CHECK(chain.broken);
+        CHECK(chain.steps == std::vector<std::string>{""});
+    }
 }
