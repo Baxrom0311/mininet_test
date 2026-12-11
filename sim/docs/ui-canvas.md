@@ -590,15 +590,17 @@ The first wave's list, plus what this review added:
 
 - `netlab_ui_canvas_tests`: **35 cases, 1194 assertions** after this review (25 cases and 617
   assertions in the first wave), leak-free under LeakSanitizer (widgets are parented or on the
-  stack), in **both** builds. 20 consecutive runs, plus `--order rand` and `--order decl`: no
-  failure, no flake. The suite is 38 s in `ctest`, most of it the measurements of 8.4 to 8.6.
+  stack), in **both** builds. The first wave ran it 20 times consecutively; this review ran it 12
+  times consecutively, four times with `--order rand` and once with `--order decl`, all green - no
+  failure, no flake. The suite is 38 s in `ctest`, most of that the measurements of 8.4 to 8.6.
 - **Clang 21**, same options, separate build directory: all four UI targets build with **no
   warning**, and `netlab_ui_canvas_tests`, `netlab_ui_core_tests` and `netlab_ui_frame_tests` all
   pass there.
 - `netlab_ui_core_tests` after the changes of section 6: 128 cases, 6770 assertions, pass; **130
   cases and 6814 assertions** after this review's two additions to that layer.
-- `netlab_ui_frame_tests` after `submit_coalescing`: 41 cases, 4509 assertions, pass; **42 cases
-  and 4522 assertions** after the sheet fix of 8.3, pass in both builds.
+- `netlab_ui_frame_tests` after `submit_coalescing`: 41 cases, 4509 assertions, pass; **43 cases
+  and 4533 assertions** after the sheet fix of 8.3 and its two cases, pass in both builds and in
+  `--order rand`.
 - The whole tree, `-DNETLAB_BUILD_UI=ON`, GCC 15 with ASan and UBSan and
   `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`: **35 of 35 suites pass**, no warning,
   1102 s wall with `ctest -j4` (the two Ethernet validation gates are 719 s and 1102 s of that and

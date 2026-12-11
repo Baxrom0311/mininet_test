@@ -186,8 +186,10 @@ private:
 
 TEST_CASE("deleting a selection is one edit and one notification", "[canvas]") {
     // Before: one command per object, so one revalidation, one selection prune, one notification
-    // to every editor and one rebuilt scope PER OBJECT. 90 ms an object in this build on a
-    // project of 2000 nodes and 4000 links, which is nine minutes for what `Select all` selects.
+    // to every editor and one rebuilt scope PER OBJECT. On a project of 2000 nodes and 4000
+    // links, deleting what `Select all` selects measured 337 624 ms in the development build and
+    // 10 069 ms optimised - and left one undo entry per object, so the Undo after it brought back
+    // one object.
     Fixture f(campus(40, 60));
     auto* counter = new CountingEditor(f.host());
     f.window().add_editor(counter);
