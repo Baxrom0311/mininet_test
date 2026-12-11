@@ -58,6 +58,12 @@ struct Series {
 
 // The five numbers, each one a `validate::reduce` call.
 struct SeriesSummary {
+    // Did `Count` and `Sum` answer at all? They are defined over a window with nothing in it, so
+    // for every series a run wrote this is true - but a window `reduce` refuses, or one no
+    // picosecond count can express (`window_is_representable`), leaves even these two unknown,
+    // and a `count` of 0 printed beside a table with rows in it would be the viewer's own
+    // invention rather than the file's.
+    bool counted = false;
     std::uint64_t count = 0;  // Reduction::Count, which is defined even for an empty window
     double sum = 0;           // Reduction::Sum, likewise
     // Mean, min and max are undefined over a window with no sample in it, and `reduce` says so
@@ -77,6 +83,15 @@ struct SeriesSummary {
 //
 // An empty series gives the empty window [0, 0).
 validate::Window whole_of(const std::vector<validate::Sample>& samples);
+
+// Can `w` be measured at all? `validate::Window::length_s()` is `(end - start).seconds()`, an
+// int64 picosecond subtraction, and `reduce` computes it for EVERY reduction. A results file
+// whose first and last instants are more than `INT64_MAX` picoseconds apart - 106 days of
+// simulated time, so only a damaged or hand-made file - therefore has no window that covers it,
+// and handing one to `reduce` is signed overflow rather than a large number. Measured: UBSan
+// reports it inside `SimTime::operator-` on exactly that file. The viewer promises to show a
+// damaged run, so it asks this first and says so instead.
+bool window_is_representable(const validate::Window& w);
 
 // `count`, `mean`, `min`, `max` and `sum` of `samples` over `w`, each through `validate::reduce`.
 SeriesSummary summarize(const std::vector<validate::Sample>& samples, const validate::Window& w);

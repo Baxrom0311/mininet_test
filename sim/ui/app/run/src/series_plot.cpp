@@ -79,12 +79,22 @@ void SeriesPlot::rebuild(int columns) {
     t_hi_s_ = t_hi.seconds();
     if (!have_range_) return;
 
-    const double span = static_cast<double>(t_hi.ps() - t_lo.ps());
+    // In DOUBLES, both the span and each sample's offset in it, because `t_hi.ps() - t_lo.ps()`
+    // is an int64 subtraction and a damaged file can put the two ends of a series more than
+    // `INT64_MAX` picoseconds apart - signed overflow, which is undefined behaviour and not a
+    // large number. (Measured: UBSan reports it here on a results file whose instants are
+    // INT64_MIN+1 and INT64_MAX.) A double loses picoseconds at that magnitude and a pixel
+    // column does not care: this is the same reason the painting below works in seconds.
+    const double t_lo_ps = static_cast<double>(t_lo.ps());
+    const double span = static_cast<double>(t_hi.ps()) - t_lo_ps;
     for (const validate::Sample& s : *samples_) {
         if (!std::isfinite(s.value)) continue;
         std::size_t c = 0;
         if (span > 0) {
-            const double f = static_cast<double>(s.time.ps() - t_lo.ps()) / span;
+            // Clamped BEFORE the cast: a fraction outside [0, 1] - which rounding at this
+            // magnitude can produce, and which a series that is not in time order produces
+            // outright - is undefined behaviour on the way to a `size_t`, not a wrong column.
+            const double f = std::clamp((static_cast<double>(s.time.ps()) - t_lo_ps) / span, 0.0, 1.0);
             c = static_cast<std::size_t>(f * static_cast<double>(columns - 1) + 0.5);
             c = std::min(c, columns_.size() - 1);
         }
@@ -154,7 +164,7 @@ void SeriesPlot::paintEvent(QPaintEvent* event) {
                t_hi_text);
 
     p.setPen(QPen(palette().highlight().color(), 1.0));
-    const double t_span = t_hi_s_ - t_lo_s_;
+    const double t_span = t_hi_s_ - t_lo_s_;  // seconds, so no int64 subtraction here either
     if (samples_->size() <= static_cast<std::size_t>(columns)) {
         // Fewer samples than pixel columns: the series itself, as a line through its points.
         // Drawing the envelope here would turn a sparse series into a comb of one-pixel ticks.

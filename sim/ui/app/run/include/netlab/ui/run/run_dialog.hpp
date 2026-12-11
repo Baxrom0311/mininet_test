@@ -135,6 +135,10 @@ private:
     // nobody (ui-frame.md 2), so the dialog has to put itself back from the model and say so.
     void say(const QString& message);
     bool submit_and_report(ui::CommandPtr command, const QString& what);
+    // Says what was refused AND puts the dialog back from the model, which is the half a view
+    // forgets: no notification is sent for a refused edit, so a check box the user has already
+    // ticked stays ticked over a document that refused it.
+    void report_refusal(EditError e, const QString& what);
     QString suggested_out_dir() const;
 
     frame::DocumentHost& host_;
@@ -142,6 +146,10 @@ private:
     DocumentFile file_;
     std::string scenario_name_;  // a NAME, never an index: a command can move or remove one
     bool loading_ = false;       // true while the widgets are being filled from the model
+    // The results directory this dialog last SUGGESTED, so that a suggestion which has gone
+    // stale (another scenario, another document) can be replaced while a path the user typed is
+    // left alone. The field cannot say where its own text came from.
+    QString suggested_shown_;
 
     QComboBox* scenarios_ = nullptr;
     QLabel* description_ = nullptr;
