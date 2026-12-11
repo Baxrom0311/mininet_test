@@ -145,7 +145,51 @@ find a `Q_OBJECT` by itself - leave them out and the link fails on `vtable for .
 `Catch2::Catch2`, not `Catch2::Catch2WithMain`: a `QApplication` has to exist before the first
 widget, so copy `tests/test_main.cpp` from this directory.
 
-### 3.3 The worked example
+### 3.3 The skeleton
+
+```c++
+class MyEditor final : public netlab::ui::frame::Editor {
+    Q_OBJECT
+public:
+    explicit MyEditor(DocumentHost& host, QWidget* parent = nullptr)
+        : Editor(host, parent) {
+        my_action_ = new QAction(QStringLiteral("Do the thing"), this);  // built once, here
+        connect(my_action_, &QAction::triggered, this, &MyEditor::do_the_thing);
+        rebuild();
+    }
+
+    QString tab_title() const override { return QStringLiteral("My view"); }
+
+    void document_changed(ChangeScope scope) override {
+        if (scope == ChangeScope::Metadata) return;   // the file moved, not the model
+        rebuild();                                     // or update incrementally on Edited
+    }
+
+    QList<QAction*> menu_actions() const override { return {my_action_}; }
+
+private:
+    void rebuild() {
+        for (const netlab::model::Node& n : model().nodes) { /* read, never write */ }
+    }
+
+    void do_the_thing() {
+        const EditError e = submit(std::make_unique<netlab::ui::MoveNode>("n1", 10, 20));
+        if (e != EditError::Ok) { /* say so; the model did not move */ }
+        // No rebuild here: the frame calls document_changed on every editor, this one included.
+    }
+
+    void on_user_clicked_something(const std::string& node_name) {
+        Selection s;
+        s.kind = Selection::Kind::Node;
+        s.object = node_name;
+        report_selection(s);   // the shared attribute inspector follows this
+    }
+
+    QAction* my_action_ = nullptr;
+};
+```
+
+### 3.4 The worked example
 
 `sim/ui/app/frame/src/outline.cpp` (`OutlineEditor`, about 150 lines) is a complete, working
 editor: the document's objects as a tree with the model's own subnet containment, a selection
