@@ -10,7 +10,9 @@
 // wall-clock assertion would flake; what IS asserted is the shape of the cost - that a document
 // ten times larger does not cost a hundred times more - and that nothing disappears.
 #include <QAction>
+#include <QApplication>
 #include <QCheckBox>
+#include <QFocusEvent>
 #include <QLineEdit>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -714,6 +716,28 @@ TEST_CASE("an edit made through the inspector survives the inspector being rebui
     // The sheet now shows whatever the editor last asked for, and is still usable.
     REQUIRE(window.inspector()->target().object == restless->selection().object);
     REQUIRE(window.inspector()->rows() == QStringList{QStringLiteral("mtu")});
+
+    // Again, but with the signal genuinely in flight inside QLineEdit's own focus handler
+    // rather than emitted by the test. That is the path on which a widget destroyed by the
+    // rebuild would be written to after the slot returned, and it is the path a user takes
+    // every time they type a number and press Tab.
+    const std::string target = window.inspector()->target().object;
+    auto* again = qobject_cast<QLineEdit*>(
+        window.inspector()->editor_for(QStringLiteral("mtu")));
+    REQUIRE(again != nullptr);
+    again->setText(QStringLiteral("9000"));
+    QFocusEvent out(QEvent::FocusOut, Qt::TabFocusReason);
+    QApplication::sendEvent(again, &out);
+    const model::Node* edited = nullptr;
+    for (const model::Node& n : host.model().nodes) {
+        if (n.name == target) edited = &n;
+    }
+    REQUIRE(edited != nullptr);
+    REQUIRE(edited->attrs.size() == 1);
+    REQUIRE(edited->attrs[0].value.i == 9000);
+    // The sheet is still a working sheet afterwards.
+    REQUIRE(window.inspector()->rows() == QStringList{QStringLiteral("mtu")});
+    REQUIRE(window.inspector()->editor_for(QStringLiteral("mtu")) != nullptr);
 }
 
 TEST_CASE("the host outliving the window announces to nobody") {
