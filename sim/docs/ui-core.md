@@ -53,6 +53,24 @@ Two invariants, and the tests are written against both:
   differ only in list order are not equal, and an undo that gets the order wrong produces a
   document that no longer matches the file it was loaded from.
 
+**A gesture is one edit.** `MoveNode::merge` collapses a stream of moves of one node into one
+undo entry, and until this branch nothing could reach it: `Document::run` never collapsed
+anything, so a canvas issuing a move per mouse event produced one undo step and one
+`model::validate` per event. `Document::run_coalescing` is the way in - `Command::absorb` is the
+virtual behind it - and it is a separate entry point on purpose: only the caller knows where a
+gesture begins, and two deliberate drags of one node a minute apart are two edits. A canvas calls
+`run` for the first move of a drag and `run_coalescing` for the rest.
+
+**What a command costs to keep.** `Command::footprint()` is a rough number of bytes a command is
+holding on to so that it can revert itself; a command that does not override it is taken to be
+small, which nearly all of them are. The document adds it up and keeps the history inside
+`history_budget()` (`kDefaultHistoryBudgetBytes`, 256 MiB), forgetting its **oldest** edits when
+that is exceeded and reporting how many in `history_forgotten()`. It exists because the sizes are
+not comparable: `MoveNode` remembers two doubles, and an FSM command remembers a process model's
+whole previous state table, measured at 334 KiB on a 200-state machine - 334 MB of an editor's
+memory per thousand edits, growing without end. An editor that forgets this morning's edits after
+an afternoon of work is ordinary; one that runs out of memory because of them is not. Section 9.
+
 ### 2.1 Why edits are refused, and why most are not
 
 `EditError` says what a refused edit means:
@@ -304,6 +322,13 @@ is elsewhere. That single rule decides the rest:
   left is the same band.
 * Every walk up a parent chain is bounded by the subnet count: a cycle is a model the loader
   refuses, but an editor can hold one between two commands and the canvas repaints in between.
+* **Each query indexes the model once.** Resolving both ends of every link is nodes x links if
+  each end is searched for linearly, and that was measured at 35 ms for one `hit_test` on 2000
+  nodes and 4000 links. `hit_test_all`, `objects_of_scope` and `objects_in` build a `ScopeIndex`
+  first: every node and subnet by name, and every subnet's representative in the scope worked out
+  once for all the links that end in it. The index is per call and never cached on the model -
+  nothing here owns the model, and a stale index would be worse than a rebuilt one. Numbers in
+  section 9.
 
 ## 5. The palette
 
@@ -327,6 +352,11 @@ point-to-point ones — they are not interchangeable.
    Hiding it silently is how a user ends up believing they placed something they did not.
    `entries()` is ordered by (kind, name, source order), so a shadowed entry sits directly after
    the entry that shadows it; `visible()` is what can be placed.
+
+Each source model is held **separately**, not in one growing vector of them: `source_model()`
+hands out a `const model::Model*`, a view keeps it while the user looks at an entry, and a library
+opened in the meantime must not move the model that pointer names. (`find()`'s `PaletteEntry*` is
+the other way round and says so: the next `add_library` re-sorts the list and invalidates it.)
 
 **Placing is an import.** A node placed from a library needs its definition in the document, or
 the document holds a node whose node model is not there. `collect_node_model(library, name)`
@@ -370,7 +400,14 @@ the order it wrote them, and a non-blocking read:
   progress line — the same stream carries warnings, and a warning that ends a word with a per-cent
   sign must not move the progress bar. `RunProgress::known` is false until the first one arrives,
   which matters: a bar sitting at zero because nothing has been reported yet should not look like
-  a run stuck at zero per cent.
+  a run stuck at zero per cent. A value that is not finite is **not** a progress line either:
+  `from_chars` accepts `nan` and `inf`, every range check on a NaN is false, and a NaN that
+  reached a progress bar as a width would be undefined behaviour in the widget.
+* The transcript is **capped** at `kMaxRunOutputBytes` (4 MiB). What comes down that pipe is not
+  under this program's control - a model with a print in a packet handler writes a line per event -
+  so past the cap the middle is dropped with a line saying so, keeping the beginning (what the run
+  is) and the end (what went wrong). `output_elided()` is how many bytes went, and is 0 for every
+  run that says less than the cap.
 
 There is one clock in this library, `std::chrono::steady_clock`, and it measures how long to wait
 between asking a stopping child whether it has stopped. The determinism rule in `sim/CONTRACT.md`
@@ -378,8 +415,10 @@ is about what a run produces; this is about when a window repaints.
 
 ## 7. Tests
 
-`netlab_ui_core_tests`, one ctest suite, **106 test cases / 1033 assertions** at this revision
-(2.4 s wall under GCC 15 with ASan and UBSan on an idle machine; 2.8 s under Clang 21). `tests/sample.hpp` holds the
+`netlab_ui_core_tests`, one ctest suite, **125 test cases / 6658 assertions** at this
+revision - the two reviews of 2026-12-11 added 32 cases between them, the correctness review 13
+and the robustness review 19 (`tests/test_hostile.cpp`, `tests/test_lifetime.cpp` and
+`tests/test_scale.cpp`; section 9 says what they hold). `tests/sample.hpp` holds the
 model they edit: lists in an order that is not the order their references are in, two subnets one
 inside the other, a node model with four modules wired in both directions, a packet format that
 carries another, a link that names the modules at its ends, and two scenarios. A test on a model
@@ -440,12 +479,18 @@ Honestly, and in the order someone will miss them:
    the model's modules actually register. That list comes from the engine's registry (what
    `netlab info` prints), and this layer does not read it yet: `SetStatSelection` takes whatever
    name it is given.
-10. **No clipboard, no grouping, no alignment, no multi-object move.** `MoveNode` moves one node;
-    a drag of a selection is several commands today and should become one. `MoveNode::merge`
-    exists but **the document never calls it**, and a caller cannot either: `Document::run` takes
-    ownership of the command, so there is nothing left to merge into, and `merge` changes the
-    command's target position without applying it. Collapsing a drag needs either a
-    `Document::run_merging(...)` or an app-side "hold the gesture, issue one command at the end".
+10. **No clipboard, no grouping, no alignment, no multi-object move.** `MoveNode` moves one node,
+    and `run_coalescing` makes a drag of ONE node one undo entry (section 2); a drag of a
+    multi-object selection is still one command per object per event, and wants a command that
+    moves a set.
+11. **`position_of` for a link is scope-free**, reporting the midpoint between its two *nodes*
+    rather than between the objects it is drawn between in the current scope. The hit test uses
+    the scope-aware endpoints; a label placed with `position_of` in a scope where one end is a
+    subnet icon would be in the wrong place.
+12. **Qt absence is argued, not measured here.** Qt 6.10.2 *is* installed on the project server,
+    so "builds with Qt absent" was verified the only way it can be on this machine: `ui::core`
+    includes nothing from Qt, and with the default `-DNETLAB_BUILD_UI=OFF` the configure never
+    calls `find_package(Qt6)` (the call is inside the option's `if` in `sim/ui/CMakeLists.txt`).
 13. **Nothing refuses a command that changes nothing.** A `MoveNode` to the position the node
     already holds, a `SetAttr` to the value it already has, a `ReorderField`/`ReorderTransition`
     with `from == to`: each returns `Ok`, joins the undo stack and marks the document modified.
@@ -462,11 +507,116 @@ Honestly, and in the order someone will miss them:
     message, so a process editor can report it per process model; nothing makes the document do
     so, and the engine's structural rules (`FsmEngine::compile`) cannot be reused here because
     compiling needs a `Binder` full of bound C++ functions that an editor does not have.
-11. **`position_of` for a link is scope-free**, reporting the midpoint between its two *nodes*
-    rather than between the objects it is drawn between in the current scope. The hit test uses
-    the scope-aware endpoints; a label placed with `position_of` in a scope where one end is a
-    subnet icon would be in the wrong place.
-12. **Qt absence is argued, not measured here.** Qt 6.10.2 *is* installed on the project server,
-    so "builds with Qt absent" was verified the only way it can be on this machine: `ui::core`
-    includes nothing from Qt, and with the default `-DNETLAB_BUILD_UI=OFF` the configure never
-    calls `find_package(Qt6)` (the call is inside the option's `if` in `sim/ui/CMakeLists.txt`).
+
+## 9. Cost, hostile input and lifetime
+
+Written by the robustness review of this layer (2026-12-11). Everything in this section was
+measured rather than reasoned about, on the project server (32 cores shared with other agents),
+and the numbers come in pairs because the two builds differ by about thirty times: the ordinary
+development build is unoptimised with ASan and UBSan on, and an interface is shipped optimised.
+
+### 9.1 What an ordinary project costs
+
+A project of **2000 nodes and 4000 links** in one scope, every link naming the module at each of
+its ends - ordinary for a campus model - written to a `.nlm` and opened again. The two columns
+were measured back to back with the same `tests/test_scale.cpp`, the second with this branch's
+sources and the first with the sources it started from: `-O2`, sanitizers off, machine load
+average 20 (this server is shared, which is why the pair matters more than either number).
+
+| operation | before | after |
+|---|---|---|
+| `Document::open` (load + validate) | 2.3 ms | 2.3 ms |
+| `model::validate` alone (every edit pays this) | 0.7 ms | 0.7 ms |
+| `hit_test` at the top level | **35.5 ms** | **1.7 ms** |
+| `objects_of_scope` (6000 objects) | 19.1 ms | 1.5 ms |
+| `objects_in`, the whole sheet | 35.4 ms | 2.2 ms |
+| `Selection::prune` of 6000 refs | 27.1 ms | 0.7 ms |
+| one `MoveNode` through `Document` with the sheet selected | **29.0 ms** | **1.4 ms** |
+| `RenameModule` with every link naming its ports (and its undo) | 17.8 ms | 0.9 ms |
+| `Palette::from_document` of a 4000-model library | 22.6 ms | 1.1 ms |
+
+Those were nodes x links, selection x nodes, or palette x palette; `ScopeIndex` and the
+by-name index in `edit_detail.hpp` make them one pass plus a binary search. The `MoveNode` number
+matters most: a drag emits a move per mouse event and the document prunes after every one, so
+29 ms was a drag that could not keep up with a pointer. What is left of it is mostly the
+continuous `model::validate`, which is the deliberate cost of telling a user about an invalid
+document now rather than at save time.
+
+`tests/test_scale.cpp` keeps both a printed measurement (tagged `[scale]`) and a **regression
+test that is not a benchmark**: it times `hit_test` and `prune` at 1000/2000 and again at
+2000/4000, alternating between the two sizes and taking the minimum of three rounds, and requires
+the larger to cost less than three times the smaller. Doubling the project doubles the work
+(measured 2.0-2.1 across runs); before the index it was 3.6 and 4.1, which is the shape of a
+square. The ratio is the assertion rather than a millisecond figure because this server is shared:
+a threshold in milliseconds would fail on a busy afternoon and pass at night, and a test that
+fails for a reason that is not in the code gets switched off.
+
+The measurements cost the suite 11 of its 30 seconds with the sanitizers on (19 s without them,
+2 s at `-O2`), which is why they are tagged: `netlab_ui_core_tests ~[scale]` is the suite without
+them, and the regression test above is deliberately NOT tagged, so an ordinary run still catches a
+return to nodes x links.
+
+What was measured and left alone: `visible()` copies the list (52 us for 8000 entries), and
+`hit_test` still rebuilds its index per call. A canvas that hit-tests on every mouse-move at 60 Hz
+would spend about a tenth of a core doing it; one that hit-tests on a click would not notice. If hover
+highlighting ever needs it, the next step is a `ScopeIndex` the canvas keeps and a way to know the
+model has changed - which is a decision for the canvas, not for this layer.
+
+### 9.2 Memory over a long session
+
+A thousand node additions through the document cost **0.7 MB** of resident memory optimised - the
+undo stack itself is a few hundred bytes a command, and the model's own growth is most of that.
+(Resident memory in the sanitized build is not comparable: ASan's allocator keeps freed blocks in
+quarantine, and the same thousand edits read as 440 MB there.) The exception
+is the process editor: an FSM command keeps the whole previous `state_table`, which on a 200-state
+machine is **334 KiB per edit** (measured as resident memory; `footprint()`'s estimate from string
+capacities is 592 KiB, deliberately on the high side). A thousand edits is 334 MB that nothing
+ever released. That is what `history_budget()` is for (section 2), and
+`tests/test_lifetime.cpp` drives 2000 FSM edits under an 8 MiB budget: the history stays inside
+it, the recent edits still undo, and a document whose save point has been forgotten keeps
+reporting itself modified rather than claiming to be clean.
+
+### 9.3 A document that is not well formed
+
+`tests/test_hostile.cpp`. A `.nlm` can come from an older build, another tool, or a bad disk, and
+a document can be malformed *while it is being edited* - a link drawn before its second node, a
+subnet reparented in two steps. Checked, under ASan and UBSan:
+
+* A file that is missing, empty, 4 KiB of noise, truncated, or a directory: refused, or opened
+  into a document whose own verdict matches `model::validate`'s and which still takes edits.
+  (The last bytes of a `.nlm` are alignment padding the loader never reads, so a file cut one or
+  two bytes short legitimately still loads - that rule is the loader's and its tests own it.)
+* A model with a node in a subnet that is not there, a link to a node that is not there, a subnet
+  that is its own parent, and two subnets that are each other's parent: every geometry function
+  answers in every scope, every command still edits what is reachable, `Reparent` still refuses to
+  deepen a cycle, and undoing everything returns the model byte for byte.
+* Names a text field can produce: exactly 256 bytes is accepted and survives a round trip through
+  the file; 257 is refused by every command that takes a name; a newline, a tab, a `\x7f` and a
+  NUL are refused; so is an empty name.
+* A state table that is a scalar, a list, a compound with the wrong kinds in it, or 64 compounds
+  deep: refused with a path, and the model untouched.
+* A progress line of `nan%`, `inf%`, `-40%`, `500%` or `t=nans`: either not a progress line, or a
+  `fraction` that is finite and between 0 and 1.
+* **A format graph that shares its sub-formats.** 61 packet formats, each carrying the next twice:
+  no cycle, and `model::validate` accepts it. Walking it as a tree is 2^60 paths: measured at
+  2.5 ms for 16 formats, 12 ms for 18 and 59 ms for 20, so every two more headers multiplied the
+  time by about five, and 60 of them did not finish in ten minutes.
+  `format_width` and the cycle check behind `AddField` now visit each format once and are
+  iterative, so the test (depth 60) returns the exact answer, 2^60 bits, instead of never
+  returning. The addition saturates rather than wrapping, because such a graph can describe a
+  width no integer holds.
+
+### 9.4 Ownership
+
+* `Palette::source_model()`'s pointer survives later libraries (9.1's table note; the test for it
+  was a heap-use-after-free under ASan before the sources were held one by one).
+* **An editor must not keep a pointer or a reference into the model across a command.** Commands
+  erase from and insert into `Model`'s vectors, so a `const model::Node*` taken before an edit can
+  name a different node after it, or nothing. `ObjectRef` is `(kind, name)` for this reason: it is
+  the only identity in this layer that survives an edit. The same applies to `Document::model()`
+  itself across a `Document` being moved or replaced (opening another file), which is why the app
+  layer holds the document and asks it for the model rather than caching the reference.
+* Nothing in this layer starts a thread, so there is nothing here for TSAN to find; the one
+  concurrency it has is a child process, and `tests/test_lifetime.cpp` checks that ten runs
+  dropped without being polled - including ten cancelled with a minute of grace nobody waits for -
+  leave no open descriptor and nothing for `waitpid(-1)` to reap.

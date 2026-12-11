@@ -22,10 +22,14 @@ constexpr std::int32_t kMaxStreamIndex = 65535;
 // True when the link end described by (node name, module name) belongs to a node built from
 // `node_model` and names `module`. A node model is a type: renaming one of its modules has to
 // follow into every INSTANCE that named the module at a link end, and there may be many.
-bool endpoint_names(const Model& m, const std::string& node_model, const std::string& node,
-                    const std::string& port, const std::string& module) {
+//
+// The nodes are passed as an index because this is asked once per END of every link: looking
+// each one up linearly is links x nodes, which measured 17.8 ms for one module rename on 2000
+// nodes and 4000 links, and the same again to undo it.
+bool endpoint_names(const detail::ByName<model::Node>& nodes, const std::string& node_model,
+                    const std::string& node, const std::string& port, const std::string& module) {
     if (port != module) return false;
-    const model::Node* n = find_by_name(m.nodes, node);
+    const model::Node* n = nodes.get(node);
     return n != nullptr && n->node_model == node_model;
 }
 
@@ -127,13 +131,14 @@ EditError DeleteModule::apply(Model& m) {
     nm->modules.erase(nm->modules.begin() + static_cast<std::ptrdiff_t>(idx));
 
     endpoints_.clear();
+    const detail::ByName<model::Node> nodes(m.nodes);  // nothing below changes `m.nodes`
     for (std::size_t i = 0; i < m.links.size(); ++i) {
         model::Link& l = m.links[i];
-        if (endpoint_names(m, nm_, l.a, l.a_module, module_)) {
+        if (endpoint_names(nodes, nm_, l.a, l.a_module, module_)) {
             endpoints_.emplace_back(i, false);
             l.a_module.clear();
         }
-        if (endpoint_names(m, nm_, l.b, l.b_module, module_)) {
+        if (endpoint_names(nodes, nm_, l.b, l.b_module, module_)) {
             endpoints_.emplace_back(i, true);
             l.b_module.clear();
         }
@@ -180,9 +185,10 @@ EditError RenameModule::apply(Model& m) {
         if (c.src_module == from_) { c.src_module = to_; ++conns_; }
         if (c.dst_module == from_) { c.dst_module = to_; ++conns_; }
     }
+    const detail::ByName<model::Node> nodes(m.nodes);
     for (model::Link& l : m.links) {
-        if (endpoint_names(m, nm_, l.a, l.a_module, from_)) { l.a_module = to_; ++endpoints_; }
-        if (endpoint_names(m, nm_, l.b, l.b_module, from_)) { l.b_module = to_; ++endpoints_; }
+        if (endpoint_names(nodes, nm_, l.a, l.a_module, from_)) { l.a_module = to_; ++endpoints_; }
+        if (endpoint_names(nodes, nm_, l.b, l.b_module, from_)) { l.b_module = to_; ++endpoints_; }
     }
     return EditError::Ok;
 }
@@ -195,9 +201,10 @@ void RenameModule::revert(Model& m) {
         if (c.src_module == to_) c.src_module = from_;
         if (c.dst_module == to_) c.dst_module = from_;
     }
+    const detail::ByName<model::Node> nodes(m.nodes);
     for (model::Link& l : m.links) {
-        if (endpoint_names(m, nm_, l.a, l.a_module, to_)) l.a_module = from_;
-        if (endpoint_names(m, nm_, l.b, l.b_module, to_)) l.b_module = from_;
+        if (endpoint_names(nodes, nm_, l.a, l.a_module, to_)) l.a_module = from_;
+        if (endpoint_names(nodes, nm_, l.b, l.b_module, to_)) l.b_module = from_;
     }
 }
 
@@ -228,9 +235,14 @@ EditError SetModuleKind::apply(Model& m) {
     // and the links live in another editor entirely: a node-editor edit that invalidates an
     // object on the project canvas is a complaint the user sees nowhere near what they did.
     if (!can_be_port(kind_)) {
+        // Indexed, like the rename above: this is asked once per END of every link, and a linear
+        // lookup each time is links x nodes - the cost the robustness review measured at 17.8 ms
+        // on 2000 nodes and 4000 links. The two reviews of this module landed on the same helper
+        // from opposite sides, one adding this caller and the other making it take an index.
+        const detail::ByName<model::Node> nodes(m.nodes);
         for (const model::Link& l : m.links) {
-            if (endpoint_names(m, nm_, l.a, l.a_module, module_) ||
-                endpoint_names(m, nm_, l.b, l.b_module, module_)) {
+            if (endpoint_names(nodes, nm_, l.a, l.a_module, module_) ||
+                endpoint_names(nodes, nm_, l.b, l.b_module, module_)) {
                 return EditError::InUse;
             }
         }
