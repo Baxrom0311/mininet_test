@@ -10,9 +10,12 @@
 //      your directory.
 //   2. `tab_title()`      - what your tab is called. Called often; make it cheap.
 //   3. `document_changed(scope)` - the document moved. `Edited`: one command applied, undone
-//      or redone; the model is the same model and your cached object NAMES still mean what
-//      they meant. `Reloaded`: the document was replaced by File > Open or File > New, and
-//      everything you cached is rubbish - rebuild. `Metadata`: only the file path or the
+//      or redone; the model is the same model, so a NAME is still the right kind of handle -
+//      but not every name still resolves. A delete takes one away and `ui::RenameNode` moves
+//      one, so look yours up again and be ready to find nothing (the outline drops its
+//      selection when that happens). `Reloaded`: the document was replaced by File > Open or
+//      File > New, everything you cached is rubbish and your selection has already been
+//      dropped for you - rebuild. `Metadata`: only the file path or the
 //      modified flag moved; you almost certainly ignore it. This is called on EVERY editor
 //      after EVERY edit, including the editor that submitted it, so an edit looks the same to
 //      you whoever made it, and you never update your own view inside your own handler.
@@ -74,6 +77,17 @@ public:
     // --- what the frame reads ------------------------------------------------------------
 
     const Selection& selection() const { return selection_; }
+
+    // Called by the FRAME, and by nothing else, when the document has been REPLACED: every name
+    // the selection could be holding belongs to a document that is gone, and the fact that the
+    // new one happens to use the same name does not make it the same object. It clears the
+    // selection without emitting, because `document_changed(Reloaded)` follows immediately and
+    // whatever the editor selects while rebuilding is reported then.
+    //
+    // It is public because the frame is not a friend of this class, not because an editor should
+    // call it: an editor that wants to drop its own selection calls `clear_selection()`, which
+    // emits and so moves the inspector with it.
+    void forget_selection() { selection_ = Selection{}; }
 
 Q_SIGNALS:
     // Emitted only when the selection actually changes, so a connected inspector can rebuild

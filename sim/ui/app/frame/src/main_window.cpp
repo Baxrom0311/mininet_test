@@ -200,13 +200,21 @@ void MainWindow::on_editor_selection(Editor* editor, const Selection& s) {
 }
 
 void MainWindow::on_document_changed(ChangeScope scope) {
-    for (Editor* e : editors_) e->document_changed(scope);
     if (scope == ChangeScope::Reloaded) {
-        // Every name in the old document is meaningless now, the selection included.
+        // Every name in the old document is meaningless now, the selection included - and it is
+        // dropped BEFORE the editors are told, for two reasons. An editor that keeps its
+        // selection across a rebuild (the outline does, because an edit must not move it) would
+        // otherwise carry a name from the closed document into the new one and re-select whatever
+        // now answers to it. And `report_selection` suppresses a selection it believes is
+        // unchanged, so that editor would then emit nothing when the user clicked that same row:
+        // the object would be highlighted in the view with the sheet refusing to show it.
+        for (Editor* e : editors_) e->forget_selection();
         inspector_->set_target(Selection{});
-    } else {
-        inspector_->refresh();
     }
+    for (Editor* e : editors_) e->document_changed(scope);
+    // A selection reported while rebuilding has already moved the inspector through
+    // `on_editor_selection`; this only re-reads the values of a sheet that is still standing.
+    if (scope != ChangeScope::Reloaded) inspector_->refresh();
     refresh_actions();
     update_title();
 

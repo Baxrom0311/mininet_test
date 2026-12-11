@@ -370,8 +370,13 @@ bool AttributeInspector::list_shape_changed() const {
     for (const Row& r : rows_) {
         if (!r.is_list || r.item == nullptr) continue;
         const Value v = row_value(r);
-        if (v.kind != ValueKind::List) return true;
-        if (static_cast<std::size_t>(r.item->childCount()) != v.items.size()) return true;
+        // How many child rows this list WOULD have now. A value whose kind is not a list at all
+        // (a document the validator has already rejected, which the sheet still has to show) has
+        // no element rows, so a row set built from it is still current. Calling that a change
+        // rebuilt the sheet on every refresh - which is every edit - and so destroyed the editing
+        // widget the edit had just come out of, inside its own signal.
+        const std::size_t expected = v.kind == ValueKind::List ? v.items.size() : 0;
+        if (static_cast<std::size_t>(r.item->childCount()) != expected) return true;
     }
     return false;
 }
@@ -466,6 +471,7 @@ void AttributeInspector::build_rows(QTreeWidgetItem* parent, const QString& labe
     row.steps = std::move(steps);
     row.def = def;
     row.is_list = def.kind == ValueKind::List;
+    row.writable = editable;
     row.editable = editable && !is_container(def.kind);
     row.item = item;
 
@@ -588,7 +594,13 @@ void AttributeInspector::commit(std::size_t row_index) {
             if (line == nullptr) return;
             bool ok = false;
             const double parsed = line->text().trimmed().toDouble(&ok);
-            if (!ok) { update_in_place(); return; }
+            // Not finite is not a number this format can carry: `model::check_value` refuses it,
+            // so "nan" would land in the document and leave it unsaveable - and the range clamp
+            // cannot stop it, because every comparison against a NaN is false and it walks
+            // straight through min and max. "inf" is refused rather than clamped to the maximum
+            // for the same reason the text is refused: a user who typed it did not ask for the
+            // biggest legal number.
+            if (!ok || !std::isfinite(parsed)) { update_in_place(); return; }
             leaf.d = clamp_to_range(row.def, parsed);
             break;
         }
@@ -603,7 +615,14 @@ void AttributeInspector::commit(std::size_t row_index) {
     }
 
     const Value current = row_value(row);
-    if (current == leaf) return;  // focus moved through the widget; nothing was typed
+    if (current == leaf) {
+        // Nothing to submit: either the focus moved through the widget without a keystroke, or
+        // the text parses to what the document already holds ("007" for 7, " 7 " for 7). The
+        // widget is still put back, because otherwise the sheet is left stating a value the
+        // document does not carry - the same lie as a stale modified flag, one row down.
+        update_in_place();
+        return;
+    }
     if (!write_row(row, leaf)) update_in_place();
 }
 
@@ -626,9 +645,12 @@ bool AttributeInspector::write_row(const Row& row, const model::Value& leaf) {
 
 bool AttributeInspector::append_list_item(const QString& path) {
     const Row* row = find_row(path);
-    if (row == nullptr || !row->is_list || !(row->def.promoted && row->def.derived.empty())) {
-        return false;
-    }
+    // `row->writable`, not this row's own definition: a list nested in a compound carries the
+    // field's flags, which are not what decides whether the assignment is legal. Reading them
+    // here refused an edit the validator accepts for a list under a promoted compound, and
+    // offered one it rejects for a list whose root attribute is not promoted - which submitted a
+    // command that left the document invalid and unsaveable.
+    if (row == nullptr || !row->is_list || !row->writable) return false;
     Value list = row_value(*row);
     if (list.kind != ValueKind::List) return false;
     const AttrDef ed = element_def(row->def);
@@ -641,9 +663,7 @@ bool AttributeInspector::append_list_item(const QString& path) {
 
 bool AttributeInspector::remove_list_item(const QString& path, std::size_t index) {
     const Row* row = find_row(path);
-    if (row == nullptr || !row->is_list || !(row->def.promoted && row->def.derived.empty())) {
-        return false;
-    }
+    if (row == nullptr || !row->is_list || !row->writable) return false;
     Value list = row_value(*row);
     if (list.kind != ValueKind::List || index >= list.items.size()) return false;
     list.items.erase(list.items.begin() + static_cast<std::ptrdiff_t>(index));
@@ -678,16 +698,14 @@ void AttributeInspector::sync_buttons() {
     bool can_add = false;
     bool can_remove = false;
     if (row != nullptr) {
-        const bool writable = row->def.promoted && row->def.derived.empty();
-        can_add = row->is_list && writable;
+        can_add = row->is_list && row->writable;
         if (!row->steps.empty() && row->steps.back().is_index) {
             // An element: the list it belongs to is its parent row.
             QTreeWidgetItem* parent_item = row->item != nullptr ? row->item->parent() : nullptr;
             for (const Row& r : rows_) {
                 if (r.item == parent_item && r.is_list) {
-                    const bool pw = r.def.promoted && r.def.derived.empty();
-                    can_add = can_add || pw;
-                    can_remove = pw;
+                    can_add = can_add || r.writable;
+                    can_remove = r.writable;
                 }
             }
         }
