@@ -30,6 +30,20 @@ enum class EditError : std::uint8_t {
     InUse,            // something else still refers to it, and the edit would leave that dangling
     ValueInvalid,     // a width, a duration or a seed outside what the format can carry
     DuplicateDefault, // a state may have only one default transition out of it
+    // The edit is legal and there is nothing to do: the node is already at that position, the
+    // attribute already holds that value, the list entry is already where it would be moved to.
+    //
+    // It is an error value rather than a successful no-op because of what `Ok` costs: a command
+    // that returns `Ok` joins the undo stack, discards the redo branch, marks the document
+    // modified and triggers a revalidation. A canvas produces one of these on every plain click
+    // of a node - a mouse-down and a mouse-up at the same place is a move to where the node
+    // already is - so without this a click would offer an undo entry that does nothing and
+    // leave the document claiming unsaved changes. The contract is the same as every other
+    // refusal: the model is untouched and nothing is announced.
+    //
+    // Treat it as success, not as failure, in a view: nothing is wrong and there is nothing to
+    // tell the user.
+    NothingToDo,
 };
 
 const char* describe(EditError e);

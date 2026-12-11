@@ -121,8 +121,48 @@ std::optional<ObjectRef> representative_in(const model::Model& m, const std::str
 // it is drawn when the user descends into it.
 std::vector<ObjectRef> objects_of_scope(const model::Model& m, const std::string& scope);
 
-// Where an object is drawn. Nothing for an object that is not in the model.
-std::optional<Point> position_of(const model::Model& m, const ObjectRef& r);
+// Where an object is DRAWN in `scope`, and nothing at all when it is not drawn there.
+//
+// The scope is a parameter and not optional, and that is the fix for a trap this layer used to
+// hold: this function took no scope, so for a link it reported the midpoint between its two
+// NODES while the hit test measured against the objects the link is drawn BETWEEN, which in a
+// scope where one end is inside a child subnet is that subnet's icon. Anything a view placed
+// with it - a label, a badge, an arrow head - was then somewhere the user could not click.
+// There is now one answer and the caller cannot forget to say where it is looking:
+//
+//   * a node whose subnet is `scope`, or a subnet whose parent is `scope`: its own x, y;
+//   * a node or subnet that is not drawn in `scope` at all: nothing. A node deeper down is
+//     drawn as an ancestor subnet's icon, which is `representative_in`'s answer, not this one;
+//   * a link drawn in `scope`: the midpoint of the two objects it is drawn between.
+//
+// A position the model holds is reported exactly as the model holds it, non-finite included: a
+// document is allowed to be invalid while it is being built, and it is the view's business to
+// cope with a coordinate it cannot put on a screen.
+std::optional<Point> position_of(const model::Model& m, const std::string& scope,
+                                 const ObjectRef& r);
+
+// Everything a view needs to draw one object of a scope.
+//
+// `at` is `position_of`'s answer. `a` and `b` are the two points a link is drawn between - the
+// positions of the objects its ends are REPRESENTED by in this scope, which is not always its
+// two nodes - and for a node or a subnet they are both `at`, so a view can hold one kind of
+// item and not two.
+struct ScopeItem {
+    ObjectRef ref;
+    Point at;
+    Point a;
+    Point b;
+    bool operator==(const ScopeItem&) const = default;
+};
+
+// The whole scope's drawing geometry, in ONE pass over the model.
+//
+// It answers exactly what `objects_of_scope` answers - the same objects, in the same order - and
+// it exists because the per-object alternative is not affordable: a repaint that asked
+// `position_of` for each of 6000 objects would search the model's lists once per object, which
+// is the nodes x links shape section 9 of the module document took out of the hit test. A view
+// rebuilds this when the document changes and paints, pans and zooms from it.
+std::vector<ScopeItem> layout_of_scope(const model::Model& m, const std::string& scope);
 
 // What is at `p`, topmost first. The order is nodes, then subnets, then links, and it is a
 // precedence rule rather than a drawing order: a point object that the pointer is inside beats a

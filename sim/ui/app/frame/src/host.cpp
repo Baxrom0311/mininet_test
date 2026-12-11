@@ -22,6 +22,15 @@ EditError FrameHost::submit(CommandPtr command) {
     return e;
 }
 
+EditError FrameHost::submit_coalescing(CommandPtr command) {
+    const EditError e = doc_.run_coalescing(std::move(command));
+    // Exactly `submit`'s rule: a refused edit changed nothing, so nothing is announced. An
+    // absorbed edit DID change the model even though it added no entry to the history, so it is
+    // announced like any other - every other view has to see the node move.
+    if (e == EditError::Ok) announce(ChangeScope::Edited);
+    return e;
+}
+
 bool FrameHost::undo() {
     if (!doc_.undo()) return false;
     announce(ChangeScope::Edited);

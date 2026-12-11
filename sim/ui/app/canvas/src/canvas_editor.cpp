@@ -1,0 +1,564 @@
+#include "netlab/ui/canvas/canvas_editor.hpp"
+
+#include <QAction>
+#include <QFileDialog>
+#include <QHBoxLayout>
+#include <QKeySequence>
+#include <QLabel>
+#include <QListWidget>
+#include <QListWidgetItem>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QSplitter>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <QVariant>
+#include <cmath>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "netlab/ui/commands.hpp"
+
+namespace netlab::ui::canvas {
+namespace {
+
+// What a palette row carries, so that a click on it knows what it is without parsing its text.
+constexpr int kEntryKindRole = Qt::UserRole + 1;
+constexpr int kEntryNameRole = Qt::UserRole + 2;
+
+QString describe_entry(const ui::PaletteEntry& e) {
+    QString text = QString::fromStdString(e.name);
+    if (e.kind == ui::PaletteKind::LinkModel) {
+        const char* kind = "link";
+        switch (e.link_kind) {
+            case model::LinkKind::PointToPoint: kind = "point to point"; break;
+            case model::LinkKind::Bus: kind = "bus"; break;
+            case model::LinkKind::Radio: kind = "radio"; break;
+        }
+        text += QStringLiteral(" (%1)").arg(QString::fromUtf8(kind));
+    }
+    if (!e.source.empty()) {
+        text += QStringLiteral(" [%1]").arg(QString::fromStdString(e.source));
+    }
+    return text;
+}
+
+}  // namespace
+
+CanvasEditor::CanvasEditor(DocumentHost& host, QWidget* parent) : Editor(host, parent) {
+    setObjectName(QStringLiteral("editor.canvas"));
+
+    auto* column = new QVBoxLayout(this);
+    column->setContentsMargins(0, 0, 0, 0);
+
+    // The breadcrumb: the scope's parent chain, every step of it a way back.
+    auto* crumb_host = new QWidget(this);
+    crumb_row_ = new QHBoxLayout(crumb_host);
+    crumb_row_->setContentsMargins(4, 2, 4, 2);
+    crumb_row_->addStretch(1);
+    column->addWidget(crumb_host);
+
+    auto* split = new QSplitter(Qt::Horizontal, this);
+    auto* side = new QWidget(split);
+    auto* side_column = new QVBoxLayout(side);
+    side_column->setContentsMargins(2, 2, 2, 2);
+    side_column->addWidget(new QLabel(QStringLiteral("Palette"), side));
+    palette_list_ = new QListWidget(side);
+    palette_list_->setObjectName(QStringLiteral("canvas.palette"));
+    side_column->addWidget(palette_list_);
+    auto* open = new QPushButton(QStringLiteral("Open library..."), side);
+    open->setObjectName(QStringLiteral("canvas.open_library"));
+    side_column->addWidget(open);
+    split->addWidget(side);
+
+    view_ = new CanvasView(host, split);
+    split->addWidget(view_);
+    split->setStretchFactor(0, 0);
+    split->setStretchFactor(1, 1);
+    // The sheet is what the user works on; the palette is a list of names. Left to the two
+    // widgets' size hints the list took a third of the window.
+    split->setSizes({200, 800});
+    column->addWidget(split, 1);
+
+    status_ = new QLabel(this);
+    status_->setObjectName(QStringLiteral("canvas.status"));
+    status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    column->addWidget(status_);
+
+    // The actions are built here, once, because the frame asks for the list exactly once when
+    // this editor is added: their text and enabled state move, the list does not.
+    const auto make = [this](const char* name, const QString& text, QKeySequence key) {
+        auto* a = new QAction(text, this);
+        a->setObjectName(QString::fromUtf8(name));
+        if (!key.isEmpty()) a->setShortcut(key);
+        return a;
+    };
+    select_all_ = make("canvas.select_all", QStringLiteral("Select all"), QKeySequence::SelectAll);
+    deselect_ = make("canvas.deselect", QStringLiteral("Select nothing"), QKeySequence{});
+    delete_ = make("canvas.delete", QStringLiteral("Delete selected"), QKeySequence::Delete);
+    enter_ = make("canvas.enter", QStringLiteral("Open subnet"),
+                  QKeySequence(Qt::CTRL | Qt::Key_Down));
+    up_ = make("canvas.up", QStringLiteral("Up one level"), QKeySequence(Qt::CTRL | Qt::Key_Up));
+    new_subnet_ = make("canvas.new_subnet", QStringLiteral("New subnet here"), QKeySequence{});
+    place_ = make("canvas.place", QStringLiteral("Place from palette"), QKeySequence{});
+    zoom_in_ = make("canvas.zoom_in", QStringLiteral("Zoom in"), QKeySequence::ZoomIn);
+    zoom_out_ = make("canvas.zoom_out", QStringLiteral("Zoom out"), QKeySequence::ZoomOut);
+    zoom_reset_ = make("canvas.zoom_reset", QStringLiteral("Zoom 1:1"),
+                       QKeySequence(Qt::CTRL | Qt::Key_0));
+    zoom_fit_ = make("canvas.zoom_fit", QStringLiteral("Zoom to fit"),
+                     QKeySequence(Qt::CTRL | Qt::Key_9));
+
+    connect(select_all_, &QAction::triggered, this, [this] { view_->select_all(); });
+    connect(deselect_, &QAction::triggered, this, [this] { view_->clear_selection(); });
+    connect(delete_, &QAction::triggered, this, &CanvasEditor::on_delete);
+    connect(enter_, &QAction::triggered, this, [this] {
+        if (const auto one = view_->selection().single();
+            one && one->kind == ui::ObjectKind::Subnet) {
+            view_->set_scope(one->name);
+        }
+    });
+    connect(up_, &QAction::triggered, this, [this] { view_->go_up(); });
+    connect(new_subnet_, &QAction::triggered, this, &CanvasEditor::on_new_subnet);
+    connect(place_, &QAction::triggered, this, &CanvasEditor::arm_from_palette);
+    connect(zoom_in_, &QAction::triggered, this, [this] { view_->zoom_in(); });
+    connect(zoom_out_, &QAction::triggered, this, [this] { view_->zoom_out(); });
+    connect(zoom_reset_, &QAction::triggered, this, [this] { view_->zoom_reset(); });
+    connect(zoom_fit_, &QAction::triggered, this, [this] { view_->zoom_to_fit(); });
+    connect(open, &QPushButton::clicked, this, &CanvasEditor::on_open_library);
+
+    connect(view_, &CanvasView::selection_changed, this, &CanvasEditor::on_view_selection);
+    connect(view_, &CanvasView::scope_changed, this, [this] {
+        refresh_breadcrumb();
+        refresh_actions();
+    });
+    connect(view_, &CanvasView::status_message, this, &CanvasEditor::say);
+    connect(view_, &CanvasView::place_node_requested, this, &CanvasEditor::on_place_node);
+    connect(view_, &CanvasView::place_link_requested, this, &CanvasEditor::on_place_link);
+    connect(palette_list_, &QListWidget::itemSelectionChanged, this,
+            &CanvasEditor::arm_from_palette);
+
+    rebuild_palette();
+    refresh_breadcrumb();
+    refresh_actions();
+}
+
+CanvasEditor::~CanvasEditor() = default;
+
+QList<QAction*> CanvasEditor::menu_actions() const {
+    return {place_,     select_all_, deselect_,   delete_,    new_subnet_, enter_,
+            up_,        zoom_in_,    zoom_out_,   zoom_reset_, zoom_fit_};
+}
+
+void CanvasEditor::document_changed(ChangeScope scope) {
+    if (scope == ChangeScope::Metadata) return;  // the file moved, not the model
+    if (scope == ChangeScope::Reloaded) {
+        view_->document_reloaded();
+        libraries_.clear();  // another document's libraries are not this one's
+        rebuild_palette();
+        say(QString{});
+        refresh_breadcrumb();
+        refresh_actions();
+        return;
+    }
+    view_->rebuild();
+    if (palette_shape_changed()) rebuild_palette();
+    refresh_breadcrumb();
+    refresh_actions();
+    // No command is submitted from here, in any branch. The host announces every edit it
+    // accepts, so an edit made from this handler would announce itself.
+}
+
+// --- the palette -------------------------------------------------------------------------
+
+void CanvasEditor::rebuild_palette() {
+    catalogue_ = ui::Palette::from_document(model());
+    for (const auto& [source, library] : libraries_) catalogue_.add_library(library, source);
+
+    // The list's own selection signal re-arms the view, and a `clear()` emits one with nothing
+    // selected - which in the middle of a placement (an import changes what the document defines,
+    // so this runs from inside the placement's first command) would disarm the tool the user is
+    // holding. The view keeps whatever it was armed with; only the rows are rebuilt.
+    const QSignalBlocker quiet(palette_list_);
+    const QString armed = view_ == nullptr ? QString{} : view_->armed_entry();
+    palette_list_->clear();
+    for (const ui::PaletteEntry& e : catalogue_.entries()) {
+        auto* row = new QListWidgetItem(describe_entry(e), palette_list_);
+        row->setData(kEntryKindRole, static_cast<int>(e.kind));
+        row->setData(kEntryNameRole, QString::fromStdString(e.name));
+        if (e.shadowed) {
+            // Not hidden: a user who cannot see that two libraries offer `station` ends up
+            // believing they placed something they did not. It just cannot be picked.
+            row->setFlags(row->flags() & ~Qt::ItemIsSelectable & ~Qt::ItemIsEnabled);
+            row->setToolTip(QStringLiteral("shadowed; a placement uses the other one"));
+        }
+        if (QString::fromStdString(e.name) == armed && !e.shadowed) {
+            palette_list_->setCurrentItem(row);
+        }
+    }
+
+    palette_shape_.clear();
+    for (const model::NodeModel& nm : model().node_models) palette_shape_.push_back(nm.name);
+    for (const model::LinkModel& lm : model().link_models) palette_shape_.push_back(lm.name);
+}
+
+bool CanvasEditor::palette_shape_changed() const {
+    if (palette_shape_.size() != model().node_models.size() + model().link_models.size()) {
+        return true;
+    }
+    std::size_t i = 0;
+    for (const model::NodeModel& nm : model().node_models) {
+        if (palette_shape_[i++] != nm.name) return true;
+    }
+    for (const model::LinkModel& lm : model().link_models) {
+        if (palette_shape_[i++] != lm.name) return true;
+    }
+    return false;
+}
+
+bool CanvasEditor::open_library(const QString& path) {
+    model::Model library;
+    const std::expected<model::Model, model::Error> loaded = model::load_file(path.toStdString());
+    if (!loaded.has_value()) {
+        say(QStringLiteral("%1 could not be opened: %2")
+                .arg(path, QString::fromStdString(loaded.error().message)));
+        return false;
+    }
+    libraries_.emplace_back(path.toStdString(), *loaded);
+    rebuild_palette();
+    say(QStringLiteral("opened %1").arg(path));
+    return true;
+}
+
+void CanvasEditor::on_open_library() {
+    // The one dialog this directory raises, and it is raised from a button the user pressed. A
+    // test calls `open_library` with a path instead, exactly as the frame's tests answer its
+    // choosers; nothing in an automatic path reaches a modal dialog.
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Open model library"),
+                                                      QString{}, QStringLiteral("*.nlm"));
+    if (!path.isEmpty()) open_library(path);
+}
+
+void CanvasEditor::arm_from_palette() {
+    const QListWidgetItem* row = palette_list_->currentItem();
+    if (row == nullptr || !row->isSelected()) {
+        view_->arm_select();
+        refresh_actions();
+        return;
+    }
+    const QString name = row->data(kEntryNameRole).toString();
+    const auto kind = static_cast<ui::PaletteKind>(row->data(kEntryKindRole).toInt());
+    if (kind == ui::PaletteKind::NodeModel) {
+        view_->arm_place_node(name);
+        say(QStringLiteral("click the sheet to place a %1").arg(name));
+    } else {
+        view_->arm_place_link(name);
+        say(QStringLiteral("click the two nodes a %1 joins").arg(name));
+    }
+    refresh_actions();
+}
+
+// --- placing -----------------------------------------------------------------------------
+
+std::string CanvasEditor::fresh_name(ui::ObjectKind kind, const char* stem) const {
+    const model::Model& m = model();
+    for (std::size_t n = 1;; ++n) {
+        const std::string candidate = std::string(stem) + "_" + std::to_string(n);
+        bool taken = false;
+        switch (kind) {
+            case ui::ObjectKind::Node:
+                for (const model::Node& o : m.nodes) taken = taken || o.name == candidate;
+                break;
+            case ui::ObjectKind::Link:
+                for (const model::Link& o : m.links) taken = taken || o.name == candidate;
+                break;
+            case ui::ObjectKind::Subnet:
+                for (const model::Subnet& o : m.subnets) taken = taken || o.name == candidate;
+                break;
+        }
+        if (!taken) return candidate;
+    }
+}
+
+bool CanvasEditor::ensure_node_model(const ui::PaletteEntry& e) {
+    if (e.source.empty()) return true;  // the document's own definition
+    const model::Model* library = catalogue_.source_model(e);
+    if (library == nullptr) {
+        say(QStringLiteral("the library that defines %1 is no longer open")
+                .arg(QString::fromStdString(e.name)));
+        return false;
+    }
+    const std::optional<ui::ModelImport> import = ui::collect_node_model(*library, e.name);
+    if (!import) {
+        say(QStringLiteral("%1 is not in that library any more")
+                .arg(QString::fromStdString(e.name)));
+        return false;
+    }
+    const ui::EditError r = submit(std::make_unique<ui::ImportNodeModel>(*import));
+    if (r == ui::EditError::Ok || r == ui::EditError::NameInUse) {
+        // `NameInUse` is the document already holding exactly this definition: there is nothing
+        // to import and nothing to say.
+        return true;
+    }
+    // `ImportNodeModel::conflict()` names the definition that differs, and it cannot be read
+    // here: a refused command is destroyed inside the document, and `submit` hands back an
+    // `EditError` and nothing else. Naming it would need the frame to return the command, so the
+    // message says what it can - see sim/docs/ui-canvas.md section 9.
+    say(QStringLiteral("%1 cannot be placed: the document already defines one of its models "
+                       "differently")
+            .arg(QString::fromStdString(e.name)));
+    return false;
+}
+
+bool CanvasEditor::ensure_link_model(const ui::PaletteEntry& e) {
+    if (e.source.empty()) return true;
+    const model::Model* library = catalogue_.source_model(e);
+    if (library == nullptr) {
+        say(QStringLiteral("the library that defines %1 is no longer open")
+                .arg(QString::fromStdString(e.name)));
+        return false;
+    }
+    for (const model::LinkModel& lm : library->link_models) {
+        if (lm.name != e.name) continue;
+        const ui::EditError r = submit(std::make_unique<ui::ImportLinkModel>(lm));
+        if (r == ui::EditError::Ok || r == ui::EditError::NameInUse) return true;
+        say(QStringLiteral("%1 cannot be placed: %2")
+                .arg(QString::fromStdString(e.name), QString::fromUtf8(ui::describe(r))));
+        return false;
+    }
+    say(QStringLiteral("%1 is not in that library any more").arg(QString::fromStdString(e.name)));
+    return false;
+}
+
+void CanvasEditor::on_place_node(const QString& entry, double x, double y) {
+    const ui::PaletteEntry* e =
+        catalogue_.find(ui::PaletteKind::NodeModel, entry.toStdString());
+    if (e == nullptr) {
+        say(QStringLiteral("there is no node model called %1").arg(entry));
+        return;
+    }
+    // The entry is copied before anything is submitted: `find`'s pointer is into the palette's
+    // own list, and the palette is rebuilt when an import changes what the document defines.
+    const ui::PaletteEntry picked = *e;
+    if (!ensure_node_model(picked)) return;
+    const std::string name = fresh_name(ui::ObjectKind::Node, "node");
+    const ui::EditError r = submit(std::make_unique<ui::AddNode>(name, picked.name, x, y,
+                                                                 view_->scope()));
+    if (r != ui::EditError::Ok) {
+        say(QStringLiteral("%1 could not be placed: %2")
+                .arg(entry, QString::fromUtf8(ui::describe(r))));
+        return;
+    }
+    say(QStringLiteral("placed %1").arg(QString::fromStdString(name)));
+    ui::Selection just_placed;
+    just_placed.add(ui::ObjectRef{ui::ObjectKind::Node, name});
+    view_->set_selection(std::move(just_placed));
+}
+
+void CanvasEditor::on_place_link(const QString& entry, const QString& a, const QString& b) {
+    const ui::PaletteEntry* e =
+        catalogue_.find(ui::PaletteKind::LinkModel, entry.toStdString());
+    if (e == nullptr) {
+        say(QStringLiteral("there is no link model called %1").arg(entry));
+        return;
+    }
+    const ui::PaletteEntry picked = *e;
+    if (!ensure_link_model(picked)) return;
+    const std::string name = fresh_name(ui::ObjectKind::Link, "link");
+    const ui::EditError r = submit(std::make_unique<ui::AddLink>(name, picked.name,
+                                                                 a.toStdString(), b.toStdString()));
+    if (r != ui::EditError::Ok) {
+        say(QStringLiteral("%1 could not be drawn: %2")
+                .arg(entry, QString::fromUtf8(ui::describe(r))));
+        return;
+    }
+    say(QStringLiteral("drew %1 from %2 to %3").arg(QString::fromStdString(name), a, b));
+}
+
+void CanvasEditor::on_new_subnet() {
+    // In the middle of what the user is looking at, which is where they would have clicked.
+    const QPointF middle(static_cast<double>(view_->viewport()->width()) / 2.0,
+                         static_cast<double>(view_->viewport()->height()) / 2.0);
+    const ui::Point at = view_->to_model(middle);
+    const std::string name = fresh_name(ui::ObjectKind::Subnet, "subnet");
+    const ui::EditError r =
+        std::isfinite(at.x) && std::isfinite(at.y)
+            ? submit(std::make_unique<ui::AddSubnet>(name, at.x, at.y, view_->scope()))
+            : ui::EditError::ValueInvalid;
+    if (r != ui::EditError::Ok) {
+        say(QStringLiteral("a subnet could not be added: %1")
+                .arg(QString::fromUtf8(ui::describe(r))));
+        return;
+    }
+    say(QStringLiteral("added %1").arg(QString::fromStdString(name)));
+}
+
+// --- deleting ----------------------------------------------------------------------------
+
+void CanvasEditor::on_delete() {
+    const ui::Selection picked = view_->selection();
+    if (picked.empty()) {
+        say(QStringLiteral("nothing is selected"));
+        return;
+    }
+    // Links first. `ui::DeleteNode` takes the links that end on the node with it, so a node
+    // deleted first would leave an explicitly selected link already gone and its own delete
+    // reporting an object that is not there.
+    std::size_t links = 0;
+    std::size_t nodes = 0;
+    std::size_t subnets = 0;
+    QString trouble;
+    for (const std::string& name : picked.names(ui::ObjectKind::Link)) {
+        const ui::EditError r = submit(std::make_unique<ui::DeleteLink>(name));
+        if (r == ui::EditError::Ok) {
+            ++links;
+        } else if (trouble.isEmpty()) {
+            trouble = QStringLiteral("%1: %2").arg(QString::fromStdString(name),
+                                                   QString::fromUtf8(ui::describe(r)));
+        }
+    }
+    for (const std::string& name : picked.names(ui::ObjectKind::Node)) {
+        const ui::EditError r = submit(std::make_unique<ui::DeleteNode>(name));
+        if (r == ui::EditError::Ok) {
+            ++nodes;
+        } else if (trouble.isEmpty()) {
+            trouble = QStringLiteral("%1: %2").arg(QString::fromStdString(name),
+                                                   QString::fromUtf8(ui::describe(r)));
+        }
+    }
+    subnets = picked.names(ui::ObjectKind::Subnet).size();
+
+    QString said;
+    if (nodes + links > 0) {
+        said = QStringLiteral("deleted %1 node(s) and %2 link(s)")
+                   .arg(nodes)
+                   .arg(links);
+        if (nodes + links > 1) {
+            // One command per object, so one undo entry per object: there is no command that
+            // deletes a SET, and `sim/ui/core` would be where one went.
+            said += QStringLiteral(" - %1 undo steps").arg(nodes + links);
+        }
+    }
+    if (subnets > 0) {
+        // `sim/ui/core` has no `DeleteSubnet`: what happens to what is inside a deleted subnet
+        // (go with it, or move up a level) is a product decision and not this editor's to make.
+        if (!said.isEmpty()) said += QStringLiteral("; ");
+        said += QStringLiteral("a subnet cannot be deleted yet");
+    }
+    if (!trouble.isEmpty()) {
+        if (!said.isEmpty()) said += QStringLiteral("; ");
+        said += trouble;
+    }
+    say(said);
+}
+
+// --- the frame's side --------------------------------------------------------------------
+
+void CanvasEditor::on_view_selection() {
+    // The frame's inspector asks one question - which single object is selected - so a selection
+    // of none or of several reports an empty one. That is `ui::Selection::single()`'s rule and
+    // the reason it exists; a sheet-wide selection has no one attribute list to show.
+    Selection out;
+    if (const std::optional<ui::ObjectRef> one = view_->selection().single()) {
+        switch (one->kind) {
+            case ui::ObjectKind::Node: out.kind = Selection::Kind::Node; break;
+            case ui::ObjectKind::Link: out.kind = Selection::Kind::Link; break;
+            case ui::ObjectKind::Subnet: out.kind = Selection::Kind::Subnet; break;
+        }
+        out.object = one->name;
+    }
+    report_selection(out);
+    refresh_actions();
+}
+
+QToolButton* CanvasEditor::crumb_button(std::size_t at) {
+    while (crumb_buttons_.size() <= at) {
+        auto* b = new QToolButton(crumb_row_->parentWidget());
+        b->setAutoRaise(true);
+        b->setObjectName(QStringLiteral("canvas.crumb"));
+        // The scope this button goes to is a PROPERTY read when it is clicked, not something
+        // captured when it was made: the button outlives any one breadcrumb.
+        connect(b, &QToolButton::clicked, this, [this, b] {
+            if (!b->isEnabled()) return;
+            view_->set_scope(b->property("netlab.scope").toString().toStdString());
+        });
+        crumb_row_->insertWidget(static_cast<int>(crumb_buttons_.size()), b);
+        crumb_buttons_.push_back(b);
+    }
+    return crumb_buttons_[at];
+}
+
+void CanvasEditor::refresh_breadcrumb() {
+    const std::vector<std::string> chain = view_->scope_chain();
+    const bool broken = view_->scope_chain_broken();
+    std::size_t at = 0;
+    // The elided form keeps the last kMaxCrumbs - 1 steps and puts a way to the top in front of
+    // them, so the row is bounded whatever the document's nesting is.
+    const std::size_t room = static_cast<std::size_t>(kMaxCrumbs);
+    const bool elide = chain.size() > room;
+    std::size_t first = 0;
+    if (elide) {
+        QToolButton* b = crumb_button(at++);
+        b->setText(QStringLiteral("Top ..."));
+        b->setProperty("netlab.scope", QString{});
+        b->setToolTip(QStringLiteral("%1 levels above this one").arg(chain.size() - room));
+        b->setEnabled(true);
+        b->show();
+        first = chain.size() - (room - 1);
+    }
+    for (std::size_t i = first; i < chain.size(); ++i) {
+        const std::string& step = chain[i];
+        QToolButton* b = crumb_button(at++);
+        b->setText(step.empty() ? QStringLiteral("Top") : QString::fromStdString(step));
+        b->setProperty("netlab.scope", QString::fromStdString(step));
+        b->setToolTip(QString{});
+        b->setEnabled(true);
+        b->show();
+    }
+    if (broken) {
+        // The document's own containment does not reach the top level. The frame's status area is
+        // already saying the document is invalid; this says where the user is standing.
+        QToolButton* b = crumb_button(at++);
+        b->setText(QStringLiteral("(broken parent chain)"));
+        b->setProperty("netlab.scope", QString{});
+        b->setToolTip(QString{});
+        b->setEnabled(false);
+        b->show();
+    }
+    for (std::size_t i = at; i < crumb_buttons_.size(); ++i) crumb_buttons_[i]->hide();
+}
+
+QList<QToolButton*> CanvasEditor::crumbs() const {
+    QList<QToolButton*> out;
+    for (QToolButton* b : crumb_buttons_) {
+        if (!b->isHidden()) out.push_back(b);
+    }
+    return out;
+}
+
+void CanvasEditor::refresh_actions() {
+    const ui::Selection& s = view_->selection();
+    delete_->setEnabled(!s.empty());
+    deselect_->setEnabled(!s.empty());
+    const std::optional<ui::ObjectRef> one = s.single();
+    enter_->setEnabled(one.has_value() && one->kind == ui::ObjectKind::Subnet);
+    up_->setEnabled(!view_->scope().empty());
+    place_->setEnabled(palette_list_->currentItem() != nullptr);
+    select_all_->setEnabled(!view_->items().empty());
+}
+
+void CanvasEditor::say(const QString& text) { status_->setText(text); }
+
+QString CanvasEditor::status_text() const { return status_->text(); }
+
+QString CanvasEditor::scope_text() const {
+    QString out;
+    for (const std::string& step : view_->scope_chain()) {
+        if (!out.isEmpty()) out += QStringLiteral(" > ");
+        out += step.empty() ? QStringLiteral("Top") : QString::fromStdString(step);
+    }
+    return out;
+}
+
+}  // namespace netlab::ui::canvas

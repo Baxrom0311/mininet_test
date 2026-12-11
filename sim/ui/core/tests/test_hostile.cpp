@@ -134,15 +134,15 @@ TEST_CASE("geometry over a model whose references are broken") {
     // Nothing here may hang on the subnet cycles or read through a name that is not there.
     for (const char* scope : {"", "campus", "floor1", "no_such_subnet", "self", "ping", "pong"}) {
         const auto objs = objects_of_scope(m, scope);
-        for (const ObjectRef& r : objs) CHECK(position_of(m, r).has_value());
+        for (const ObjectRef& r : objs) CHECK(position_of(m, scope, r).has_value());
         (void)hit_test_all(m, scope, Point{5.0, 5.0});
         (void)hit_test(m, scope, Point{0.0, 0.0});
         (void)objects_in(m, scope, Rect{-1e9, -1e9, 1e9, 1e9});
     }
     CHECK_FALSE(representative_in(m, "", "lost").has_value());
     CHECK_FALSE(representative_in(m, "", "gone").has_value());
-    CHECK_FALSE(position_of(m, ObjectRef{ObjectKind::Link, "dangling"}).has_value());
-    CHECK_FALSE(position_of(m, ObjectRef{ObjectKind::Node, "gone"}).has_value());
+    CHECK_FALSE(position_of(m, "", ObjectRef{ObjectKind::Link, "dangling"}).has_value());
+    CHECK_FALSE(position_of(m, "", ObjectRef{ObjectKind::Node, "gone"}).has_value());
 
     // A selection of things that are not there prunes to nothing.
     Selection sel;
