@@ -32,9 +32,15 @@ is what the file holds.
 | seed | `ui::SetScenarioSeed` |
 | duration | `ui::SetScenarioDuration` |
 | an override added or removed | `ui::AddOverride`, `ui::DeleteOverride` |
-| a statistic row's name, scope, mode or enabled flag | `ui::SetStatSelection` |
+| a statistic row's mode or enabled flag, and a new row's scope and name | `ui::SetStatSelection` |
 | a statistic row removed | `ui::DeleteStatSelection` ← added for this editor |
 | a scenario added or removed | `ui::AddScenario`, `ui::DeleteScenario` ← added for this editor |
+
+An existing row's **scope and name are read-only cells**, and that is the entry for them in the
+table above being narrower than it looks: `SetStatSelection` is keyed by the (scope, name) pair,
+so there is no command that renames one — rewriting a scope would insert a second row rather than
+move the first. A row typed wrong is removed and typed again, which is exactly why
+`DeleteStatSelection` was added (section 5, item 3).
 
 Section 5 says why those three had to be added. Two fields are **not** commands and are not
 saved, because neither is a property of the experiment and the format has nowhere to put them:
@@ -47,7 +53,23 @@ Three smaller decisions inside that, each one load-bearing:
   that is zero, negative or not finite: no command is submitted, the status line says so, and the
   field is put back to what the document holds. The same rule the attribute inspector follows
   (`ui-frame.md` 4), for the same reason — a widget must not be able to make a document
-  unsaveable.
+  unsaveable. A duration **smaller than one picosecond** is in this class and was missed at
+  first: time is an int64 picosecond count, `SimTime::from_seconds` rounds to the nearest one, so
+  `1e-13` is a positive number of seconds and no simulated time at all. It is now reported here —
+  "less than one picosecond, which is the shortest a run can be" — rather than reaching
+  `SetScenarioDuration`, which refused it in the format's own words and left `1e-13` on screen
+  over a document holding 0.2 s.
+- **The widget always shows what the document holds**, which is the other half of the rule above
+  and the half that is easy to leave out. There are three ways a field or a check box can end up
+  showing something the document does not hold, and all three are closed:
+  a **refused** command (no notification is sent, `ui-frame.md` 2, so the dialog rebuilds itself
+  from the model and says what was refused); an edit that was **not submitted because it would
+  change nothing** (`"007"` for a seed of 7, `"0.2000"` for 0.2 s — the field still goes back, as
+  `ui-frame.md` 4 requires of the inspector); and a **check box in the statistic table**, which
+  carries its own state the moment it is clicked and is therefore already showing an edit by the
+  time the command is refused. A `.nlm` another tool wrote is where the last of those bites: a
+  statistic selection whose name is empty is one `model::validate` reports and every command that
+  takes a name refuses.
 - **An override is typed against the attribute's declared kind**, not stored as text. The dialog
   offers the target's node-model or link-model attributes that are `promoted` and not `derived`,
   which is exactly what `model::validate`'s `check_assignment` accepts, and parses the text into a
@@ -60,7 +82,24 @@ Three smaller decisions inside that, each one load-bearing:
 - **An edit that changes nothing is not submitted.** `ui::core` does not refuse one
   (`ui-core.md` 8.13): it would join the undo stack and mark the document modified. The dialog is
   rebuilt from the document after every notification, so without that comparison, visiting the
-  dialog and pressing Return would produce an undo entry that does nothing.
+  dialog and pressing Return would produce an undo entry that does nothing. This holds for the
+  **statistic table** as well, which it did not at first: `SetStatSelection` inserts *or*
+  overwrites, so `Record this` on a row the scenario already holds exactly was an accepted
+  command — a modified document and an undo entry that undoes nothing. The whole
+  `model::StatSelection` is compared, so a row that differs in its mode or its enabled flag is
+  still an edit.
+- **Return commits the field it was typed in, and activates no button.** A `QLineEdit` does not
+  consume Return: it emits `editingFinished` and then *ignores* the key, which Qt propagates up
+  to the window, where `QDialog::keyPressEvent` clicks the dialog's **default** button. Every
+  `QPushButton` under a `QDialog` is `autoDefault` and the first one built becomes that default on
+  its own, so there is always one unless it is taken away. With `Run` made the default (it was),
+  finishing a number in the seed field *saved the document to disk and started a simulation*;
+  with `Run` alone no longer the default, Return reached `Add scenario` and submitted a command
+  carrying a name out of a field the user was not typing in. Neither is what the user did, and
+  the first of them is the one gesture in this dialog that no undo takes back. The constructor
+  now clears `default` and `autoDefault` on **every** button in the dialog; a button is activated
+  by clicking it, or by Space while it has the keyboard focus. This was found by a test and the
+  second half of it by that test's first failure — not by reading.
 
 ### 1.2 The document is saved before a run, and the run does not start if it is not
 
@@ -133,6 +172,16 @@ first one's results, and "replace what is already there" (`--force`) stays somet
 for rather than the default. The field is editable; after a run finishes, the suggestion moves on
 to the next free number.
 
+**A suggestion that has gone stale is replaced; a path the user typed is not.** The suggestion
+carries the *scenario's* name and the *model file's* own stem, so it stops being the right
+suggestion the moment either of those moves — and it only ever used to be filled in when the
+field was empty. Choosing another scenario, or opening another document, therefore left a path on
+screen, and in the command line, naming a scenario the run would not be of or a model that was no
+longer open; the run would have written its results into another scenario's directory. The dialog
+now remembers the path it last suggested, which is the only thing that tells the two cases apart:
+the field cannot say where its own text came from. What it replaces is a path equal to that
+suggestion (or an empty field); anything else is the user's and is left alone.
+
 `--force` is not dangerous even when it is ticked: the CLI refuses to replace a directory that is
 not a netlab run or sweep directory, and says so (`sim/modules/cli/src/run.cpp`).
 
@@ -179,6 +228,11 @@ than two roundings.
 and `reduce` returns the reason rather than zero. An empty series therefore shows `count 0`,
 `sum 0` and the sentence "no sample inside the measurement window" where the mean would be.
 
+There is one case where even `count` and `sum` are unknown, and `SeriesSummary::counted` is what
+says so: a window `reduce` will not accept at all. The viewer never reduces over one — see 2.3 —
+and prints the reason in all five places rather than a `count` of 0 beside a table with rows in
+it, which would be the window's own invention rather than the file's.
+
 ### 2.3 The window is half-open, and the viewer prints it
 
 `validate::Window` is `[start, end)`: a sample at exactly `end` belongs to the next window. So
@@ -192,6 +246,21 @@ wants to reproduce those five numbers with `netlab-validate` needs to know which
 from. The start and the end are **scanned** rather than taken from the two ends of the vector, so
 a file whose series is not in time order still gets a window that covers every row the table
 shows.
+
+**A window no picosecond count can express is asked about before `reduce` is called**
+(`window_is_representable`). `Window::length_s()` is `(end - start).seconds()`, an int64
+subtraction, and `reduce` computes it for every reduction including `Count`; a results file whose
+first and last instants are more than `INT64_MAX` picoseconds apart therefore made that
+subtraction overflow — undefined behaviour, not a large number. Measured: UBSan reports it inside
+`SimTime::operator-`, and a second time inside `SeriesPlot::rebuild`, on a run directory written
+with instants `INT64_MIN + 1` and `INT64_MAX`. Only a damaged or hand-made file reaches it (106
+days of simulated time separate those two ends) and a damaged file is one this viewer promises to
+show, so the viewer now says "the file is damaged" in place of the five numbers and shows the
+table and the plot anyway. The plot's own span and column index are computed in **doubles** and
+the fraction is clamped to `[0, 1]` before it becomes an index, for the same reason the NaN rule
+above exists: a coordinate out of range is undefined behaviour in the widget rather than a wrong
+picture. `validate::Window::length_s` itself is unchanged — it belongs to another module, and the
+overflow is reported there as an open item rather than fixed from here.
 
 ### 2.4 The row limit: 2 000 000 samples, said twice
 
@@ -271,7 +340,7 @@ is the frame's rule for the validity read-out (`ui-frame.md` 5) applied to the s
 | what | what it says |
 |---|---|
 | the document has no scenario | the Run button is disabled, and the scenario area says a run takes its duration and its seed from one |
-| the simulator was not found | "the simulator was not found: type the path to the `netlab` binary"; the field is editable |
+| the simulator was not found | "the simulator was not found: type the path to the `netlab` binary"; the field is editable, and the Run button **follows it** — enabled as soon as there is a path in it, disabled again if it is emptied. That it did not was a defect: the dialog that opens with no simulator found is exactly the one whose remedy is to type the path, and `refresh_run_state` was called from everything except the field that decides it |
 | the simulator path is wrong | "the run could not be started: could not start /x/netlab: No such file or directory" — `RunProcess::start`'s own sentence |
 | the document was not saved | "the document has to be saved before it can be run, and it was not" |
 | a command was refused | "<what> was refused: <EditError>", and the dialog puts its widgets back from the model |
@@ -306,7 +375,9 @@ Three, each because an edit this editor needs could not be expressed. They are i
 
 `netlab_ui_run_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
 first widget), `QT_QPA_PLATFORM=offscreen` on the ctest test and defaulted in the binary.
-**22 test cases, 985 assertions**, measured by running the binary.
+**33 test cases, 1477 assertions**, measured by running the binary. (22 cases and 985 assertions
+as first written; the review of 2026-12-11 added `tests/test_review_fidelity.cpp`, which is
+section 10.)
 
 They are driven by **posting real Qt events** — `tests/qt_events.hpp` has `click`, `click_at`,
 `press_key` and `type_into`, built from `QMouseEvent` and `QKeyEvent` — and not by calling slots.
@@ -346,6 +417,7 @@ What they cover:
   closed while a run is going; a simulator that is not there; and the document replaced under the
   editor. The last case builds a real `frame::MainWindow`, adds the editor to it, and checks the
   tab, the menu, `File > Save` as the dialog's save path and `File > Open` dropping the results.
+- `test_review_fidelity.cpp`: section 10. Each of its cases failed before the change beside it.
 
 One defect was found by the sanitizers on the **first** run of this directory's tests, and it is
 the kind that no amount of reading finds: `~QDialog` hides the window, hiding the active window
@@ -394,13 +466,33 @@ Nothing is paid per row displayed: the table is virtual.
 
 | | development (GCC) | optimised (GCC) | development (Clang) |
 |---|---|---|---|
-| `netlab_ui_run_tests` (22 cases, 985 assertions, 4 real simulations) | **5.3 s** | **1.2 s** | 3.7 s |
+| `netlab_ui_run_tests` (22 cases, 985 assertions, 4 real simulations asked for — and, before the review of section 10, several more that nobody asked for) | **5.3 s** | **1.2 s** | 3.7 s |
 | `netlab_ui_frame_tests` | 47.6 s | — | 33.5 s |
 | `netlab_ui_core_tests` (128 cases, 6728 assertions) | 32 s | — | 31 s |
 
 Run through `ctest -R netlab_ui` in both compilers' build directories: 3 of 3 passed in each. The
 frame's and the core's suites were re-run because this branch touches both — `main.cpp` to put the
 editor in the application, and `sim/ui/core` for the three commands.
+
+**Re-measured after the review of section 10**, in its own clean build directories on the same
+machine, `ctest -R netlab_ui` again, 3 of 3 passed with each compiler:
+
+| | development (GCC 15) | development (Clang 21) |
+|---|---|---|
+| `netlab_ui_run_tests` (33 cases, 1477 assertions) | **4.9 s** | **3.8 s** |
+| `netlab_ui_frame_tests` | 44.1 s | 31.3 s |
+| `netlab_ui_core_tests` (128 cases, 6728 assertions) | 27.3 s | 19.3 s |
+
+Both builds are warning-free at `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`; the GCC
+one carries ASan and UBSan, and the suite produces no sanitizer output (which is an assertion in
+its own right for section 10's item 7 — that case *was* two UBSan reports). The **optimised**
+column was not re-run after the review: nothing in it changed the shape of any loop, and the only
+new work on the hot path is one comparison per statistic row.
+
+`netlab_ui_run_tests` was also run six more times in the GCC development build — five with
+`--order rand` and one with `--order decl`, 32 cases / 1466 assertions each without the `[scale]`
+tag — with no failure and no flake, and `netlab-studio --version` still prints `NetLab 0.1` and
+exits 0.
 
 `netlab_ui_run_tests` was run **20 times consecutively**, plus `--order decl` and `--order rand`
 twice: no failure and no flake. It is leak-free under LeakSanitizer, which is on in the
@@ -498,3 +590,95 @@ source copied here. **No Qt Charts** (GPL v3), no QML, no Quick, no WebEngine, a
 12. **The plot has no axes beyond its two end labels, no zoom, no hover read-out, and no way to
     pick a sample from it.** The table is where a value is read exactly, and the plot says so by
     being next to it.
+
+## 10. The review of 2026-12-11
+
+An adversarial review on one question: **does what the user sees match what the document holds,
+and does what the editor submits mean what the user actually did?** It was not written by the
+author of the code under it. Its tests are `tests/test_review_fidelity.cpp`, every one of them
+driven by posting real Qt events, and **each one failed before the change beside it** — the first
+run of the file failed 7 cases on 15 assertions. The two changes whose tests could still pass for
+the wrong reason were checked by mutation: taking the rebuild out of `report_refusal` fails 2
+assertions in 1 case, and `if (false && …)` in front of the no-op comparison fails 3.
+
+What it found, each one written up where the decision lives rather than only here:
+
+1. **Return in any text field activated a button** (1.1, last bullet). The seed field's Return
+   saved the document to disk and started a simulation. This one is the worst of the seven: it is
+   a gesture that means "I have finished typing a number" and it did a thing no undo takes back.
+   It was also happening inside this directory's own tests, several of which started a simulation
+   from a `type_into` without asking for one, which is why no assertion noticed.
+2. **The Run button did not follow the simulator field** (section 4). With no simulator found,
+   the dialog's own remedy — "type the path to the `netlab` binary" — left Run disabled for ever,
+   so the dialog could not be used at all on a machine where the binary is not where it looks.
+3. **A refused edit left the dialog showing the edit** (1.1). `submit()` sends no notification
+   when it refuses, and the statistic table's check box and mode combo carry their own state from
+   the moment they are clicked. Putting the dialog back is now `report_refusal`, and it replaces
+   the mode combo *while that combo is emitting the signal that got there* — which is safe only
+   because Qt defers the destruction, and that is now asserted under ASan and UBSan rather than
+   assumed.
+4. **A duration below one picosecond** reached `SetScenarioDuration`, was refused in the format's
+   words, and left the typed text on screen over a document holding something else (1.1).
+5. **An edit that changes nothing was still submitted by the statistic table** (1.1).
+6. **The suggested results directory did not follow the scenario or the document** (1.4). The
+   worst shape of it: `File > Open`, then Run, and the new document's results are written into
+   the previous model's results tree under a scenario name that may not even exist in it.
+7. **A damaged results file could make the viewer undefined** (2.3), in two int64 subtractions,
+   measured with UBSan rather than argued about.
+
+What it looked hard at and found sound, which is the half of a review that says what the coverage
+was:
+
+- **Names, not indices or pointers.** `RunDialog` holds `scenario_name_` and nothing else;
+  `current_scenario()` looks it up again on every use and is willing to find nothing. The
+  statistic rows carry their (scope, name) pair and the override rows their (kind, target,
+  attribute) triple in item data, so a row number is never an identity — and both handlers end
+  with "that selection is no longer in the scenario" rather than an assumption. The results
+  list's rows carry owner and name the same way.
+- **No command is submitted from `document_changed`.** The dialog's handler rebuilds and returns;
+  `RunEditor::document_changed` forwards it, closes the results on `Reloaded`, and does nothing
+  else. The one place that looked like a cycle — a rebuild from inside a widget's own signal —
+  is the `setCellWidget` case in item 3, and it is a destruction rather than an edit.
+- **Undo.** Every gesture the dialog offers is exactly one command or none: there is no drag here,
+  and selecting another scenario in the combo submits nothing. The three commands added in
+  section 5 each have the layer's apply → revert → whole-model-compare-equal test *and* the
+  position cases that catch a revert which appends (`DeleteScenario` of the **first** of two,
+  `DeleteStatSelection` of the first of three, checked entry by entry). Those were read against
+  the code and found to be what they claim.
+- **A hostile document.** A looping subnet parent chain cannot reach this editor: nothing here
+  walks a parent chain, and the node and link lookups are flat scans over the model's own
+  vectors. A statistic selection with an empty name, which makes the document invalid, is shown
+  as a row, reported by the frame's status area and refused by every command — item 3 is that
+  case. `nan`, `inf` and a value outside the declared range are refused by `parse_value` before
+  any command exists, as 1.1 says, and the attribute kinds that have no one-line form are not
+  offered at all.
+- **The claims in this document that are checkable were checked on this machine**, in the
+  development build (GCC 15, `-DNETLAB_BUILD_UI=ON`, ASan+UBSan, `-Werror`) unless another is
+  named: `netlab_ui_core_tests` is **128 cases / 6728 assertions** exactly as section 5 says
+  (27.6 s here against the 32 s in 7.2, on a shared machine); the original
+  `netlab_ui_run_tests` was **22 cases / 985 assertions** exactly as section 6 said; the
+  `[scale]` figures of 7.1 reproduce within a per cent (`RunReader::open` 0.4 ms, read 275 ms,
+  five reductions 294 ms against 0.4, 275 and 296); `--force` is passed only with `--out` and the
+  CLI does refuse to replace a directory that is not a run or sweep directory
+  (`sim/modules/cli/src/run.cpp`); the duration really does travel as `<N>ps`
+  (`RunRequest::command_line`); `netmodel::instantiate` really does request a vector for every
+  enabled, non-`Disabled` selection (`instantiate.cpp:551`), so `--stats` really is unnecessary;
+  and `kMaxRunOutputBytes` really is 4 MiB. Nothing in section 7.3's by-hand paragraph was
+  re-done: it is a render, and a reviewer cannot re-read a picture.
+
+Open, and deliberately not fixed here:
+
+- **`validate::Window::length_s()` overflows** for a window wider than `INT64_MAX` picoseconds,
+  and `reduce` computes it for every reduction including `Count`. It belongs to
+  `sim/modules/validate`, not to this directory, so the viewer guards its own call (2.3) and the
+  defect is left to that module's owner. Any other reader of `reduce` on a damaged series has it
+  too.
+- **The command line is shown with an empty model path** until the document has been saved once.
+  Run saves first, so what *runs* is always a real path; what is *displayed* before the first
+  save is `netlab run  --scenario base …`. It is a cosmetic lie and the fix wants a sentence
+  rather than a path, which is a wording decision.
+- **A statistic selection the document holds twice** (which `model::validate` refuses, so only a
+  hand-made file has one) shows as two rows, and both the check box and the mode of the second
+  row edit the first: `SetStatSelection` is keyed by the pair and cannot tell them apart. The
+  honest fix is a command that addresses a position, which contradicts the key the rest of the
+  scenario commands use, so this is recorded rather than changed.
