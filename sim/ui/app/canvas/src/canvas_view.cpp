@@ -312,7 +312,9 @@ void CanvasView::zoom_out() {
     set_scale(scale_ / 1.25, QPoint(viewport()->width() / 2, viewport()->height() / 2));
 }
 
-void CanvasView::zoom_reset() { set_scale(1.0, QPoint(viewport()->width() / 2, viewport()->height() / 2)); }
+void CanvasView::zoom_reset() {
+    set_scale(1.0, QPoint(viewport()->width() / 2, viewport()->height() / 2));
+}
 
 void CanvasView::zoom_to_fit() {
     // The content box, not the padded sheet: the padding exists for dragging, not for looking at.

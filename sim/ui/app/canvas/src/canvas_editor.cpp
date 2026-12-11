@@ -378,15 +378,17 @@ void CanvasEditor::on_place_link(const QString& entry, const QString& a, const Q
 
 void CanvasEditor::on_new_subnet() {
     // In the middle of what the user is looking at, which is where they would have clicked.
-    const ui::Point at = view_->to_model(QPointF(static_cast<double>(view_->viewport()->width()) / 2.0,
-                                                 static_cast<double>(view_->viewport()->height()) / 2.0));
+    const QPointF middle(static_cast<double>(view_->viewport()->width()) / 2.0,
+                         static_cast<double>(view_->viewport()->height()) / 2.0);
+    const ui::Point at = view_->to_model(middle);
     const std::string name = fresh_name(ui::ObjectKind::Subnet, "subnet");
     const ui::EditError r =
         std::isfinite(at.x) && std::isfinite(at.y)
             ? submit(std::make_unique<ui::AddSubnet>(name, at.x, at.y, view_->scope()))
             : ui::EditError::ValueInvalid;
     if (r != ui::EditError::Ok) {
-        say(QStringLiteral("a subnet could not be added: %1").arg(QString::fromUtf8(ui::describe(r))));
+        say(QStringLiteral("a subnet could not be added: %1")
+                .arg(QString::fromUtf8(ui::describe(r))));
         return;
     }
     say(QStringLiteral("added %1").arg(QString::fromStdString(name)));
@@ -478,7 +480,8 @@ QToolButton* CanvasEditor::crumb_button(std::size_t at) {
         // The scope this button goes to is a PROPERTY read when it is clicked, not something
         // captured when it was made: the button outlives any one breadcrumb.
         connect(b, &QToolButton::clicked, this, [this, b] {
-            if (b->isEnabled()) view_->set_scope(b->property("netlab.scope").toString().toStdString());
+            if (!b->isEnabled()) return;
+            view_->set_scope(b->property("netlab.scope").toString().toStdString());
         });
         crumb_row_->insertWidget(static_cast<int>(crumb_buttons_.size()), b);
         crumb_buttons_.push_back(b);
