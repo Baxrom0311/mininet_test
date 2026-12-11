@@ -117,6 +117,26 @@ window.add_editor(new MyEditor(host));     // takes ownership; the tab widget be
 `FrameHost` is constructed **before** the window and outlives it, so a widget destructor can
 never run against a host that has already gone. Keep that order in your own tests.
 
+Your `sim/ui/app/<yours>/CMakeLists.txt` needs nothing but this, and no shared file changes:
+
+```cmake
+add_library(netlab_ui_<yours> src/....cpp ${YOUR_HEADERS})   # headers listed, for AUTOMOC
+target_include_directories(netlab_ui_<yours> PUBLIC include)
+target_link_libraries(netlab_ui_<yours> PUBLIC netlab_ui_frame PRIVATE netlab_warnings)
+set_target_properties(netlab_ui_<yours> PROPERTIES AUTOMOC ON)
+
+add_executable(netlab_ui_<yours>_tests tests/....cpp)
+target_link_libraries(netlab_ui_<yours>_tests PRIVATE netlab_ui_<yours> netlab_warnings Catch2::Catch2)
+add_test(NAME netlab_ui_<yours>_tests COMMAND netlab_ui_<yours>_tests)
+set_tests_properties(netlab_ui_<yours>_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+```
+
+Two things there are not decoration. The headers go in the source list because they are in a
+different directory from the sources that implement them, which is the one case AUTOMOC does not
+find a `Q_OBJECT` by itself - leave them out and the link fails on `vtable for ...`. And
+`Catch2::Catch2`, not `Catch2::Catch2WithMain`: a `QApplication` has to exist before the first
+widget, so copy `tests/test_main.cpp` from this directory.
+
 ### 3.3 The worked example
 
 `sim/ui/app/frame/src/outline.cpp` (`OutlineEditor`, about 150 lines) is a complete, working
@@ -232,6 +252,22 @@ One check worth repeating when you touch the frame: the tests were confirmed non
 mutation - replacing the undo menu's text with a constant `"Undo"` fails 3 assertions in 2 test
 cases.
 
+### 6.1 What was measured, and with what
+
+- GCC 15, `-DNETLAB_BUILD_UI=ON`, ASan+UBSan, `-Wall -Wextra -Wpedantic -Wshadow -Wconversion
+  -Werror`: the whole tree builds (660 targets) and `netlab_ui_frame_tests` passes, 0.13 s.
+- Clang 21, same options, separate build directory: `netlab_ui_frame`, `netlab-studio` and both
+  UI test binaries build with no warning, and `netlab_ui_core_tests` and
+  `netlab_ui_frame_tests` pass.
+- `-DNETLAB_BUILD_UI=OFF` (the default): configures without looking for Qt at all - `ui/app` is
+  not added, so there is no Qt in the configure log - builds, and `netlab_ui_core_tests` passes.
+- TSAN was not run and is not applicable: the frame starts no thread and the engine runs in
+  another process by design (`spec-ui.md` 4.6), which is not built yet.
+- The executable by hand, offscreen: `netlab-studio --version` prints `NetLab 0.1` and exits 0;
+  with a valid `.nlm` it opens the document and stays up; with a file that is not a model it
+  exits 2 and prints `netlab-studio: <path> could not be opened: not an .nlm file (missing
+  identifier)`.
+
 ## 7. Clean room
 
 `sim/CONTRACT.md` governs, and it binds hardest here, because an interface is the part of a
@@ -275,8 +311,9 @@ no Qt Charts.
    sequences (`QKeySequence::Open` and friends) and nothing else.
 9. **No undo-stack depth limit.** `ui::core` keeps every command, and a command that recorded a
    deleted subnet's contents is not small. A long session on a large model will grow.
-10. **Not run under a display.** Everything measured here is offscreen
-    (`QT_QPA_PLATFORM=offscreen`). The widgets have never been looked at by a human, and nothing
-    in this work is a claim about how the frame *looks*.
-11. **Clang and TSAN were not run on this branch.** GCC 15 with ASan+UBSan was, for the whole
-    tree, with `-DNETLAB_BUILD_UI=ON`.
+10. **`main()` is not covered by the test suite.** It is 30 lines with no logic of its own, and
+    everything it does is reachable from a test without it, but the three command-line paths
+    were checked by hand (6.1) and not by ctest. A test for them would have to start a process.
+11. **The window has never been seen.** Everything was run under `QT_QPA_PLATFORM=offscreen`, so
+    nothing here is a claim about layout, sizing, dock behaviour or how any of it looks on a
+    real display. The first person with a display should expect to move things.
