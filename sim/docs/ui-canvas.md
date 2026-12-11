@@ -381,7 +381,9 @@ Everything else that was run:
 - `netlab_ui_core_tests` after the changes of section 6: 128 cases, 6770 assertions, pass.
 - `netlab_ui_frame_tests` after `submit_coalescing`: 41 cases, 4509 assertions, pass.
 - The whole tree, `-DNETLAB_BUILD_UI=ON`, GCC 15 with ASan and UBSan and
-  `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`: see the branch's final run.
+  `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`: **35 of 35 suites pass**, no warning,
+  1102 s wall with `ctest -j4` (the two Ethernet validation gates are 719 s and 1102 s of that and
+  run in parallel with everything else).
 - The optimised build of all four UI targets: **no warning**.
 - **The real executable, by hand**: `netlab-studio` now opens with the canvas as its first tab.
   A `.nlm` written by the model module's own writer (`demo`, 5 nodes, 3 links, two nested subnets)
@@ -392,6 +394,7 @@ Everything else that was run:
   kept out of the repository) and looked at; one thing the first render showed was fixed by it -
   `Zoom to fit` reserved its margin in model units, so the campus label ran off the right edge, and
   the margin is now reserved in pixels, which is what labels are drawn in.
+  The 2000-node project of the measurements above opens in it too, and the window stays up.
 
 ## 9. What is NOT done
 
