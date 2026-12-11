@@ -46,8 +46,10 @@ add_executable(netlab_ui_run_tests
   tests/test_series.cpp
   tests/test_results_view.cpp
   tests/test_run_dialog.cpp
+  tests/test_cost.cpp
   tests/qt_events.hpp
-  tests/run_fixture.hpp)
+  tests/run_fixture.hpp
+  tests/cost_fixture.hpp)
 target_include_directories(netlab_ui_run_tests PRIVATE tests)
 target_link_libraries(netlab_ui_run_tests
   PRIVATE netlab_ui_run netlab_ui_core netlab_warnings Catch2::Catch2)

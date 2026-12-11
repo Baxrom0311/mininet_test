@@ -112,7 +112,9 @@ private:
     void rebuild();              // the whole dialog from the document
     void rebuild_fields();       // seed, duration, out dir
     void rebuild_statistics();   // the statistic selection table
+    void fill_statistic_row(int row, const model::StatSelection& sel);
     void rebuild_overrides();    // the override table
+    void rebuild_override_targets();  // the nodes and links a new override can name
     void refresh_command();      // the argument vector the user is shown
     void refresh_run_state();    // what the buttons and the progress bar say
     void refresh_attributes();   // the attributes the chosen override target offers
@@ -172,6 +174,27 @@ private:
     // four megabytes of text into a widget every tenth of a second.
     std::size_t shown_ = 0;
     std::size_t elided_seen_ = 0;
+    // WHAT THE TWO BIG WIDGETS WERE LAST BUILT FROM, so that a notification that would produce
+    // the same table does not produce it again.
+    //
+    // This is not an optimisation of a corner: the frame calls `document_changed` on every
+    // editor after EVERY accepted edit (ui-frame.md 3.1), and a campus scenario that records a
+    // statistic on every node has a couple of thousand rows, each with a combo box in it. Built
+    // afresh each time, one drag step of a node somewhere else in the document cost 614 ms in
+    // the development build - measured in tests/test_cost.cpp, which is also what holds this
+    // cache honest: the figures there are a ratio against a small document.
+    //
+    // They are COPIES of what the model said, not pointers into it: the model is allowed to
+    // move under this dialog at any time (ui-frame.md 2).
+    std::vector<model::StatSelection> shown_statistics_;
+    std::string shown_statistics_scenario_;
+    // One entry per node and then one per link, in the model's own order, holding exactly the
+    // combo's item data ("n:<name>" / "l:<name>").
+    std::vector<std::string> shown_targets_;
+    // The target the attribute combo was filled for, and the overridable attribute names it
+    // holds, in order. Same reason, for the schema dimension.
+    std::string shown_attrs_target_;
+    std::vector<std::string> shown_attrs_;
 };
 
 }  // namespace netlab::ui::run

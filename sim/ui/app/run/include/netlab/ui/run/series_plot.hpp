@@ -30,6 +30,22 @@ class QPaintEvent;
 
 namespace netlab::ui::run {
 
+// How many buckets the series is reduced to, ONCE, when it is loaded.
+//
+// The envelope the plot draws has to be rebuilt whenever the widget's width changes, and a
+// rebuild straight from the samples is a pass over every one of them: at 400000 samples that was
+// 76 ms per pixel of a resize drag in the development build, which is a window that cannot be
+// dragged (measured, tests/test_cost.cpp). So the pass over the samples happens once, into this
+// many buckets, and a width change only re-buckets THOSE - four thousand of them, whatever the
+// series is.
+//
+// What it costs in fidelity is one bucket's worth of horizontal position, and the number is
+// chosen so that it is less than a pixel on any display this will run on: 4096 buckets across a
+// plot that is at most a few thousand pixels wide means a bucket is narrower than a column, so
+// the minimum and the maximum a column shows are still the real extremes of the samples in it,
+// which is the property the envelope exists for.
+inline constexpr std::size_t kEnvelopeBuckets = 4096;
+
 class SeriesPlot final : public QWidget {
     Q_OBJECT
 
@@ -57,10 +73,15 @@ private:
         double lo = 0, hi = 0;
         bool used = false;
     };
-    void rebuild(int columns);
+    // One pass over the samples, into `buckets_`. Called when the series changes and never on a
+    // resize.
+    void rebuild_buckets();
+    // `buckets_` to one entry per pixel column. O(kEnvelopeBuckets), whatever the series holds.
+    void project(int columns);
 
     const std::vector<validate::Sample>* samples_ = nullptr;
     QString label_;
+    std::vector<Column> buckets_;
     std::vector<Column> columns_;
     std::size_t built_for_size_ = 0;  // samples_->size() the envelope was built from
     int built_for_columns_ = 0;

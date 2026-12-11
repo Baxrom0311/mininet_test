@@ -42,6 +42,11 @@ constexpr int kTargetKindRole = Qt::UserRole + 3;
 constexpr int kTargetRole = Qt::UserRole + 4;
 constexpr int kAttrRole = Qt::UserRole + 5;
 
+// The pair a statistic row's mode combo edits, carried on the combo itself. A property rather
+// than a lambda capture so that a reused combo needs no reconnection; see fill_statistic_row.
+constexpr const char* kScopeProperty = "netlab.stat_scope";
+constexpr const char* kStatNameProperty = "netlab.stat_name";
+
 QString exact(double v) { return QString::fromStdString(validate::format_exact(v)); }
 
 const char* mode_name(model::StatMode m) {
@@ -465,7 +470,18 @@ void RunDialog::document_changed(frame::ChangeScope scope) {
         refresh_command();
         return;
     }
-    if (scope == frame::ChangeScope::Reloaded) scenario_name_.clear();
+    if (scope == frame::ChangeScope::Reloaded) {
+        scenario_name_.clear();
+        // A different document, so everything cached is rubbish - the two caches that decide
+        // whether a widget needs rebuilding included. A new document whose objects answer to the
+        // SAME names is still a new document (ui-frame.md 3.1), and a cache that could not tell
+        // the two apart would leave the old one's rows on screen.
+        shown_statistics_.clear();
+        shown_statistics_scenario_.clear();
+        shown_targets_.clear();
+        shown_attrs_target_.clear();
+        shown_attrs_.clear();
+    }
     rebuild();
 }
 
@@ -520,40 +536,92 @@ void RunDialog::rebuild_fields() {
                 .arg(s->description.empty() ? QString()
                                             : QStringLiteral(" - %1").arg(QString::fromStdString(s->description))));
     }
-    const QString suggested = suggested_out_dir();
-    if (out_dir_->text().isEmpty() && !suggested.isEmpty()) out_dir_->setText(suggested);
+    // Only when there is nothing in the field. `suggested_out_dir` asks the filesystem whether
+    // each `run-NNN` is there, up to 999 of them, and this function is reached after every
+    // accepted edit: computing a suggestion that is then thrown away put a stat(2) - and after a
+    // few hundred runs of one scenario, hundreds of them - on the path of every keystroke.
+    if (out_dir_->text().isEmpty()) {
+        const QString suggested = suggested_out_dir();
+        if (!suggested.isEmpty()) out_dir_->setText(suggested);
+    }
     loading_ = false;
 }
 
-void RunDialog::rebuild_statistics() {
-    loading_ = true;
-    statistics_->clearContents();
-    const model::Scenario* s = current_scenario();
-    const int rows = s == nullptr ? 0 : static_cast<int>(s->statistics.size());
-    statistics_->setRowCount(rows);
-    for (int i = 0; i < rows; ++i) {
-        const model::StatSelection& sel = s->statistics[static_cast<std::size_t>(i)];
-        auto* on = new QTableWidgetItem;
+// One row of the statistic table, REUSING whatever is already in it.
+//
+// Nothing here is `new`ed if the row already has it, which is what lets `rebuild_statistics`
+// update the one row an edit touched instead of two thousand. The (scope, name) pair the mode
+// combo edits is a Qt PROPERTY of the combo rather than a lambda capture, for the same reason: a
+// row whose identity changes then needs its property set, not its connection remade.
+void RunDialog::fill_statistic_row(int row, const model::StatSelection& sel) {
+    const QString scope = QString::fromStdString(sel.scope);
+    const QString name = QString::fromStdString(sel.name);
+    QTableWidgetItem* on = statistics_->item(row, 0);
+    if (on == nullptr) {
+        on = new QTableWidgetItem;
         on->setFlags((on->flags() | Qt::ItemIsUserCheckable) & ~Qt::ItemIsEditable);
-        on->setCheckState(sel.enabled ? Qt::Checked : Qt::Unchecked);
-        // The row carries the (scope, name) pair the command addresses, because the row NUMBER
-        // is not an identity: a later edit can move it.
-        on->setData(kScopeRole, QString::fromStdString(sel.scope));
-        on->setData(kStatNameRole, QString::fromStdString(sel.name));
-        statistics_->setItem(i, 0, on);
-        statistics_->setItem(i, 1, read_only(QString::fromStdString(sel.scope)));
-        statistics_->setItem(i, 2, read_only(QString::fromStdString(sel.name)));
-        auto* mode = new QComboBox(statistics_);
-        for (const model::StatMode m : kModes) mode->addItem(QString::fromLatin1(mode_name(m)));
-        mode->setCurrentIndex(static_cast<int>(sel.mode));
-        const QString scope = QString::fromStdString(sel.scope);
-        const QString name = QString::fromStdString(sel.name);
-        connect(mode, &QComboBox::currentIndexChanged, this, [this, scope, name](int chosen) {
-            if (loading_) return;
-            on_statistic_mode_changed(scope, name, chosen);
-        });
-        statistics_->setCellWidget(i, 3, mode);
+        statistics_->setItem(row, 0, on);
     }
+    on->setCheckState(sel.enabled ? Qt::Checked : Qt::Unchecked);
+    // The row carries the (scope, name) pair the command addresses, because the row NUMBER
+    // is not an identity: a later edit can move it.
+    on->setData(kScopeRole, scope);
+    on->setData(kStatNameRole, name);
+    if (QTableWidgetItem* cell = statistics_->item(row, 1); cell != nullptr) {
+        cell->setText(scope);
+    } else {
+        statistics_->setItem(row, 1, read_only(scope));
+    }
+    if (QTableWidgetItem* cell = statistics_->item(row, 2); cell != nullptr) {
+        cell->setText(name);
+    } else {
+        statistics_->setItem(row, 2, read_only(name));
+    }
+    auto* mode = qobject_cast<QComboBox*>(statistics_->cellWidget(row, 3));
+    if (mode == nullptr) {
+        mode = new QComboBox(statistics_);
+        for (const model::StatMode m : kModes) mode->addItem(QString::fromLatin1(mode_name(m)));
+        connect(mode, &QComboBox::currentIndexChanged, this, [this, mode](int chosen) {
+            if (loading_) return;
+            on_statistic_mode_changed(mode->property(kScopeProperty).toString(),
+                                      mode->property(kStatNameProperty).toString(), chosen);
+        });
+        statistics_->setCellWidget(row, 3, mode);
+    }
+    mode->setProperty(kScopeProperty, scope);
+    mode->setProperty(kStatNameProperty, name);
+    mode->setCurrentIndex(static_cast<int>(sel.mode));
+}
+
+void RunDialog::rebuild_statistics() {
+    const model::Scenario* s = current_scenario();
+    const std::vector<model::StatSelection> want =
+        s == nullptr ? std::vector<model::StatSelection>() : s->statistics;
+    // NOT REBUILT WHEN IT WOULD COME OUT THE SAME. See the comment on `shown_statistics_`: this
+    // function is reached after every accepted edit to anything in the document, and a campus
+    // scenario's selection list is thousands of rows long.
+    if (shown_statistics_scenario_ == scenario_name_ && want == shown_statistics_ &&
+        statistics_->rowCount() == static_cast<int>(want.size())) {
+        return;
+    }
+    loading_ = true;
+    const int rows = static_cast<int>(want.size());
+    // A CELL WIDGET DOES NOT GO WITH ITS ROW. `QTableWidget::clearContents` and `setRowCount`
+    // take the ITEMS away and leave the cell widgets behind, so the old shape of this function -
+    // clear, then set a fresh combo box into every row - leaked one combo per row per rebuild.
+    // Measured: a hundred edit/undo/redo/reload cycles of a 200-selection document left 80000
+    // QComboBoxes and three gigabytes behind (tests/test_cost.cpp).
+    for (int i = rows; i < statistics_->rowCount(); ++i) statistics_->removeCellWidget(i, 3);
+    statistics_->setRowCount(rows);
+    const bool same_scenario = shown_statistics_scenario_ == scenario_name_;
+    for (int i = 0; i < rows; ++i) {
+        const std::size_t at = static_cast<std::size_t>(i);
+        const bool unchanged = same_scenario && at < shown_statistics_.size() &&
+                               shown_statistics_[at] == want[at] && statistics_->item(i, 0) != nullptr;
+        if (!unchanged) fill_statistic_row(i, want[at]);
+    }
+    shown_statistics_ = want;
+    shown_statistics_scenario_ = scenario_name_;
     loading_ = false;
 }
 
@@ -575,38 +643,99 @@ void RunDialog::rebuild_overrides() {
         overrides_->setItem(i, 2, read_only(value_text(o.value)));
     }
 
-    // The targets a new override can name: every node and every link of the document, by name.
-    const QString kept = override_target_->currentData().toString();
-    override_target_->clear();
+    loading_ = false;
+    rebuild_override_targets();
+    refresh_attributes();
+}
+
+// The targets a new override can name: every node and every link of the document, by name.
+//
+// On a campus model that is six thousand combo-box rows, and this function is reached after
+// every accepted edit, so it REFILLS NOTHING unless the document's objects have actually moved.
+// The comparison is against `shown_targets_`, which holds exactly the item data, and it does not
+// build a single string to make it: a per-edit scan of six thousand string compares is tens of
+// microseconds where six thousand `addItem` calls are tens of milliseconds.
+void RunDialog::rebuild_override_targets() {
     const model::Model& m = host_.model();
+    const auto matches = [](const std::string& key, char tag, const std::string& name) {
+        return key.size() == name.size() + 2 && key[0] == tag && key[1] == ':' &&
+               key.compare(2, name.size(), name) == 0;
+    };
+    bool same = shown_targets_.size() == m.nodes.size() + m.links.size();
+    std::size_t at = 0;
     for (const model::Node& n : m.nodes) {
-        override_target_->addItem(QStringLiteral("node %1").arg(QString::fromStdString(n.name)),
-                                  QStringLiteral("n:%1").arg(QString::fromStdString(n.name)));
+        if (!same) break;
+        same = matches(shown_targets_[at++], 'n', n.name);
     }
     for (const model::Link& l : m.links) {
+        if (!same) break;
+        same = matches(shown_targets_[at++], 'l', l.name);
+    }
+    if (same) return;
+
+    loading_ = true;
+    const QString kept = override_target_->currentData().toString();
+    override_target_->clear();
+    shown_targets_.clear();
+    shown_targets_.reserve(m.nodes.size() + m.links.size());
+    for (const model::Node& n : m.nodes) {
+        shown_targets_.push_back("n:" + n.name);
+        override_target_->addItem(QStringLiteral("node %1").arg(QString::fromStdString(n.name)),
+                                  QString::fromStdString(shown_targets_.back()));
+    }
+    for (const model::Link& l : m.links) {
+        shown_targets_.push_back("l:" + l.name);
         override_target_->addItem(QStringLiteral("link %1").arg(QString::fromStdString(l.name)),
-                                  QStringLiteral("l:%1").arg(QString::fromStdString(l.name)));
+                                  QString::fromStdString(shown_targets_.back()));
     }
     const int index = override_target_->findData(kept);
     if (index >= 0) override_target_->setCurrentIndex(index);
     loading_ = false;
-    refresh_attributes();
 }
 
 void RunDialog::refresh_attributes() {
+    const QString target = override_target_->currentData().toString();
+    const std::vector<model::AttrDef>* defs = nullptr;
+    if (target.size() >= 2) {
+        const model::TargetKind kind =
+            target.at(0) == QLatin1Char('n') ? model::TargetKind::Node : model::TargetKind::Link;
+        defs = attrs_of(host_.model(), kind, target.mid(2).toStdString());
+    }
+    // THE SAME RULE AS THE TARGET LIST, for the dimension nobody expects: the number of
+    // ATTRIBUTES a node model declares. A schema with a couple of thousand promoted tunables -
+    // which is an ordinary size for a node model of a real device - is a couple of thousand
+    // combo rows, and this is reached after every accepted edit to anything in the document.
+    // Measured at 1600 attributes: 5.2 ms per edit refilled, a scan of the names when not.
+    const std::string key = target.toStdString();
+    bool same = key == shown_attrs_target_;
+    if (same) {
+        std::size_t at = 0;
+        const std::size_t have = shown_attrs_.size();
+        if (defs != nullptr) {
+            for (const model::AttrDef& d : *defs) {
+                if (!overridable(d)) continue;
+                if (at >= have || shown_attrs_[at] != d.name) {
+                    same = false;
+                    break;
+                }
+                ++at;
+            }
+        }
+        if (same && at != have) same = false;
+    }
+    if (same) return;
+
     const QString kept = override_attr_->currentData().toString();
     override_attr_->clear();
-    const QString target = override_target_->currentData().toString();
-    if (target.size() < 2) return;
-    const model::TargetKind kind =
-        target.at(0) == QLatin1Char('n') ? model::TargetKind::Node : model::TargetKind::Link;
-    const std::vector<model::AttrDef>* defs = attrs_of(host_.model(), kind, target.mid(2).toStdString());
+    shown_attrs_.clear();
+    shown_attrs_target_ = key;
     if (defs == nullptr) return;
     for (const model::AttrDef& d : *defs) {
         if (!overridable(d)) continue;
         QString label = QString::fromStdString(d.name);
         if (!d.units.empty()) label += QStringLiteral(" (%1)").arg(QString::fromStdString(d.units));
         override_attr_->addItem(label, QString::fromStdString(d.name));
+        shown_attrs_.push_back(d.name);
     }
     const int index = override_attr_->findData(kept);
     if (index >= 0) override_attr_->setCurrentIndex(index);

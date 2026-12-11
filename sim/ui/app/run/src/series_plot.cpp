@@ -38,19 +38,16 @@ void SeriesPlot::set_series(const std::vector<validate::Sample>* samples, QStrin
     samples_ = samples;
     label_ = std::move(label);
     columns_.clear();
-    built_for_size_ = 0;
     built_for_columns_ = 0;
-    non_finite_ = 0;
-    have_range_ = false;
     v_lo_ = v_hi_ = t_lo_s_ = t_hi_s_ = 0;
-    if (samples_ != nullptr) rebuild(std::max(1, static_cast<int>(width() - kMarginLeft - kMarginRight)));
+    rebuild_buckets();
     update();
 }
 
-void SeriesPlot::rebuild(int columns) {
-    columns = std::max(1, columns);
-    columns_.assign(static_cast<std::size_t>(columns), Column{});
-    built_for_columns_ = columns;
+void SeriesPlot::rebuild_buckets() {
+    buckets_.assign(kEnvelopeBuckets, Column{});
+    columns_.clear();
+    built_for_columns_ = 0;
     built_for_size_ = samples_ == nullptr ? 0 : samples_->size();
     non_finite_ = 0;
     have_range_ = false;
@@ -82,19 +79,41 @@ void SeriesPlot::rebuild(int columns) {
     const double span = static_cast<double>(t_hi.ps() - t_lo.ps());
     for (const validate::Sample& s : *samples_) {
         if (!std::isfinite(s.value)) continue;
-        std::size_t c = 0;
+        std::size_t b = 0;
         if (span > 0) {
             const double f = static_cast<double>(s.time.ps() - t_lo.ps()) / span;
-            c = static_cast<std::size_t>(f * static_cast<double>(columns - 1) + 0.5);
-            c = std::min(c, columns_.size() - 1);
+            b = static_cast<std::size_t>(f * static_cast<double>(buckets_.size() - 1) + 0.5);
+            b = std::min(b, buckets_.size() - 1);
         }
+        Column& bucket = buckets_[b];
+        if (!bucket.used) {
+            bucket.used = true;
+            bucket.lo = bucket.hi = s.value;
+        } else {
+            bucket.lo = std::min(bucket.lo, s.value);
+            bucket.hi = std::max(bucket.hi, s.value);
+        }
+    }
+}
+
+void SeriesPlot::project(int columns) {
+    columns = std::max(1, columns);
+    columns_.assign(static_cast<std::size_t>(columns), Column{});
+    built_for_columns_ = columns;
+    if (buckets_.size() < 2) return;
+    for (std::size_t b = 0; b < buckets_.size(); ++b) {
+        if (!buckets_[b].used) continue;
+        const double f = static_cast<double>(b) / static_cast<double>(buckets_.size() - 1);
+        std::size_t c = static_cast<std::size_t>(f * static_cast<double>(columns - 1) + 0.5);
+        c = std::min(c, columns_.size() - 1);
         Column& col = columns_[c];
         if (!col.used) {
             col.used = true;
-            col.lo = col.hi = s.value;
+            col.lo = buckets_[b].lo;
+            col.hi = buckets_[b].hi;
         } else {
-            col.lo = std::min(col.lo, s.value);
-            col.hi = std::max(col.hi, s.value);
+            col.lo = std::min(col.lo, buckets_[b].lo);
+            col.hi = std::max(col.hi, buckets_[b].hi);
         }
     }
 }
@@ -129,7 +148,11 @@ void SeriesPlot::paintEvent(QPaintEvent* event) {
         return;
     }
     const int columns = static_cast<int>(box.width());
-    if (built_for_columns_ != columns || built_for_size_ != samples_->size()) rebuild(columns);
+    // A series that changed under the widget is a bug in the caller (set_series(nullptr) first),
+    // but it is checked rather than assumed, and it is the only thing that costs a pass over the
+    // samples. A width change costs a re-projection of the buckets and nothing more.
+    if (built_for_size_ != samples_->size()) rebuild_buckets();
+    if (built_for_columns_ != columns) project(columns);
     if (!have_range_) {
         p.drawText(box, Qt::AlignCenter, QStringLiteral("no finite sample to draw"));
         return;
