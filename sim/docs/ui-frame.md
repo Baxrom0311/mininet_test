@@ -287,7 +287,7 @@ equivalent for the frame's own code.
 
 `netlab_ui_frame_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
 first widget), `QT_QPA_PLATFORM=offscreen` set on the ctest test and defaulted in the binary.
-**15 test cases, 226 assertions**, measured by running the binary.
+**16 test cases, 238 assertions**, measured by running the binary.
 
 They drive the frame the way a user does - find the `QAction`, trigger it, look at what the
 document and the widgets then say - rather than calling internal helpers:
@@ -307,7 +307,10 @@ document and the widgets then say - rather than calling internal helpers:
   and a list element's field editing through their root with the siblings intact; list append and
   remove, including that an appended compound element is one the validator accepts; range
   clamping; non-numeric text; a missing target and a target kind with no interface; and a schema
-  nested 60 deep bounded at 32 rows.
+  nested 60 deep bounded at 32 rows; and a LINK target, whose attributes come from the link
+  model rather than the node model and whose command carries the other `SetAttr::Target` - with
+  the node of the same name-space checked to be untouched, because a target mix-up would
+  otherwise pass every other assertion.
 
 The host in the inspector's tests is eleven lines of test code, which is the point of
 `DocumentHost` being three functions wide and Qt-free: the sheet is exercised with no window, no
