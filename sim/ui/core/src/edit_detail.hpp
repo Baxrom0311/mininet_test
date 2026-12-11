@@ -39,7 +39,10 @@ std::size_t index_of(const std::vector<T>& v, std::string_view name) {
 
 // A name has to survive a round trip through the file format, so the format's own limits are
 // the ones checked here rather than limits of this layer's choosing: not empty, not longer than
-// `kMaxNameLength`, no control characters (the validator rejects those in `check_name`).
+// `kMaxNameLength`, no control characters - the first three things the validator's own
+// `check_name` requires. Its fourth, that the name is valid UTF-8, is NOT checked here: a
+// malformed name from a text field is reported by the document's continuous validation like any
+// other invalid state, rather than making a keystroke disappear.
 inline EditError check_name(std::string_view n) {
     if (n.empty() || n.size() > model::kMaxNameLength) return EditError::NameInvalid;
     for (char ch : n) {

@@ -61,7 +61,7 @@ Two invariants, and the tests are written against both:
 |---|---|
 | `NoSuchObject` | the object named is not in the model |
 | `NameInUse` | a sibling of the same kind already has that name |
-| `NameInvalid` | empty, too long, or carrying a control character — the format's own `check_name` |
+| `NameInvalid` | empty, longer than `kMaxNameLength`, or carrying a control character — three of the four things the validator's `check_name` requires. The fourth, valid UTF-8, is left to the document's validation rather than made to swallow a keystroke |
 | `EndpointInvalid` | a link whose endpoints are the same object |
 | `WouldCycle` | a subnet inside itself; a packet format that would contain itself |
 | `IndexOutOfRange` | a stream index or a list position outside what the object has |
