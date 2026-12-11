@@ -131,3 +131,27 @@ TEST_CASE("the document is allowed to be invalid while it is being built", "[ui]
     CHECK(doc.validity().valid);
     CHECK(doc.validity().message.empty());
 }
+
+TEST_CASE("the selection never names an object the document no longer holds", "[ui][document]") {
+    // A selection is not an edit and goes on no undo stack - but it has to follow the model, or
+    // a property sheet shows a deleted node and the delete command reports `NoSuchObject` for
+    // something the user can see highlighted.
+    ui::Document doc(two_nodes());
+    doc.selection().add(ui::ObjectRef{ui::ObjectKind::Node, "a"});
+    doc.selection().add(ui::ObjectRef{ui::ObjectKind::Node, "b"});
+    CHECK(doc.selection().size() == 2);
+
+    REQUIRE(doc.run(std::make_unique<ui::DeleteNode>("b")) == EditError::Ok);
+    CHECK(doc.selection().size() == 1);
+    CHECK(doc.selection().contains(ui::ObjectRef{ui::ObjectKind::Node, "a"}));
+
+    // An undo brings the node back, but not the selection: what was selected before the delete
+    // is not something the document remembers, and inventing it would be guessing.
+    REQUIRE(doc.undo());
+    CHECK(doc.selection().size() == 1);
+    CHECK(doc.selection().add(ui::ObjectRef{ui::ObjectKind::Node, "b"}));
+
+    // A redo of the delete prunes it again.
+    REQUIRE(doc.redo());
+    CHECK(doc.selection().size() == 1);
+}

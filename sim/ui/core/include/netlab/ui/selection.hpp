@@ -1,0 +1,148 @@
+// What is selected, and what is under the pointer.
+//
+// This is geometry over the MODEL, not over a scene graph, and that is the whole reason it lives
+// here rather than in the canvas: a headless test can ask "what is at (120, 40) in the subnet
+// `campus`?" and get an answer, so the rule that decides whether a click lands on a node or on
+// the link that ends at it is tested in the same suite as the rest of the tree. `Subnet`, `Node`
+// and `Link` already carry `x` and `y`, so a position is a model fact and there is nothing for a
+// view to own.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "netlab/model/model.hpp"
+
+namespace netlab::ui {
+
+enum class ObjectKind : std::uint8_t { Node = 0, Link, Subnet };
+
+const char* describe(ObjectKind k);
+
+// A reference to one object of the document, by kind and name. Names are unique per kind in a
+// `.nlm` - the validator insists on it - so this is a stable identity, and unlike a pointer or
+// an index it survives an edit to another part of the list.
+struct ObjectRef {
+    ObjectKind kind = ObjectKind::Node;
+    std::string name;
+
+    bool operator==(const ObjectRef&) const = default;
+    // Ordering is (kind, name), which is what makes every list this header produces independent
+    // of the order the model happens to hold its objects in.
+    auto operator<=>(const ObjectRef&) const = default;
+};
+
+// A set of object references, kept sorted so that two selections built by different routes
+// compare equal and a view's rendering order never depends on click order.
+class Selection {
+public:
+    bool add(const ObjectRef& r);     // false when it was already there
+    bool remove(const ObjectRef& r);  // false when it was not there
+    bool toggle(const ObjectRef& r);  // true when the object is selected afterwards
+    void clear() { refs_.clear(); }
+    bool contains(const ObjectRef& r) const;
+
+    bool empty() const { return refs_.empty(); }
+    std::size_t size() const { return refs_.size(); }
+    const std::vector<ObjectRef>& refs() const { return refs_; }
+    // The single selected object, or nothing when zero or several are selected - which is the
+    // question a property sheet asks.
+    std::optional<ObjectRef> single() const;
+    std::vector<std::string> names(ObjectKind kind) const;
+
+    // Drops every reference to an object the model no longer holds. The document calls this
+    // after every edit, so a selection never names something that is not there: the alternative
+    // is a property sheet that shows a deleted node and a delete command that reports
+    // `NoSuchObject` for something the user can see highlighted.
+    std::size_t prune(const model::Model& m);
+
+    bool operator==(const Selection&) const = default;
+
+private:
+    std::vector<ObjectRef> refs_;
+};
+
+// --- geometry ------------------------------------------------------------------------------
+
+struct Point {
+    double x = 0.0;
+    double y = 0.0;
+    bool operator==(const Point&) const = default;
+};
+
+// An axis-aligned rectangle. `normalized()` is what a rubber band needs: a drag that ends above
+// and to the left of where it started is the same rectangle as one that ends below and to the
+// right.
+struct Rect {
+    double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+    Rect normalized() const;
+    bool contains(Point p) const;
+    bool operator==(const Rect&) const = default;
+};
+
+// How big a target is, in MODEL units.
+//
+// The numbers are the model-space size of a comfortable pointer target at 1:1 zoom, and the
+// reason they differ is what they are targets FOR:
+//
+//  * `node_radius` 12: a node is drawn as an icon about 24 units across, so half of that is the
+//    icon itself. A click inside the icon is a click on the node, which needs no tolerance added
+//    to it.
+//  * `link_tolerance` 4: a link is a line one or two units wide, which is far too thin to hit,
+//    so it needs real slack. It is deliberately SMALLER than `node_radius`: every link ends at a
+//    node, so a tolerance as wide as the icon would let a link steal the clicks meant for the
+//    node it is attached to - and the node is what a user clicks a hundred times more often.
+//  * `subnet_radius` 16: a subnet is drawn larger than a node because it stands for a whole
+//    network inside it.
+//
+// A view that is zoomed in or out passes these divided by its scale, so the target stays the
+// same size in pixels; nothing in this header assumes a zoom of 1.
+struct HitParams {
+    double node_radius = 12.0;
+    double link_tolerance = 4.0;
+    double subnet_radius = 16.0;
+    bool operator==(const HitParams&) const = default;
+};
+
+// Which object of `scope` a given node is DRAWN as. A canvas shows one subnet at a time:
+//   * a node whose subnet is `scope` is drawn as itself;
+//   * a node deeper down is drawn as the subnet of `scope` that contains it - a user sees the
+//     subnet icon, so that is what a link to the node attaches to;
+//   * a node outside `scope` entirely is not drawn, and this returns nothing.
+std::optional<ObjectRef> representative_in(const model::Model& m, const std::string& scope,
+                                           const std::string& node);
+
+// The objects drawn in `scope`: the nodes whose subnet is `scope`, the subnets whose parent is
+// `scope`, and the links whose two endpoints are drawn as DIFFERENT objects of `scope`. A link
+// between two nodes of the same child subnet is internal to that subnet and is not drawn here -
+// it is drawn when the user descends into it.
+std::vector<ObjectRef> objects_of_scope(const model::Model& m, const std::string& scope);
+
+// Where an object is drawn. Nothing for an object that is not in the model.
+std::optional<Point> position_of(const model::Model& m, const ObjectRef& r);
+
+// What is at `p`, topmost first. The order is nodes, then subnets, then links, and it is a
+// precedence rule rather than a drawing order: a point object that the pointer is inside beats a
+// line that merely passes nearby, and a link is the thing a user is least likely to be aiming at
+// when something else is under the pointer as well.
+std::vector<ObjectRef> hit_test_all(const model::Model& m, const std::string& scope, Point p,
+                                    const HitParams& params = {});
+
+// The topmost object at `p`, which is what a click selects.
+std::optional<ObjectRef> hit_test(const model::Model& m, const std::string& scope, Point p,
+                                  const HitParams& params = {});
+
+// What a rubber band encloses: every node and subnet of `scope` whose position is inside `r`,
+// and every link of `scope` whose BOTH endpoints are inside it. Requiring both ends is the rule
+// that makes a band select a sub-network rather than every wire that happens to cross it.
+std::vector<ObjectRef> objects_in(const model::Model& m, const std::string& scope, const Rect& r);
+
+// The squared distance from `p` to the segment a-b. Exposed because the link hit test is the one
+// piece of geometry here a view may want to reuse (for example to draw the hit area it would
+// have tested), and because a test that checks the rule should be able to check the arithmetic.
+double distance_to_segment(Point p, Point a, Point b);
+
+}  // namespace netlab::ui

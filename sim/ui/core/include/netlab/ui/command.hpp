@@ -25,6 +25,10 @@ enum class EditError : std::uint8_t {
     EndpointInvalid,  // a link whose endpoints are the same object, or are not nodes
     WouldCycle,       // a subnet moved inside itself or one of its own descendants
     IndexOutOfRange,  // a stream index or list position outside what the object has
+    KindInvalid,      // this kind of module or field cannot do what the edit asks of it
+    InUse,            // something else still refers to it, and the edit would leave that dangling
+    ValueInvalid,     // a width, a duration or a seed outside what the format can carry
+    DuplicateDefault, // a state may have only one default transition out of it
 };
 
 const char* describe(EditError e);

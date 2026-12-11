@@ -11,6 +11,7 @@
 #include "netlab/model/io.hpp"
 #include "netlab/model/model.hpp"
 #include "netlab/ui/command.hpp"
+#include "netlab/ui/selection.hpp"
 
 namespace netlab::ui {
 
@@ -36,6 +37,16 @@ public:
     const std::string& path() const { return path_; }
     bool modified() const { return modified_; }
     const Validity& validity() const { return validity_; }
+
+    // What is selected. A selection is not an edit - it goes on no undo stack, because undoing
+    // a click is not something a user asks for - so a view changes it directly. What the
+    // document guarantees is the other half: after every command, undo and redo, the selection
+    // is pruned of objects the model no longer holds, so nothing can stay selected that is not
+    // there. `prune_selection` is called for you; it is public because a view that rebuilds the
+    // model some other way (a reload) wants it too.
+    const Selection& selection() const { return selection_; }
+    Selection& selection() { return selection_; }
+    std::size_t prune_selection() { return selection_.prune(model_); }
 
     // Applies `c`. On success the command joins the undo stack, the redo stack is discarded, the
     // document is marked modified and validity is recomputed. On failure NOTHING changes - not
@@ -68,6 +79,7 @@ private:
     std::string path_;
     bool modified_ = false;
     Validity validity_;
+    Selection selection_;
     std::vector<CommandPtr> done_;
     std::vector<CommandPtr> undone_;
     // How many commands deep the stack was when the document was last saved. `-1` means the
