@@ -485,12 +485,16 @@ operating point, which this case's parameters deliberately do not reach.
 * Node failure / recovery (`node_failed`) is carried in `TransmissionData` but never set.
 * Packet ids use a 16-bit stream number = node index mod 65536; networks with more nodes may
   issue duplicate packet ids (the packet module's limit).
-* Bus link `throughput` counts every transmission once (at the transmitter), not once per tap.
 * Radio receptions whose channel match is `Noise` are kept only as interference; they are not
   counted in receiver throughput or loss statistics.
-* Link `throughput` (both for ptp directions and buses) is recorded at the transmitter when a
-  transmission ends, i.e. it is the offered load of that direction; the *receiver channel*
-  throughput follows the kernel definition (accepted packets only).
+* Link `throughput` is no longer one rule for both link kinds, because the reference's is not
+  either - see issues N-V1 and E-V9 above, both fixed. A point-to-point direction's is the
+  TRANSMITTER's, written as a held level from the first bit of a transmission and returned to
+  zero when the transmitter goes idle. A bus's is the union over the medium's RECEIVERS of
+  accepted receptions, which makes it agree with the `loss` written beside it; with two receivers
+  tapped onto one bus an accepted packet is therefore counted twice, which is inherited with the
+  definition. The *receiver channel* throughput follows the kernel definition (accepted packets
+  only) as it always did.
 * Floating-point bit identity holds across thread counts and partitionings on one platform.
   The radio path (Friis `pow`, `log10` for SNR, `exp`/`log` curve interpolation, `erfc`/`exp`/
   `pow` when the textbook modulation tables are generated at start-up) and the binomial sampler

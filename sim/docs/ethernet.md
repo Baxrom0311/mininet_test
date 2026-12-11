@@ -1064,7 +1064,7 @@ the same timestamp, in `eth_defer_v2` / `EthernetMac`'s DEF_WAIT handling - is i
 and "nothing needs to change in the medium" is now measured rather than argued.
 `sim/validation/cases/aloha-bus-collisions.md` section 9 is the long form.
 
-### Issue E-V9 (open, OURS): our bus LINK throughput counts transmissions, theirs counts accepted receptions
+### Issue E-V9 (FIXED 2026-12-11, was OURS): our bus LINK throughput counted transmissions, theirs counts accepted receptions
 
 Found by `aloha-bus-collisions` while its statistics were being identified (2026-12-10). It is a
 difference in *what a statistic counts*, not in any modelled behaviour, and it is invisible on a
@@ -1088,6 +1088,34 @@ Measured on the ALOHA scenario, 120 transmit-only stations and one receive-only 
 At `G = 1` that is a factor of 7.3. On a medium where nothing is ever lost the two definitions
 coincide exactly, which is why `eth-coax-bus-csmacd` and `eth-switched-lan` agree on their link
 numbers to the bit, and why this went unnoticed until a case was built in which most packets die.
+
+**Fixed.** A bus link's `thr_bits` and `thr_pkts` are now written on the accepted-reception path
+beside `r.lst->loss`, and the bus case is excluded from the transmitter-side link writes, so the
+link's two statistics finally share one denominator - which is what the issue was: not that
+either write site was wrong on its own, but that one link object published two statistics counted
+over different things.
+
+The module now carries the reference's TWO definitions rather than averaging them into one rule.
+A point-to-point direction's throughput stays the transmitter's, written as a held level from the
+first bit (issue N-V1 measured that directly: an accepted reception would land a transmission
+time later, and it does not). A bus's is the union over the medium's receivers of accepted
+receptions.
+
+The isolation test that PINNED the defect now asserts the agreement, and it checks the
+reference's own fact rather than a number of ours: the link series and the receiver series must
+be identical in both count and sum, for packets and for bits. That is stronger than any single
+figure, because it fails if either series moves without the other.
+
+One consequence is inherited with the definition and is written down here rather than discovered
+later: with two receivers tapped onto one bus, an accepted packet is counted TWICE, because the
+statistic is a union over receivers. A single-receiver scenario is the only one in which the two
+sides can be compared at all.
+
+All eleven validation cases were re-run after the fix: 145 pass, 0 fail, 4 inconclusive -
+unchanged. Worth stating plainly: that run does not confirm the new definition, because no
+shipped case compares a bus link's throughput against the reference. It confirms the fix broke
+nothing; the evidence for the definition is the measurement above and the test that now requires
+the same identity of ours.
 
 Two consequences worth stating:
 

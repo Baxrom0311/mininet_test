@@ -3098,12 +3098,13 @@ once per reception, so one link object publishes two statistics with two differe
 the reference side the link's throughput series was sample-for-sample identical to the monitor
 receiver's, i.e. it counts accepted receptions. The factor is 1.64x, 2.70x and 7.27x at the three
 loads and exactly 1.00 on a lossless medium, which is why the two uncontended bus cases never saw
-it. It is **open and unfixed**: the fix belongs to the netmodel module. No comparison of this case
-runs through the link - all twelve numbers come off the receiver channel, and the case's own test
-checks that they do - and no other shipped case compares a bus link's throughput on a lossy medium,
-so the issue today has no wrong number in any verdict. A three-station arithmetic isolation test
-pins the current behaviour (the link reads 750 where the receiver reads 250), so it cannot be closed
-by accident.
+it. **FIXED on 2026-12-11** in the netmodel module: a bus link's throughput is now written on the
+accepted-reception path beside the loss it is published next to, so the two share one denominator.
+No comparison of this case ever ran through the link - all twelve numbers come off the receiver
+channel, and the case's own test checks that they do - so the fix moved no verdict, and all eleven
+cases still read 145 pass, 0 fail, 4 inconclusive. The isolation test that pinned the defect (the
+link read 750 where the receiver read 250) now asserts the agreement instead, requiring the two
+series to be identical in count and in sum, for packets and for bits.
 
 ### Cost
 
