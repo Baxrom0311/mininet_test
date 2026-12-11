@@ -482,7 +482,15 @@ no Qt Charts.
     `ui::RenameNode` already rewrites both of those lists, so the asymmetry is an oversight
     rather than a decision; the fix belongs in `sim/ui/core` beside the rename, where it is
     testable without Qt. `tests/test_editor_contract.cpp` pins today's behaviour, undo included.
-14. **A failed redo is not announced.** `ui::Document::redo` drops a command whose `apply` fails
+14. **An assignment the schema does not know cannot be seen or removed.** The sheet's rows come
+    from the node or link model's `attributes`, so an entry in an object's `attrs` that names no
+    attribute of its model has no row. The document is invalid and the status area names the
+    object (`object_at_path` resolves `nodes[0].attrs[0].name` to the node), but there is no row
+    to look at and no way to clear it: `ui::ClearAttr` exists in the command set and nothing in
+    the frame submits one. A document in that state is repairable only by undo. Showing the
+    strays as read-only rows with a clear action is the obvious answer and wants a decision about
+    how they should look before it is written.
+15. **A failed redo is not announced.** `ui::Document::redo` drops a command whose `apply` fails
     rather than putting it back, and `FrameHost::redo` announces nothing when it returns false,
     so the Edit menu would keep a Redo item for a command that is no longer there. It needs the
     model to have moved underneath the stack to happen at all, which nothing in the frame can
