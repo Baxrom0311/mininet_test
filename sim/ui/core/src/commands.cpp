@@ -133,10 +133,10 @@ EditError DeleteNode::apply(Model& m) {
     }
     m.nodes.erase(m.nodes.begin() + static_cast<std::ptrdiff_t>(node_index_));
 
-    // The node AND the links that went with it: an override naming either of them is an
-    // override of something the model no longer holds, which the validator refuses outright.
-    // The node model's own attribute is gone with the node, so there is nothing left for the
-    // override to apply to and nothing for a user to repair it against.
+    // The node AND the links that went with it: an override naming either of them now names
+    // something the model does not hold, which the validator refuses outright. There is no
+    // instance left for the override to apply to, so there is nothing a user could repair it
+    // against either - the only honest thing is to take it and give it back on revert.
     std::vector<OverrideTarget> targets{{model::TargetKind::Node, name_}};
     for (const auto& [index, link] : links_) {
         targets.emplace_back(model::TargetKind::Link, link.name);
