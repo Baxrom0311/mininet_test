@@ -399,7 +399,7 @@ reductions the case compares, and both are recorded here rather than fixed, whic
 same family of difference was handled on the Ethernet side (issues E-V5, E-V7 and E-V8 in
 `sim/docs/ethernet.md`).
 
-### Issue N-V1 (open, OURS): a link direction's `throughput` is one impulse at the END of a transmission, theirs is a held level that starts at the BEGINNING
+### Issue N-V1 (FIXED 2026-12-11, was OURS): a link direction's `throughput` was one impulse at the END of a transmission; theirs is a held level that starts at the BEGINNING
 
 MEASURED, both sides over the same 100.005 s run of the same operating point:
 
@@ -430,11 +430,32 @@ consequences, in order of how much they matter:
    internal: `Network::Impl::tx_begin` records `util` and `busy` and `Network::Impl::tx_end`
    records `thr_bits` and `thr_pkts`.
 
-A fix is four lines (move the two throughput writes to `tx_begin` and add the trailing zero in
-`tx_end`), and it is deliberately not made on the branch that found it: the write instant of a
-statistic is observable behaviour, the project's standing treatment of this family is to record it
-rather than to adjust a model while a comparison is being written, and no case can currently see
-the difference.
+**Fixed on 2026-12-11.** `thr_bits` and `thr_pkts` are now written in `start_tx`, at the first
+bit, and returned to zero in `tx_end` when the transmitter goes idle - the same shape as the
+`util` and `busy` writes beside them, which already had it. The fix was deliberately NOT made on
+the branch that found it: the write instant of a statistic is observable behaviour, and this
+project does not adjust a model while a comparison against it is being written.
+
+What the fix is worth, measured the same day on the same seed (1415) of the same case:
+
+| | before | after | reference |
+|---|---|---|---|
+| samples in the series | 10000 | **20000** | 20002 |
+| shape | `1000` at `k*10 ms + 1 ms` | `1000` at `k*10 ms`, `0` at `k*10 ms + 1 ms` | the same |
+| in-window `count`, `mean` | not comparable | comparable | 18000, 500 |
+| `sum`, `sum/time` | identical | identical | identical |
+
+`ptp-link-throughput-delay` still reads 7 pass, 0 fail, which is the expected result and not a
+weak one: the case compares `sum` and `sum-per-time` precisely BECAUSE those two were invariant
+under this defect, so a fix that changed them would have been a fix that broke something.
+
+**The two rows still missing, and they are not this issue.** 20000 against the reference's 20002:
+one sample at `t = 0` with value 0, and one terminator row at `t = duration`. Those belong to the
+same family as issue E-V8 in `sim/docs/ethernet.md` - what a statistic writes at the very start
+and the very end of a run - and they affect every statistic this module registers, not only
+throughput. Fixing them here alone would be guessing at a rule; it wants the measurement E-V8's
+fix was given. Until then every comparison this project makes uses a half-open window that
+excludes both instants, so neither row is inside a compared number.
 
 ### Issue N-V2 (open, OURS): `point-to-point.queuing delay (sec)` is the waiting time for us and the waiting time plus the service time for them
 

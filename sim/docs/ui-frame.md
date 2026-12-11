@@ -1,0 +1,282 @@
+# The application frame, and the contract an editor is written against
+
+Status: built and tested, 2026-12-11, branch `sim/ui-frame`. Directory `sim/ui/app/frame`,
+library `netlab_ui_frame`, executable `netlab-studio`, tests `netlab_ui_frame_tests`
+(headless, `QT_QPA_PLATFORM=offscreen`).
+
+This document is written for the author of the next editor. Sections 1 to 4 are the contract: if
+you are writing the project, node, process, packet-format, scenario or results editor, you should
+be able to work from them without reading the frame's source. Section 8 is the honest list of
+what is not done.
+
+The layering is `sim/docs/spec-ui.md` section 2 and is not negotiable here: `sim/ui/core` is
+Qt-free and holds the rules, `sim/ui/app` is Qt 6 Widgets, and nothing under `sim/modules/` ever
+sees either. The whole tree configures, builds and passes its tests with Qt absent
+(`-DNETLAB_BUILD_UI=OFF`, the default).
+
+## 1. What the frame owns, and what an editor owns
+
+| the frame owns | an editor owns |
+|---|---|
+| the window, the menu bar, the tab bar, the status area | one view, one tab, one directory |
+| the open document and its path | nothing about files: an editor never learns where one is |
+| the undo history: `Edit > Undo` and `Edit > Redo` | nothing about history: an editor never calls undo |
+| continuous validation and its read-out | highlighting its own objects from `host().validity()` |
+| the attribute inspector (section 4) | asking the inspector for nothing: it is driven by selection |
+| `File` new / open / save / save-as, and the modified flag on close | reacting to `document_changed` |
+| which editor's actions are in the menu bar | supplying those actions and owning them |
+
+The rule behind the table: the frame owns everything that is true of the *document*, and an
+editor owns everything that is true of its *view*. An editor that finds itself wanting to know
+the file's name, or to save, or to undo, is about to duplicate something the frame already does
+once for all of them.
+
+## 2. `DocumentHost`: an editor's whole access to the document
+
+`netlab/ui/frame/host.hpp`. Three functions, no Qt:
+
+```c++
+class DocumentHost {
+public:
+    virtual const model::Model& model() const = 0;   // read it
+    virtual const ui::Validity& validity() const = 0; // what the validator says right now
+    virtual EditError submit(CommandPtr command) = 0; // the only way to change anything
+};
+```
+
+There is no non-const `model::Model&` anywhere an editor can reach, and no way to get at the
+`ui::Document` behind the host. "An editor must not mutate the model" is therefore not a rule an
+author has to remember; it is a thing the types do not let them write. This is the one piece of
+the frame's API that must not be relaxed - if a later editor needs an edit the command set cannot
+express, the answer is a new command in `sim/ui/core`, where what an edit DOES is testable
+without a widget, never a back door here.
+
+`submit` returns `EditError::Ok`, or why the edit did not happen; on anything else the model is
+exactly as it was and **no notification is sent**, so a view must report a refused edit from the
+return value rather than wait to be told.
+
+Two guarantees worth relying on:
+
+- the `model::Model&` **reference** is stable for the host's lifetime, `File > Open` included, so
+  an editor may hold it;
+- the model it refers to is **not** stable, so an editor may hold nothing *inside* it - no
+  pointer, no iterator, no index - across a `ChangeScope::Reloaded`.
+
+### 2.1 Hold names, not indices or pointers
+
+A `Selection` (`netlab/ui/frame/selection.hpp`) is a kind plus an object name, plus a container
+name for an object that lives inside a model (a module, a state, a packet field). It is named and
+not pointed at for a reason an editor author will otherwise discover the hard way: an index into
+`Model::nodes` stops meaning what it meant the moment a command deletes an earlier node, and a
+pointer into the model dangles after an open. A name is what the model itself uses to refer to
+objects (`Link::a`, `Override::target`, `StatSelection::scope`), it survives every edit that does
+not rename the object, and a rename is a command that rewrites the references.
+
+## 3. `Editor`: what you implement
+
+`netlab/ui/frame/editor.hpp`. A `QWidget` subclass. One class, one directory
+`sim/ui/app/<yours>`, one library `netlab_ui_<yours>`; `sim/ui/app/CMakeLists.txt` globs your
+directory, so adding an editor needs **no edit to a shared file**.
+
+| member | you | notes |
+|---|---|---|
+| `QString tab_title() const` | must | called often; keep it cheap |
+| `void document_changed(ChangeScope)` | must | see 3.1 |
+| `QList<QAction*> menu_actions() const` | may | the actions to put in the menu bar while your tab is current; you own them, parent them to yourself |
+| `QString menu_title() const` | may | defaults to `tab_title()` |
+| `report_selection(const Selection&)` | protected, call it | emits `selection_changed` only when the selection really changed |
+| `host()`, `model()`, `submit()` | protected, use them | section 2 |
+| `selection()` | the frame reads it | your editor's current selection; the frame adopts it when your tab becomes current |
+
+### 3.1 `document_changed`, and the one rule that keeps it cheap
+
+```c++
+enum class ChangeScope { Edited, Reloaded, Metadata };
+```
+
+- `Edited` - one command was applied, undone or redone. **The model is the same model**: the
+  names you cached still mean what they meant, so a view can update incrementally.
+- `Reloaded` - the document was replaced (`File > Open`, `File > New`). Everything you cached is
+  rubbish. Rebuild, and expect your selection to have been dropped.
+- `Metadata` - only the path or the modified flag moved. Almost every editor ignores it; the
+  outline editor's handler is `if (scope == Metadata) return;`.
+
+This is called on **every** editor after **every** accepted edit, **including the editor that
+submitted it**. So an edit looks the same to you whoever made it, and you never update your own
+view inside your own handler - submit the command and let the frame tell you. The reference
+editor's delete handler is three lines and ends with a comment saying exactly that.
+
+### 3.2 Registering one
+
+```c++
+FrameHost host(new_document());            // the host owns the document and outlives the window
+MainWindow window(host);
+window.add_editor(new MyEditor(host));     // takes ownership; the tab widget becomes the parent
+```
+
+`FrameHost` is constructed **before** the window and outlives it, so a widget destructor can
+never run against a host that has already gone. Keep that order in your own tests.
+
+### 3.3 The worked example
+
+`sim/ui/app/frame/src/outline.cpp` (`OutlineEditor`, about 150 lines) is a complete, working
+editor: the document's objects as a tree with the model's own subnet containment, a selection
+that drives the inspector, one contributed action that submits `DeleteNode` / `DeleteLink`, and a
+rebuild that keeps the user's selection when the object survives and drops it when it does not.
+It is NOT the project editor - that is a canvas, and someone else's directory. It exists so that
+the frame has something to run and so that this document has something to point at.
+
+## 4. The attribute inspector
+
+`netlab/ui/frame/inspector.hpp`. **Do not write a property sheet.** The frame has one, it is
+shared, and an editor gets it for free by reporting a selection: the frame routes
+`selection_changed` from the *current* tab to `AttributeInspector::set_target`. A selection in a
+tab the user is not looking at does not move it.
+
+What it does:
+
+- the rows are the **schema**, in schema order: a node's attributes are its `NodeModel`'s
+  `attributes`, a link's are its `LinkModel`'s. An attribute the object does not assign is still
+  shown, with the schema's default, because that is the value the user is looking at.
+- the attribute's `ValueKind` decides the editor: `Bool` a check box, `Enum` a combo box holding
+  exactly the symbol list, `Int` / `Double` / `String` a line edit. `Compound` and `List` are
+  containers whose children carry the values, so the sheet is a tree.
+- an edit produces **one `ui::SetAttr` on the root attribute**, carrying the whole new value with
+  the edited sub-value replaced. That is how a nested compound field is edited through a command
+  set with a single attribute command, and it is why there is no `SetCompoundField`.
+- editability is `model::validate`'s rule and not ours: `check_assignment` refuses an instance
+  assignment to an attribute that is `derived` or not `promoted`, so those are shown read-only
+  rather than offered and then refused.
+- `model::kMaxValueDepth` is 32, and the walk is bounded by it. A document nested deeper is one
+  the validator has already rejected - but `Document` holds whatever it is given, so the
+  inspector still has to show it, and an unbounded walk there is a stack overflow rather than a
+  complaint. Past the limit the row says so and stops.
+
+Row paths - `"mtu"`, `"window.size"`, `"routes[2].metric"` - are the public handles:
+`rows()`, `editor_for(path)`, `append_list_item(path)`, `remove_list_item(path, i)`.
+`Int` and `Double` use a line edit rather than a spin box deliberately: an attribute's integer is
+an `int64` whose declared range may be the whole of it, which `QSpinBox` cannot carry, and
+`QDoubleSpinBox` would round `1.5e9` to a fixed number of decimals.
+
+Two decisions that are behaviour, not taste, and that a reviewer should weigh:
+
+- **a value outside a declared range is clamped to it** on commit, rather than applied and left
+  for the validator to complain about. A property sheet that silently changes what you typed is
+  not ideal; the alternative is a document that is invalid because of a widget, and a range is
+  the one place the schema has already said what the legal answer is.
+- **text that is not a number of the attribute's type is not an edit at all**: no command is
+  submitted and the widget is put back to what the model says. No dialog.
+
+## 5. The window
+
+`netlab/ui/frame/main_window.hpp`.
+
+- **File**: New, Open, Save, Save As, Quit. Saving goes through `FrameHost`, not the window,
+  because it moves the document's modified flag - the window holds a `const Document&` for the
+  same reason an editor holds a `const Model&`.
+- **Edit**: Undo and Redo, enabled from `Document::can_undo/can_redo`, with their text from
+  `Document::undo_text()` / `redo_text()`, so the menu reads `Undo delete node_4` and says what
+  it will take back.
+- **Title**: `*net.nlm - NetLab`, the asterisk being the modified flag. Undoing back to the point
+  the document was last saved at clears it, which `ui::core` already gets right.
+- **Status area**: one label, `Model valid` or `Invalid: <message> at <path>` from
+  `Document::validity()`, recomputed after every edit. It is a label and **never** a dialog: a
+  model is *allowed* to be invalid while it is being built (you cannot draw a link before the
+  node it ends on exists), and a tool that interrupts you about it is a tool you stop using.
+- **Close**: a modified document asks Save / Discard / Cancel. Cancel keeps the window and the
+  work; Save whose file dialog is cancelled abandons the close rather than quietly discarding.
+
+### 5.1 How a headless test drives it, and why that shape
+
+A modal dialog cannot be answered by a test, so each question the window asks is a function it
+calls and a test replaces: `set_open_chooser`, `set_save_chooser`, `set_save_prompt`,
+`set_error_reporter`. The defaults are the real `QFileDialog` and `QMessageBox`. Nothing in the
+frame reaches a modal dialog by any other route, which is the whole reason the window is
+testable at all - and it is worth keeping that property when you add a dialog of your own.
+
+Every frame action has a stable `objectName` (`file.new`, `file.open`, `file.save`,
+`file.save_as`, `file.quit`, `edit.undo`, `edit.redo`), so a test, or a later keyboard-shortcut
+editor, can find one with `findChild<QAction*>`. `MainWindow::action(Action)` is the typed
+equivalent for the frame's own code.
+
+## 6. Tests
+
+`netlab_ui_frame_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
+first widget), `QT_QPA_PLATFORM=offscreen` set on the ctest test and defaulted in the binary.
+**15 test cases, 224 assertions**, measured by running the binary.
+
+They drive the frame the way a user does - find the `QAction`, trigger it, look at what the
+document and the widgets then say - rather than calling internal helpers:
+
+- `test_frame.cpp`: every editor is told about every edit and a refused edit notifies nobody;
+  undo and redo move the model and the menu text follows them; the title's modified marker
+  through an edit, a Save As and an undo back to the saved state; closing a modified document
+  with each of the three answers, including a Save whose file dialog is cancelled; `File > Open`
+  replacing the document, dropping the selection and the history, and reporting a file that is
+  not a model; `File > New`; the status area carrying an invalid model without one dialog; an
+  editor's menu appearing only while its tab is current; the inspector following the current
+  editor and ignoring a background tab; the outline's containment, selection survival and
+  selection drop on delete.
+- `test_inspector.cpp`: the row list against the schema exactly; an edit of **each** attribute
+  type and the command it produces, by name, plus the model value afterwards; a compound field
+  and a list element's field editing through their root with the siblings intact; list append and
+  remove, including that an appended compound element is one the validator accepts; range
+  clamping; non-numeric text; a missing target and a target kind with no interface; and a schema
+  nested 60 deep bounded at 32 rows.
+
+The host in the inspector's tests is eleven lines of test code, which is the point of
+`DocumentHost` being three functions wide and Qt-free: the sheet is exercised with no window, no
+tabs and no menus. Write your editor's tests the same way.
+
+One check worth repeating when you touch the frame: the tests were confirmed non-vacuous by
+mutation - replacing the undo menu's text with a constant `"Undo"` fails 3 assertions in 2 test
+cases.
+
+## 7. Clean room
+
+`sim/CONTRACT.md` governs, and it binds hardest here, because an interface is the part of a
+product that most visibly takes its ancestor's shape. Nothing in this directory is traced,
+transcribed or copied from the reference product: no screenshot was consulted while building it,
+no dialog is reproduced, no menu text is transcribed, no icon exists at all (the frame ships no
+image files), and no symbol of theirs appears. What was taken from studying what a network
+modelling tool has to DO is in `sim/docs/spec-ui.md`, in our own words, and every name here
+(`Editor`, `DocumentHost`, `AttributeInspector`, `ChangeScope`, `OutlineEditor`) is ours.
+
+Qt 6 Widgets is used under LGPL v3, dynamically linked against the system Qt, not vendored, not
+statically linked, nothing of its source copied into this tree. No QML, no Quick, no WebEngine,
+no Qt Charts.
+
+## 8. What is NOT done
+
+1. **No real editor exists yet.** The frame hosts tabs; the project canvas, node, process,
+   packet-format, scenario and results editors are the next wave. `OutlineEditor` is a worked
+   example of the API, not a substitute for the project editor.
+2. **One document per window.** `FrameHost` holds one `ui::Document`. Several documents open at
+   once would be several windows, and nothing supports that yet; `ui::core` would not need to
+   change for it.
+3. **The inspector covers nodes and links only.** `Selection::Kind::Module`, `State` and `Field`
+   are in the enum and the sheet says "not inspectable yet" for them. Module attributes are a
+   `Module::attrs` list against the process model's `attributes`, which needs a command for
+   module attributes in `sim/ui/core` - `SetAttr::Target` has `Node` and `Link` and nothing else.
+   That is the next thing to add, and it belongs in `ui/core`.
+4. **Position and name are read-only in the inspector.** A node's `x`, `y`, `name`, `subnet` and
+   `node_model` are model fields rather than attributes, and moving or renaming is `MoveNode` /
+   `RenameNode` - the canvas's job. The inspector does not show them at all today, which is a gap
+   a user will notice before they notice anything else on this list.
+5. **No scenario or statistic editing, no run, no results.** `Scenario`, `StatSelection` and
+   everything in section 4.5-4.6 of the specification are untouched here.
+6. **The validity read-out does not highlight the offending object.** It names it as
+   `model::Error::path` gives it (`nodes[12].x`); turning that path into a selection an editor
+   can highlight is not written. The information is all there - `Validity::object`.
+7. **A list element cannot be reordered or inserted**, only appended and removed. Reordering is
+   expressible through `SetAttr` exactly as append is; it just needs a gesture.
+8. **No settings, no window-state persistence, no recent-files list, no keyboard-shortcut
+   editing, no toolbar, no icons, no dock layout saving.** The actions carry standard key
+   sequences (`QKeySequence::Open` and friends) and nothing else.
+9. **No undo-stack depth limit.** `ui::core` keeps every command, and a command that recorded a
+   deleted subnet's contents is not small. A long session on a large model will grow.
+10. **Not run under a display.** Everything measured here is offscreen
+    (`QT_QPA_PLATFORM=offscreen`). The widgets have never been looked at by a human, and nothing
+    in this work is a claim about how the frame *looks*.
+11. **Clang and TSAN were not run on this branch.** GCC 15 with ASan+UBSan was, for the whole
+    tree, with `-DNETLAB_BUILD_UI=ON`.

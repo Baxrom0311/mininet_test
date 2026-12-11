@@ -453,10 +453,22 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
     rec(t.st.busy, now, 1.0);
     rec(t.st.util, now, 100.0);
     rec(t.st.qdelay, now, qd);
+    // Throughput is written HERE, at the first bit, and returned to zero at the last one in
+    // `tx_end`: a held level, the same shape as `util` and `busy` beside it, and the shape the
+    // reference product writes (issue N-V1 in sim/docs/netmodel.md measured both sides over the
+    // same 100.005 s run). It used to be written only at the END, as a single impulse per
+    // packet, which left this module internally inconsistent - `util` already had the level
+    // shape - and made `count`, `mean` and the time average of the series incomparable with the
+    // reference's. `sum` and `sum/time` were and remain identical either way, which is why the
+    // validation case that found this compares those two and nothing else.
+    rec(t.st.thr_bits, now, static_cast<double>(t.cur_bits));
+    rec(t.st.thr_pkts, now, 1.0);
     if (t.lst) {
         rec(t.lst->busy, now, 1.0);
         rec(t.lst->util, now, 100.0);
         rec(t.lst->qdelay, now, qd);
+        rec(t.lst->thr_bits, now, static_cast<double>(t.cur_bits));
+        rec(t.lst->thr_pkts, now, 1.0);
     }
     fire_wires(c, n, t.busy_wires, 1.0);
     kernel::Message msg;
@@ -488,12 +500,6 @@ void Network::Impl::tx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, kernel:
     t.busy = false;
     ++t.info.packets_sent;
     t.info.bits_sent += t.cur_bits;
-    rec(t.st.thr_bits, now, static_cast<double>(t.cur_bits));
-    rec(t.st.thr_pkts, now, 1.0);
-    if (t.lst) {
-        rec(t.lst->thr_bits, now, static_cast<double>(t.cur_bits));
-        rec(t.lst->thr_pkts, now, 1.0);
-    }
     if (!t.queue.empty()) {
         auto [pk, enq] = std::move(t.queue.front());
         t.queue.pop_front();
@@ -503,11 +509,22 @@ void Network::Impl::tx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, kernel:
         start_tx(n, m, ch, std::move(pk), enq, c);
         return;
     }
+    // The transmitter is going idle, so every level it holds returns to zero at this instant.
+    // When the queue is NOT empty this is skipped and the next transmission writes its own level
+    // at this same instant instead - which is how `util` and `busy` have always behaved here,
+    // and it keeps a back-to-back sequence from dipping through zero between two packets. The
+    // reference's behaviour between back-to-back packets is NOT measured: the operating point
+    // that measured N-V1 offers one packet per 10 ms against a 1 ms service time, so its queue
+    // is never occupied and its series never shows the case. Recorded in sim/docs/netmodel.md.
     rec(t.st.busy, now, 0.0);
     rec(t.st.util, now, 0.0);
+    rec(t.st.thr_bits, now, 0.0);
+    rec(t.st.thr_pkts, now, 0.0);
     if (t.lst) {
         rec(t.lst->busy, now, 0.0);
         rec(t.lst->util, now, 0.0);
+        rec(t.lst->thr_bits, now, 0.0);
+        rec(t.lst->thr_pkts, now, 0.0);
     }
     fire_wires(c, n, t.busy_wires, 0.0);
 }

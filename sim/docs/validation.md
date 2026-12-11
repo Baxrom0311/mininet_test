@@ -2913,11 +2913,15 @@ unfixed - the same treatment as the Ethernet side's E-V5, E-V7 and E-V8, and for
 the write instant of a statistic is observable behaviour, and adjusting a model while its
 comparison is being written is what this harness exists to prevent.
 
-* **N-V1**: a link direction's `throughput` is one impulse at the END of a transmission for us and
-  a held level that starts at its BEGINNING for them (20002 rows against 10000, in-window `count`
-  18000 against 9000, `mean` 500 against 1000). `sum` and `sum/time` agree exactly, which is why
-  those are what the case compares. The same link's `utilization` already has their shape in our
-  code, so the inconsistency is internal to ours.
+* **N-V1 (FIXED 2026-12-11)**: a link direction's `throughput` WAS one impulse at the END of a
+  transmission for us and a held level that starts at its BEGINNING for them (20002 rows against
+  10000, in-window `count` 18000 against 9000, `mean` 500 against 1000). `sum` and `sum/time`
+  agreed exactly either way, which is why those are what the case compares - and the fix leaves
+  the case at 7 pass, which is the result that confirms it rather than a weak one. The series is
+  now 20000 rows of the reference's shape; the two rows still missing are a `t = 0` sample and an
+  end-of-run terminator, which are the E-V8 family and are excluded by every window this harness
+  uses. The same link's `utilization` always had their shape in our code, so the defect was an
+  internal inconsistency as much as a disagreement.
 * **N-V2**: `point-to-point.queuing delay (sec)` is the waiting time for us (0 at this load) and
   the waiting time plus the service time for them (exactly 1 ms, the transmission time of a
   1000-bit packet at 1 Mbit/s). The case collects it and does not compare it: two definitions are

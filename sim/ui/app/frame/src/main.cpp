@@ -1,0 +1,45 @@
+// The executable: a window, the frame's editors, and either the file named on the command line
+// or an empty document.
+//
+// It is deliberately this short. Everything it does is reachable from a test without it, which
+// is why the headless suite can drive the whole frame and this file has no logic of its own.
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QStringList>
+#include <cstdio>
+
+#include "netlab/ui/frame/host.hpp"
+#include "netlab/ui/frame/main_window.hpp"
+#include "netlab/ui/frame/outline.hpp"
+
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    QApplication::setApplicationName(QStringLiteral("NetLab"));
+    QApplication::setApplicationVersion(QStringLiteral("0.1"));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(
+        QStringLiteral("NetLab network modelling environment. With a .nlm file, opens it."));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addPositionalArgument(QStringLiteral("model"),
+                                 QStringLiteral("A .nlm model file to open."));
+    parser.process(app);
+
+    // The host owns the document and outlives the window; see host.hpp.
+    netlab::ui::frame::FrameHost host(netlab::ui::frame::new_document());
+    netlab::ui::frame::MainWindow window(host);
+    window.add_editor(new netlab::ui::frame::OutlineEditor(host));
+    window.resize(1100, 740);
+
+    const QStringList args = parser.positionalArguments();
+    if (!args.isEmpty() && !window.do_open_path(args.front())) {
+        // The window has already said why; exiting rather than showing an unrelated empty
+        // document is the behaviour a command line expects.
+        std::fputs("netlab-studio: the model could not be opened\n", stderr);
+        return 2;
+    }
+
+    window.show();
+    return QApplication::exec();
+}
