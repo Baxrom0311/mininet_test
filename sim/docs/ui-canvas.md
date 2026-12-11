@@ -110,6 +110,17 @@ exactly `2 x node_radius` and `2 x subnet_radius`, and the thing the user aims a
 hit test measures. `test_canvas_gestures.cpp` pins it: eleven pixels from the centre hits and
 twenty misses, at 1:1 and at 4x.
 
+The SIZE was not enough, and the fidelity review found it: the SHAPE has to match too. A node is
+drawn as a circle and was measured as one, but a subnet is drawn as a BOX and was also measured as
+a circle - its inscribed one - so the four corners of the icon were drawn and dead. A click
+fourteen pixels out along both axes is inside the box, inside its inner outline even, and 19.8
+away in a straight line, so it selected nothing. The fix is in `sim/ui/core`, where the geometry
+belongs: `hit_test_all` measures a subnet as a square of half-extent `subnet_radius`, which is
+what `paint_objects` draws, and `HitParams` now says what shape each number describes.
+`tests/test_selection.cpp` has the corner case and `test_canvas_review_fidelity.cpp` the click at
+1:1 and at 4x. The rule to keep: the hit test measures the shape that is DRAWN, and a view that
+draws an object some other way has to say so in `ui::core` rather than quietly disagree with it.
+
 The cost is that zooming out does not make the icons smaller, so a dense project stays dense. A
 real modelling tool eventually wants a level-of-detail rule (dots past some zoom); this has one
 only for labels, which are left out below half scale.
@@ -175,6 +186,15 @@ the status line says so rather than leaving the user to discover it at the third
 first, because `DeleteNode` takes the links that end on the node with it and a node deleted first
 would leave an explicitly selected link already gone.
 
+The line counts the links the **document** lost, not the ones that were asked for by name, which
+is not the same number and was the second thing the fidelity review found: a node takes its links
+with it, so deleting `b` removed `a_b` and `b_c` - both drawn on that sheet, both watched to
+vanish - while the line said "0 link(s)". The count has to come from the model, because `submit`
+takes ownership of the command and `DeleteNode::links_removed()` cannot be read afterwards, so
+the handler takes `model().links.size()` before and after and says how many of the difference
+went along with a node. The undo-step count stays the number of commands: a link a node took with
+it is part of that node's one entry and is not a step of its own.
+
 There is **no `DeleteSubnet`** (`ui-core.md` item 8.1): what happens to what is inside a deleted
 subnet - go with it, or move up a level - is a product decision, not a mechanical one, and this
 editor does not make it on its own. A selected subnet is reported as "a subnet cannot be deleted
@@ -200,6 +220,14 @@ the box means the origin is always representable and never has to be clamped.
 The visible consequence is that panning and zooming grow the sheet for as long as the user keeps
 looking around; `Zoom to fit` recomputes it from the objects alone, and so does changing scope.
 
+Keeping the view is right only while it is the SAME sheet, which the fidelity review found was
+not checked: `rebuild` can ALSO discover that the scope's subnet has gone and fall back to the
+top level, and the origin it then restored was a position on a sheet that no longer exists. A
+user whose subnet was deleted from another view landed on whatever part of the top level happens
+to share those coordinates, which for a subnet placed a long way out is blank space with
+everything off to one side. A fallback now lands where `set_scope` lands - at the corner of the
+content - and only a rebuild that stayed on its sheet keeps the view.
+
 ### 3.9 A broken document is drawn, and `Up` always gets out
 
 `ui-frame.md` 2 says a document is allowed to be invalid while it is being built, and `ui-core.md`
@@ -209,8 +237,26 @@ these is a case in `test_canvas_robustness.cpp`:
 - a coordinate that is **not finite** is left out of the bounding box rather than turning it into
   a NaN, and every pixel is clamped before it is ever cast to an `int` - `static_cast<int>` of an
   infinity is undefined behaviour, which under this build's UBSan is a failed test and in a
-  shipped one is anybody's guess. A node at 1e300 is drawn at the clamp and everything else on the
-  sheet still works.
+  shipped one is anybody's guess.
+- a coordinate that is **finite but a very long way out** is left out of the bounding box too, and
+  this one is the worse case of the two because the document is **valid**: `model::validate` asks
+  a coordinate to be finite and nothing else, so one node at 1e300 is a model the status area calls
+  valid. The box the scroll bars span used to be the min and max of the objects' own coordinates
+  and `origin()` is `content_.x0` plus a bounded scroll offset, so that one node put the origin at
+  -1e300, every other object's pixel at about 1e300, and **nothing on the sheet could be clicked,
+  dragged or deleted any more** - a unit mix-up was enough to kill the editor on a document
+  nothing was complaining about. The limit is `kCoordLimit`, which is `kPixelLimit`: the longest
+  scroll bar this view can have, so a box wider than that could not be scrolled across at 1:1
+  even if it were kept. The far object is still in the layout, still in `Select all` and still
+  deletable; it is simply not somewhere a pointer can go, which is the truth about it. The box is
+  clamped to the same limit as a second line of defence, and `Zoom to fit` fits what can be
+  reached rather than zooming all the way out to include what cannot. Found by the fidelity
+  review; `test_canvas_review_fidelity.cpp` has it, and against the code before the fix five of
+  its assertions fail, two of them "another object is still clickable".
+- a coordinate out past that limit is also **clamped and then culled** rather than drawn: the
+  draw clamp is 40000 pixels, three orders of magnitude outside any window, so `paint_objects`'s
+  viewport test throws the icon away. The clamp is there so that the cast to `int` is defined,
+  not so that the icon appears at the edge.
 - the grid's **line count** is bounded as well as its loop condition: `x += 10` does not move `x`
   at all when `x` is 1e300, so the condition alone never ends.
 - a **parent chain that is a cycle** shows no step twice (the walk stops at a subnet it has already
@@ -251,11 +297,17 @@ lands between 8 and 80, so it is a usable reference at every zoom and never a so
 
 ## 5. The frame's contract, kept
 
-- **Names, never indices or pointers.** The scope, the selection, the object being dragged and the
-  palette entry in hand are all names, re-looked-up after every change, and every one of them is
-  willing to find nothing: the drag ends quietly if what it is holding is deleted from another
-  view, the selection drops what the model no longer holds (`ui::Selection::prune`) and what this
-  scope no longer draws, and the scope falls back to the top level.
+- **Names, never indices or pointers.** The scope, the selection, the object being dragged, the
+  first end of a link being drawn and the palette entry in hand are all names, re-looked-up after
+  every change, and every one of them is willing to find nothing: the drag ends quietly if what it
+  is holding is deleted from another view, the selection drops what the model no longer holds
+  (`ui::Selection::prune`) and what this scope no longer draws, the half-drawn link drops its
+  first end and says so, and the scope falls back to the top level.
+  The half-drawn link's end was the one the fidelity review found missing. It was held across
+  every edit, so a delete or an undo of the node it named left the gesture live with nothing to
+  draw its preview from, and the user's next click - which they meant as "start a link here" -
+  became a doomed second end and an `AddLink` refused for an object they had never named. The
+  rule now matches the selection's: a name that is no longer DRAWN on this sheet is dropped.
 - **No command is submitted from `document_changed`,** in any branch.
 - **The editor never touches the history.** `Escape` abandons a gesture where it stands; taking the
   moves back is `Edit > Undo`.
@@ -274,9 +326,11 @@ With tests, in the same commit, and all of it Qt-free:
 | `ScopeItem` and `layout_of_scope(model, scope)` | the whole scope's drawing geometry in one pass, so a repaint is not nodes-times-links |
 | `MoveSubnet` | a subnet carries `x` and `y` exactly as a node does and the canvas draws it as an icon the user drags; nothing could move one |
 | `EditError::NothingToDo`, returned by `MoveNode` and `MoveSubnet` | section 3.4 |
+| a subnet's hit area is the **square** it is drawn as, not its inscribed circle | section 3.2. A view may not carry a second hit test, so the shape a view draws is a fact this layer has to hold |
 
 `tests/test_selection.cpp`, `tests/test_commands.cpp` and `tests/test_hostile.cpp` carry the cases;
-`netlab_ui_core_tests` is 128 cases / 6770 assertions after them, up from 125 / 6658.
+`netlab_ui_core_tests` is 129 cases / 6778 assertions after them, up from 125 / 6658 (128 / 6770
+before the subnet-shape case the fidelity review added).
 
 One function was added to the frame: `DocumentHost::submit_coalescing` (section 3.5), with
 `Editor::submit_coalescing` beside `Editor::submit`.
@@ -284,8 +338,9 @@ One function was added to the frame: `DocumentHost::submit_coalescing` (section 
 ## 7. Tests
 
 `netlab_ui_canvas_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
-first widget), `QT_QPA_PLATFORM=offscreen`. **25 test cases, 617 assertions**, measured by running
-the binary.
+first widget), `QT_QPA_PLATFORM=offscreen`. **37 test cases, 958 assertions**, measured by running
+the binary at this revision - 25 cases and 617 assertions when this section was written, the rest
+added by the fidelity review that followed.
 
 Gestures are **real Qt events** - `QMouseEvent`, `QWheelEvent`, `QKeyEvent` sent to the view's
 viewport through `QApplication::sendEvent`, which is where a `QAbstractScrollArea` receives them.
@@ -318,6 +373,20 @@ which is the pixel the event carries.
   following into the next document; a host that does not implement `submit_coalescing`; and the
   measurements.
 
+- `test_canvas_review_fidelity.cpp` - what the adversarial fidelity review found, each case a
+  failing test before the fix beside it: the corner of a subnet icon (3.2), the links a delete
+  took with it (3.6), the half-drawn link's first end (section 5), an object out at 1e300 taking
+  the whole sheet with it (3.9), a scope falling back to the top level and keeping the deleted
+  sheet's origin (3.8), the elided breadcrumb's own count of what it is hiding, and `Place from
+  palette` offered live for a tool it would not arm. Plus the places that review looked hard and
+  found nothing, kept so that the next change has to keep them true: a subnet reaching the
+  inspector as a subnet and not as a node of the same name; a library placement undoing to a
+  model that compares **equal** to the one it started as, for a node model and for a link model;
+  a NaN coordinate's icon being left out, its dashed ring having nowhere to go, and no click
+  anywhere on a 900x600 grid finding it; a drag refused mid-gesture;
+  and that 9.17's link-model clash cannot be reached through this editor at all, because
+  `ui::Palette` shadows the library's entry and `Palette::find` answers the unshadowed one.
+
 Two of those cases are there because they failed first: the breadcrumb accumulating buttons (3.11)
 and `Up` walking round a cycle for ever (3.9) were both found by the test that now pins them.
 
@@ -328,6 +397,12 @@ and `Up` walking round a cycle for ever (3.9) were both found by the test that n
 | the drag never coalesces (every move its own `submit`) | 3 cases, 7 assertions, in `netlab_ui_canvas_tests` |
 | the 3-pixel drag threshold removed | 1 case, 2 assertions (the trembling hand) |
 | `MoveNode` no longer answers `NothingToDo` | 1 case, 5 assertions, in `netlab_ui_core_tests` - and **nothing** in the canvas's |
+| a subnet measured as a circle again | 13 assertions in 1 canvas case, 3 in 1 `netlab_ui_core_tests` case |
+| the half-drawn link's end not dropped | 5 assertions, 1 canvas case |
+| the delete line counting commands instead of links, and the breadcrumb's count off by one | 3 assertions, 2 canvas cases |
+| the far-coordinate guard removed (both halves of it) | 5 assertions, 1 canvas case, two of them "another object is still clickable" |
+| a scope fallback keeping the old sheet's origin | 4 assertions, 1 canvas case |
+| `Place from palette` live for a current-but-unselected row | 1 assertion, 1 canvas case |
 
 The last row is worth keeping rather than tidying away: with the threshold in place the canvas
 never submits a zero-length move, so its own tests cannot tell whether the layer below refuses
@@ -356,6 +431,18 @@ A project of **2000 nodes and 4000 links in one scope**, 6000 objects drawn, the
 | a click, hit test included | 42.4 ms | **1.5 ms** |
 | a drag, per mouse-move event, repaint not included | 82.6 ms | **2.6 ms** |
 
+The ASan+UBSan column was **re-measured by the fidelity review** on the same machine after its
+changes. The figures are not stable to the decimal, because the measurement shares the machine
+with whatever else is building, so what is worth writing down is the spread over several runs
+rather than one run's numbers: 76.4-79.9 / 10.6-13.8 / 3.5-3.9 / 42.0-43.0 / 85.0-88.8 ms, each
+range containing or within a few per cent of the figure above it. The review therefore cost
+nothing measurable, and the column reproduces. One run taken while the whole test suite was
+running on four cores read 116 / 15.9 / 3.5 / 63.8 / 128.3, which is worth recording as the shape
+of the noise: a loaded machine inflates these by half, so a figure measured here and a figure
+measured on an idle machine are not comparable to better than that.
+The optimised column was **not** re-measured - that needs the second build, and nothing in the
+review's changes is on a path whose cost differs between the two.
+
 A drag event costs the move plus the repaint it schedules: about **8.7 ms** optimised at this size,
 which is 115 events a second, comfortably above a pointer's 60. Unoptimised it is 93 ms, so a drag
 on a 2000-node project in the development build is visibly behind the pointer - which is worth
@@ -372,18 +459,29 @@ at night, and a test that fails for a reason that is not in the code gets switch
 
 Everything else that was run:
 
-- `netlab_ui_canvas_tests`: 25 cases, 617 assertions, leak-free under LeakSanitizer (widgets are
+- `netlab_ui_canvas_tests`: 37 cases, 958 assertions, leak-free under LeakSanitizer (widgets are
   parented or on the stack). 20 consecutive runs, plus `--order rand` and `--order decl`: no
   failure, no flake.
 - **Clang 21**, same options, separate build directory: all four UI targets build with **no
   warning**, and `netlab_ui_canvas_tests`, `netlab_ui_core_tests` and `netlab_ui_frame_tests` all
-  pass there.
-- `netlab_ui_core_tests` after the changes of section 6: 128 cases, 6770 assertions, pass.
-- `netlab_ui_frame_tests` after `submit_coalescing`: 41 cases, 4509 assertions, pass.
+  pass there. Re-run after the fidelity review on Ubuntu clang 21.1.8: no warning, and
+  958 / 6778 / 4509 assertions, all pass.
+- `-DNETLAB_BUILD_UI=OFF` (the default), clean build directory, re-checked after the fidelity
+  review because it changed `sim/ui/core`: configures with no mention of Qt in the log, `ui/app`
+  is not added to the build at all, and `netlab_ui_core_tests` builds and passes there - 129
+  cases, 6778 assertions.
+- `netlab_ui_core_tests` after the changes of section 6: 128 cases, 6770 assertions, pass - and
+  **129 cases, 6778 assertions** after the fidelity review's subnet-shape case, re-measured here.
+- `netlab_ui_frame_tests` after `submit_coalescing`: 41 cases, 4509 assertions, pass - re-measured
+  unchanged after the fidelity review, which touched nothing the frame reads.
 - The whole tree, `-DNETLAB_BUILD_UI=ON`, GCC 15 with ASan and UBSan and
   `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`: **35 of 35 suites pass**, no warning,
   1102 s wall with `ctest -j4` (the two Ethernet validation gates are 719 s and 1102 s of that and
-  run in parallel with everything else).
+  run in parallel with everything else). Re-run by the fidelity review from a clean build of its
+  own branch: **100% tests passed, 0 tests failed out of 35**, 1399 s wall, the build itself with
+  no warning, and the longest gate `netlab_validate_case_eth_coax_collisions` at 1239 s - so the
+  changes to `sim/ui/core` cost the rest of the tree nothing, which is the point of re-running a
+  whole tree for a change to one widget.
 - The optimised build of all four UI targets: **no warning**.
 - **The real executable, by hand**: `netlab-studio` now opens with the canvas as its first tab.
   A `.nlm` written by the model module's own writer (`demo`, 5 nodes, 3 links, two nested subnets)
@@ -395,6 +493,11 @@ Everything else that was run:
   `Zoom to fit` reserved its margin in model units, so the campus label ran off the right edge, and
   the margin is now reserved in pixels, which is what labels are drawn in.
   The 2000-node project of the measurements above opens in it too, and the window stays up.
+  The fidelity review rendered the sheet once more the same way, to settle 3.2 with a picture
+  rather than an argument: the subnet's icon is a rounded box with an inner outline, 32 pixels
+  across at 1:1, and its corners are ink - which is exactly the part of it the hit test used to
+  miss. The nodes beside it are circles. `netlab-studio --version` still prints `NetLab 0.1` and
+  exits 0.
 
 ## 9. What is NOT done
 
@@ -434,17 +537,35 @@ Everything else that was run:
     it, so an undo of something off screen is invisible. The frame owns the history and an editor
     is not told which object an undo touched.
 14. **The canvas has never been used, only rendered.** Everything ran under `offscreen`. What is
-    known from the two renders is in section 8; what is not known is anything about how it feels -
-    whether the 3-pixel drag threshold is right, whether 1.25 per zoom step is right, and whether
-    the icons are the right size on a real display.
+    known from the three renders is in section 8; what is not known is anything about how it
+    feels - whether the 3-pixel drag threshold is right, whether 1.25 per zoom step is right, and
+    whether the icons are the right size on a real display.
+18. **A node whose coordinate is not finite cannot be repaired from this editor.** It is in the
+    layout and in `Select all`, but `paint_objects` leaves it out (there is no pixel for a NaN),
+    the validator's dashed ring of 3.10 has nowhere to go, and no click anywhere finds it - so
+    the only gestures that reach it are `Select all` and then `Delete`. A coordinate is not an
+    attribute, so the frame's inspector does not offer it either (`ui-frame.md` "not done" 4),
+    and `Edit > Undo` is the repair. The canvas does not CAUSE this - every gesture here checks
+    its arithmetic before it submits - but it is the one shape of invalid document it cannot help
+    with, and `test_canvas_review_fidelity.cpp` pins today's behaviour rather than leaving it to
+    be rediscovered.
 15. **The palette is rebuilt whenever the document's set of model names changes,** which clears and
     refills a `QListWidget`. On a document with thousands of node models that is visible work on
     the path of an import. It was not measured.
 16. **No keyboard navigation of the sheet.** Arrow keys scroll (the scroll area's own behaviour);
     there is no way to move between objects, nudge a selection, or place without a pointer.
-17. **A link model that clashes is not detected.** `ImportNodeModel` tells identical from
-    different - it answers `NameInUse` when the document already holds exactly that definition and
-    `InUse` with the name of what differs otherwise - but `ImportLinkModel` answers `NameInUse` for
-    any name it finds, whatever it holds. So placing a bus link from a library into a document that
-    already has a *different* link model of that name quietly uses the document's own, and the
-    canvas cannot tell. The fix belongs in `sim/ui/core` beside the node-model one.
+17. **A link model that clashes is not detected, in `sim/ui/core` - but it cannot be reached from
+    here.** `ImportNodeModel` tells identical from different - it answers `NameInUse` when the
+    document already holds exactly that definition and `InUse` with the name of what differs
+    otherwise - but `ImportLinkModel` answers `NameInUse` for any name it finds, whatever it
+    holds. The fix belongs in `sim/ui/core` beside the node-model one.
+    The *canvas* consequence this item used to claim - "placing a bus link from a library into a
+    document that already has a different link model of that name quietly uses the document's own,
+    and the canvas cannot tell" - is **not reachable**, and the fidelity review checked it rather
+    than leaving a symptom for somebody to chase: when the document defines that name,
+    `ui::Palette` marks the library's entry `shadowed` and makes its row unselectable, and
+    `Palette::find` answers the unshadowed entry, whose `source` is empty - so
+    `ensure_link_model` returns at its first line and `ImportLinkModel` is never submitted. The
+    link is drawn with the document's own definition, which is the one already on screen.
+    `test_canvas_review_fidelity.cpp` pins that, including that `link_models` is still one entry
+    long afterwards.

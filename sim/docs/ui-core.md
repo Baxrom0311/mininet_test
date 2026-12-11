@@ -290,16 +290,27 @@ every command, undo and redo, and does not put selection changes on the undo sta
 click is not something a user asks for.
 
 **The hit radii, and why they differ.** `HitParams` holds them in model units, and a view that is
-zoomed passes them divided by its scale, so the target stays the same size in pixels.
+zoomed passes them divided by its scale, so the target stays the same size in pixels. The rule
+behind all three is that **the hit test measures the shape that is drawn**, so the shape is part
+of what each number means and not only the size.
 
-* `node_radius` **12** — a node icon is about 24 units across, so this is the icon itself. A click
-  inside the icon is a click on the node and needs no tolerance added to it.
+* `node_radius` **12** — a node is drawn as a *circle* about 24 units across, so this is the icon
+  itself and the test is the straight-line distance to its centre. A click inside the icon is a
+  click on the node and needs no tolerance added to it.
 * `link_tolerance` **4** — a link is a line one or two units wide, far too thin to hit, so it
   needs real slack. It is deliberately *smaller* than the node radius: every link ends at a node,
   so a tolerance as wide as the icon would let the wire steal the clicks meant for the node, and
   the node is what a user clicks a hundred times more often.
 * `subnet_radius` **16** — a subnet is drawn larger than a node because it stands for a whole
-  network inside it.
+  network inside it, and it is drawn as a *square* — a container, not a thing — so this is the
+  half-extent of that square and the test is each axis on its own, not the straight line. That
+  was wrong until the canvas's fidelity review: measured as a radius, the four corners of the
+  icon a user can see were not part of it, and a click 14 units out along both axes — inside the
+  drawn box, inside its inner outline even, 19.8 away in a straight line — selected nothing at
+  all. The two comparisons are written out rather than folded into a `std::max`, because
+  `std::max(a, NaN)` is `a` and a subnet half of whose position is a NaN would then be clickable
+  along the other axis. A view that draws a subnet some other way has to say so *here*; it may
+  not carry a second hit test of its own.
 
 **Precedence, not z-order:** nodes, then subnets, then links. A point object the pointer is
 *inside* beats a line that merely passes nearby. `hit_test_all` returns the whole stack in that
@@ -421,8 +432,10 @@ is about what a run produces; this is about when a window repaints.
 
 ## 7. Tests
 
-`netlab_ui_core_tests`, one ctest suite, **128 test cases / 6770 assertions** at this
-revision (the canvas's three: the scope-aware geometry, `MoveSubnet`, and `NothingToDo`) - the two reviews of 2026-12-11 added 32 cases between them, the correctness review 13
+`netlab_ui_core_tests`, one ctest suite, **129 test cases / 6778 assertions** at this
+revision (the canvas's three: the scope-aware geometry, `MoveSubnet`, and `NothingToDo`; and the
+canvas fidelity review's one, the subnet's hit shape) - the two reviews of 2026-12-11 added 32
+cases between them, the correctness review 13
 and the robustness review 19 (`tests/test_hostile.cpp`, `tests/test_lifetime.cpp` and
 `tests/test_scale.cpp`; section 9 says what they hold). `tests/sample.hpp` holds the
 model they edit: lists in an order that is not the order their references are in, two subnets one
