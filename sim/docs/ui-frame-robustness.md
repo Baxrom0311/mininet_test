@@ -86,6 +86,12 @@ Same document, after: **28 ms** and 257 rows. An element that is shown still edi
 root attribute with the 19 744 that are not shown left exactly as they were, which the test
 asserts.
 
+End to end, outside the test suite, on the worst case rather than the one a ctest can afford: a
+real 6 MB `.nlm` written by `model::write_file` with a **100 000**-element list attribute, opened
+through the window's `File > Open` and the node selected - 190 ms to open, 138 ms to select, 257
+rows. The same selection before the fix would have been in the region of three hours (the cost
+was quadratic, and 20 000 took seven minutes).
+
 ### 1.4 The property sheet was also quadratic in the SCHEMA (fixed)
 
 The same shape of defect, one layer up, and unlike a 20 000-element list this one is authored
@@ -173,6 +179,18 @@ and survived.
 - **The host outliving the window is safe.** `~MainWindow` clears the observer; every edit route
   on the host then works with nothing listening, including `reset`.
 - **A refused edit notifies nobody and changes nothing**, on a broken document as on a good one.
+- **The window's command line is robust.** `netlab-studio` with a missing path, a directory, an
+  empty file and 4 kB of `/dev/urandom`: each reported on stderr with exit 2, no crash under
+  ASan. And 2000 bit-flipped mutants of a real `.nlm` (1 to 8 flips each) through the window's
+  `File > Open`: 71 still loaded, 1929 were refused with a reported error, nothing crashed, hung
+  or tripped a sanitizer.
+- **A widget destroyed while its own signal is in flight is survivable, but by Qt's mechanism
+  rather than by the frame's design.** An editor that reports a selection from inside
+  `document_changed` - which the contract allows; only submitting is ruled out - makes the
+  inspector rebuild while `QLineEdit::focusOutEvent` is still on the stack. It holds because Qt
+  defers an index widget's destruction with `deleteLater`. Anything in a later editor that
+  deletes a widget itself in a signal handler does not get that protection. There is a test on
+  the real focus-out path, not on a hand-emitted signal.
 - **TSAN is genuinely not applicable.** `grep` for `QThread`, `std::thread`, `QProcess` and
   `QTimer` over `sim/ui` returns nothing: the frame starts no thread, no timer and no process.
 - **There is no run driver to review.** `spec-ui.md` 4.6 is unbuilt, nothing in the frame spawns
@@ -224,5 +242,8 @@ Three rules they follow:
    failed an assertion. The depth in 1.2 is 100 000 rather than 20 000 for exactly that reason:
    20 000 did not reproduce it.
 
-Leak-free under LeakSanitizer, which is on by default here. The whole frame suite is 31 cases and
+No flake: three runs with `--order rand` and one with `--order decl`, all 31 cases, 3381
+assertions, no failure. Leak-free under LeakSanitizer, which is on by default here and really
+works - a deliberately leaking two-line program built with the same flags reports its 16 bytes
+and exits 1. The whole frame suite is 31 cases and
 3375 assertions after this work, up from 17 and 259.
