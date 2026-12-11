@@ -28,6 +28,23 @@ never copy from them.**
   and comparing aggregate numbers is allowed and encouraged (see sim/docs/validation.md). Running
   them is not copying them.
 
+### Dependencies outside the standard library
+Until the desktop interface, this product depended on nothing but C++23 and Catch2 (tests only).
+It now depends on one more thing, and the decision is recorded here rather than left to be
+inferred from a CMake line:
+
+- **Qt 6 Widgets**, for `sim/ui/app` only, under **LGPL v3**, **dynamically linked against the
+  system Qt**. Not vendored, not statically linked, and no file of Qt's source is copied into
+  this tree. LGPL v3's reciprocity attaches to Qt itself: because we link dynamically and modify
+  nothing, this product's own source is unaffected, and a user who wants to replace the Qt it
+  runs against can.
+- Nothing from Qt may cross into `sim/ui/core` or into any module under `sim/modules/`. The
+  engine, the model and every protocol must build and pass their whole test suite with Qt absent,
+  which is also the state of the build server at the time of writing. `-DNETLAB_BUILD_UI=ON`,
+  default OFF, is what adds it.
+- The next dependency proposed gets the same treatment: named here, with its licence, with why
+  the standard library will not do, and with the boundary it is not allowed to cross.
+
 ## Layout
 `sim/modules/<name>/{CMakeLists.txt, include/netlab/<name>/, src/, tests/}`.
 Root CMake auto-adds every module. Each module defines library `netlab_<name>` and tests
