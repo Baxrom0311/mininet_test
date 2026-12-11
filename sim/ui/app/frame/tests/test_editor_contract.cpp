@@ -604,3 +604,41 @@ TEST_CASE("a rename moves the names an editor was told it could cache", "[ui][fr
     CHECK(host.model().nodes.front().name == "n1");
     CHECK(outline->selection().empty());
 }
+
+// --- a containment chain that loops ----------------------------------------------------------
+
+TEST_CASE("a subnet parented below itself is shown, not woven into a loop", "[ui][frame]") {
+    // `model::validate` refuses a containment cycle and `ui::Reparent` returns `WouldCycle`
+    // rather than making one, so this document cannot be reached through the frame today - but
+    // the frame's premise is that it displays whatever the document holds, and the outline is the
+    // editor the next four authors will copy. Two subnets each naming the other as parent must
+    // not become two tree items each owning the other: neither would be reachable from the
+    // tree's root, so neither would be drawn, and nothing would ever delete them.
+    model::Model m = net();
+    model::Subnet a;
+    a.name = "a";
+    a.parent = "b";
+    model::Subnet b;
+    b.name = "b";
+    b.parent = "a";
+    m.subnets.push_back(a);
+    m.subnets.push_back(b);
+    for (model::Node& n : m.nodes) n.subnet = "a";
+
+    FrameHost host{ui::Document{std::move(m)}};
+    REQUIRE_FALSE(host.validity().valid);  // the validator sees the loop
+    MainWindow window(host);
+    auto* outline = new OutlineEditor(host);
+    window.add_editor(outline);
+
+    auto* tree = outline->findChild<QTreeWidget*>(QStringLiteral("outline.tree"));
+    REQUIRE(tree != nullptr);
+    int subnets_in_tree = 0;
+    for (QTreeWidgetItemIterator it(tree); *it != nullptr; ++it) {
+        if ((*it)->text(1) == QStringLiteral("subnet")) ++subnets_in_tree;
+    }
+    CHECK(subnets_in_tree == 2);
+    // And they are still objects the user can select, which is the point of showing an invalid
+    // document rather than refusing to draw it.
+    CHECK(tree->topLevelItemCount() > 0);
+}

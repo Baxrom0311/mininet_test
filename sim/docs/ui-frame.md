@@ -184,7 +184,7 @@ public:
 
 private:
     void rebuild() {
-        for (const model::Node& n : model().nodes) { /* read, never write */ }
+        for (const model::Node& n : model().nodes) { add_a_row(n.name); /* read, never write */ }
     }
 
     void do_the_thing() {
@@ -192,6 +192,8 @@ private:
         if (e != EditError::Ok) { /* say so; the model did not move */ }
         // No rebuild here: the frame calls document_changed on every editor, this one included.
     }
+
+    void add_a_row(const std::string& name) { (void)name; /* your view's own business */ }
 
     void on_user_clicked_something(const std::string& node_name) {
         Selection s;
@@ -312,7 +314,7 @@ equivalent for the frame's own code.
 
 `netlab_ui_frame_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
 first widget), `QT_QPA_PLATFORM=offscreen` set on the ctest test and defaulted in the binary.
-**26 test cases, 374 assertions**, measured by running the binary.
+**27 test cases, 378 assertions**, measured by running the binary.
 
 They drive the frame the way a user does - find the `QAction`, trigger it, look at what the
 document and the widgets then say - rather than calling internal helpers:
@@ -351,8 +353,10 @@ document and the widgets then say - rather than calling internal helpers:
   directions, including an edit made from before it, which discards the branch the save was on.
   Deleting a node a scenario refers to: invalid, unsaveable, reported in the status area and
   nowhere else, and undone back to a model that compares equal - every list in its original
-  order. And a rename moving a name an editor was told it could cache (item 13 and the note in
-  3.1).
+  order. A rename moving a name an editor was told it could cache (item 13 and the note in
+  3.1). And a subnet parented below itself, which used to hang the outline's constructor
+  outright: `QTreeWidgetItem::addChild` does not refuse a loop, and the walks over the item tree
+  that follow do not terminate.
 
 The host in the inspector's tests is eleven lines of test code, which is the point of
 `DocumentHost` being three functions wide and Qt-free: the sheet is exercised with no window, no
