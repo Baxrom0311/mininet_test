@@ -128,6 +128,15 @@ sweeps the overrides of the node *and* of every link it takes with it, in one pa
 so that the recorded positions are positions in the list as it was, and `overrides_removed()`
 reports the cost. Statistic selections are deliberately NOT swept: a selection's `scope` is a
 pattern, the format allows one that names nothing, and a dangling scope is valid and harmless.
+That is not an argument from the format alone: `netmodel`'s own entry point is
+`Network::request_vectors(std::string owner_pattern, std::string name_pattern)` and the
+statistics layer matches both, so a selection whose scope names nothing collects nothing and
+costs nothing, while a scope written to match objects the user has not created yet is one a
+delete must not take away. The contrast with the overrides is the whole reason the two are
+treated differently: an orphaned override made the document INVALID and unsaveable, where an
+orphaned scope leaves it valid. The frame's own test
+(`sim/ui/app/frame/tests/test_editor_contract.cpp`) asserts both halves, so a later change that
+decides to sweep selections after all has to come through that case and say why.
 
 **A rename undoes the references it wrote, not the ones that match its new name.** `RenameNode`
 records the position of every reference it rewrote - link end, override, statistic scope - and

@@ -452,12 +452,17 @@ TEST_CASE("deleting a node a scenario refers to takes its override and gives it 
     // override, which a count would show, but that an undo brings it back AT ITS POSITION in the
     // scenario it belonged to - which is what `host.model() == original` says and a count does not.
     //
-    // ONE REFERENCE IS STILL LEFT BEHIND, and this case pins that rather than pretending
-    // otherwise: the scenario's STATISTIC SELECTION still names the deleted node. The document is
-    // valid all the same, because `model::validate` checks a selection's scope as a NAME and never
-    // that it resolves to an object, so nothing in the frame or the loader will ever mention it -
-    // a run would simply select a statistic on an object that does not exist. That is the
-    // asymmetry with `RenameNode`, which rewrites both, and it is fixed in its own change.
+    // The scenario's STATISTIC SELECTION still names the deleted node, and that is CORRECT,
+    // which is worth stating here because it looks like the same defect and is not. A
+    // selection's `scope` is a PATTERN, not a reference: `netmodel`'s own parameter is called
+    // `owner_pattern` (network.cpp, `request_vectors`) and the statistics layer matches it, so a
+    // scope that names nothing collects nothing and costs nothing - and a scope the user wrote
+    // to match objects they have not created yet is a scope a delete must not touch. The
+    // override was different in kind: it made the document INVALID and unsaveable.
+    //
+    // The asymmetry with `RenameNode`, which does rewrite an exactly-matching scope, is
+    // deliberate too: a rename keeps a selection meaning what it meant, where a sweep on delete
+    // would destroy one. sim/docs/ui-core.md section 4 is where that decision is recorded.
     model::Model m = net();
     model::Scenario s;
     s.name = "base";
