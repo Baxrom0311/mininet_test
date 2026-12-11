@@ -128,9 +128,11 @@ here would leave the view showing an object the document no longer holds. One ed
 went from **46.9 ms to 9.6 ms**; what is left is not in this directory (see 3.1).
 
 For the record, the whole of the 2000-node / 4000-link / 100-subnet figure set after all seven
-fixes, on a machine at load average 12: `model::validate` on construction 10.8 ms, window and
-outline built 98.0 ms, selecting a node 1.1 ms, one edit's whole cycle 9.6 ms, a thousand edits
-9.56 s, a thousand undos 11.5 s. The test does
+fixes, at load average 1.5: `model::validate` on construction 11.8 ms, window and outline built
+69.8 ms, selecting a node 0.95 ms, one edit's whole cycle 10.4 ms, a thousand edits 10.3 s, a
+thousand undos 10.3 s. The first hundred of those edits cost 1029.6 ms and the last hundred
+1041.3 ms, which is the test's actual assertion: an edit with nine hundred edits behind it costs
+what an edit with none behind it costs. The test does
 not assert a time for this - it asserts that the tree's item pointers are unchanged after an
 attribute edit and after a move, and that they ARE changed after a rename and a delete.
 
@@ -171,7 +173,10 @@ and survived.
   the figure means something, a thousand edits on the 2000-node project through the whole window
   cost 34 MB of RSS - allocator churn from a thousand revalidations, not a stack of a thousand
   documents - and the thousand undos that followed left the model and the view exactly as the
-  first edit found them.
+  first edit found them. With no widgets at all, one copy of that document is 1180 kB and a
+  thousand commands on top of it come out BELOW the noise floor (-9.4 MB, because the allocator
+  returns the churn). The claim the test makes is the exact one: the stack is a thousand deep,
+  all thousand undo, and `Model` then compares equal with its defaulted `operator==`.
 - **The undo stack is commands, not snapshots.** One copy of a 2000-node document is 1188 kB of
   RSS; a thousand commands on top of it are below the noise floor of the measurement (the figure
   came out NEGATIVE, -16 MB, because the allocator returns the churn of a thousand
