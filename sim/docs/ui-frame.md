@@ -328,6 +328,7 @@ no Qt Charts.
     subnet containment with the node rows inside it; the sheet shows a check box, a ranged int
     with its units in the label, an enum combo, a nested compound and a list element's fields;
     the status bar reads `Model valid` and `not saved yet`. What is NOT known is anything
-    interactive, and two things the render makes obvious are worth fixing by whoever has a
-    display: the outline's object column is too narrow (a link's row elides to
-    `link_1: wkst...`), and the sheet's value column runs to the dock's edge with no margin.
+    interactive. One thing the render made obvious was fixed by it - the outline's object column
+    elided a link's row to `link_1: wkst...` and now sizes to its contents - and one is left:
+    the sheet's value column runs to the dock's edge with no margin, which needs an eye on a
+    real display rather than a guess at a 1000x620 offscreen render.

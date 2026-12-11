@@ -124,6 +124,10 @@ void OutlineEditor::rebuild() {
         tag(item, Selection::Kind::Link, l.name);
     }
     tree_->expandAll();
+    // The object column holds names of any length and a link's row is the longest thing in it;
+    // left to Qt's default width it elides to "link_1: wkst...", which was visible the first
+    // time the window was rendered.
+    tree_->resizeColumnToContents(0);
 
     rebuilding_ = false;
     if (!keep.empty() && select(keep)) return;
