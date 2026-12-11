@@ -331,7 +331,75 @@ TEST_CASE("Place from palette is live exactly when something is armed") {
     }
 }
 
-// --- 7. coverage: the places this review looked hard and found nothing ---------------------
+// --- 7. one object a very long way out must not take the sheet with it --------------------
+
+TEST_CASE("a finite coordinate too far out to address is left out of the sheet's extent") {
+    // `model::validate` asks a coordinate to be finite and nothing else, so a node at 1e300 is
+    // a VALID document: the status area says `Model valid` while the canvas is dead. The box
+    // the scroll bars span was the min and max of the objects' own coordinates, `origin()` is
+    // `content_.x0` plus a bounded scroll offset, so that one node put the origin at -1e300,
+    // every other object's pixel at about 1e300, and nothing on the sheet could be clicked,
+    // dragged or deleted any more. A unit mix-up is all it takes to get there.
+    Fixture f;
+    REQUIRE(f.host().submit(std::make_unique<ui::MoveNode>("a", 1e300, -1e300)) ==
+            ui::EditError::Ok);
+    REQUIRE(f.document().validity().valid);  // which is the whole problem
+
+    SECTION("the rest of the sheet is exactly where it was, and still works") {
+        const ui::Point look = f.view()->origin();
+        CHECK(std::isfinite(look.x));
+        CHECK(std::abs(look.x) < 1.0e8);
+        // `b` is at (200,0) and lands on a pixel a pointer can reach.
+        const QPointF px = f.view()->to_pixel(ui::Point{200.0, 0.0});
+        CHECK(std::abs(px.x()) < 1.0e5);
+        click(f.view()->viewport(), f.pixel_of_node("b"));
+        CHECK(f.view()->selection().single() == node("b"));
+        // And so does the subnet, and the link between the two nodes that are still here.
+        f.editor()->action_deselect()->trigger();
+        click(f.view()->viewport(), f.pixel_of_subnet("campus"));
+        CHECK(f.view()->selection().single() == subnet("campus"));
+    }
+    SECTION("it can still be dragged, deleted and undone - it is not hidden, only out of reach") {
+        CHECK(f.view()->item(node("a")) != nullptr);
+        f.editor()->action_select_all()->trigger();
+        CHECK(f.view()->selection().contains(node("a")));
+        f.window().action(frame::MainWindow::Action::Undo)->trigger();
+        CHECK(node_of(f.model(), "a")->x == 0.0);
+        CHECK(f.model() == project());
+    }
+    SECTION("Zoom to fit fits what can be reached, not what cannot") {
+        f.editor()->action_zoom_fit()->trigger();
+        CHECK(std::isfinite(f.view()->scale()));
+        // Fitting to 1e300 would mean the minimum scale and an empty-looking sheet.
+        CHECK(f.view()->scale() > CanvasView::kMinScale);
+        click(f.view()->viewport(), f.pixel_of_node("b"));
+        CHECK(f.view()->selection().single() == node("b"));
+    }
+    SECTION("and the icon itself is clamped and then culled, not drawn at the clamp") {
+        // `sim/docs/ui-canvas.md` 3.9 said such a node "is drawn at the clamp". The clamp is
+        // 40000 pixels (`kDrawLimit`), three orders of magnitude outside any window, so
+        // `paint_objects`'s viewport test throws the icon away: it is clamped so that
+        // `static_cast<int>` is defined, and then not drawn at all.
+        const QPointF px = f.view()->to_pixel(*f.view()->item_position(node("a")));
+        CHECK(px.x() > 1.0e6);
+        CHECK(f.view()->viewport()->width() < 40000 - 100);
+    }
+    SECTION("every object of the scope out past the limit: the sheet is still a sheet") {
+        for (const char* n : {"b"}) {
+            REQUIRE(f.host().submit(std::make_unique<ui::MoveNode>(n, -1e200, 1e200)) ==
+                    ui::EditError::Ok);
+        }
+        REQUIRE(f.host().submit(std::make_unique<ui::MoveSubnet>("campus", 1e250, 1e250)) ==
+                ui::EditError::Ok);
+        const ui::Point look = f.view()->origin();
+        CHECK(std::isfinite(look.x));
+        CHECK(std::isfinite(look.y));
+        CHECK(std::abs(look.x) <= 1.0e7 + 1.0);
+        // A scope with nothing reachable in it is still something to click on and place into.
+        CHECK(f.view()->horizontalScrollBar()->maximum() >= 0);
+    }
+}
+// --- 8. coverage: the places this review looked hard and found nothing --------------------
 
 TEST_CASE("coverage: a subnet selected on the sheet reaches the inspector as a subnet") {
     // The canvas's `ui::ObjectKind` and the frame's `Selection::Kind` are two enums with the
@@ -455,74 +523,6 @@ TEST_CASE("coverage: a library link model that clashes cannot be picked at all")
     CHECK(f.model().link_models[0].kind == model::LinkKind::PointToPoint);
 }
 
-// --- 6. one object a very long way out must not take the sheet with it --------------------
-
-TEST_CASE("a finite coordinate too far out to address is left out of the sheet's extent") {
-    // `model::validate` asks a coordinate to be finite and nothing else, so a node at 1e300 is
-    // a VALID document: the status area says `Model valid` while the canvas is dead. The box
-    // the scroll bars span was the min and max of the objects' own coordinates, `origin()` is
-    // `content_.x0` plus a bounded scroll offset, so that one node put the origin at -1e300,
-    // every other object's pixel at about 1e300, and nothing on the sheet could be clicked,
-    // dragged or deleted any more. A unit mix-up is all it takes to get there.
-    Fixture f;
-    REQUIRE(f.host().submit(std::make_unique<ui::MoveNode>("a", 1e300, -1e300)) ==
-            ui::EditError::Ok);
-    REQUIRE(f.document().validity().valid);  // which is the whole problem
-
-    SECTION("the rest of the sheet is exactly where it was, and still works") {
-        const ui::Point look = f.view()->origin();
-        CHECK(std::isfinite(look.x));
-        CHECK(std::abs(look.x) < 1.0e8);
-        // `b` is at (200,0) and lands on a pixel a pointer can reach.
-        const QPointF px = f.view()->to_pixel(ui::Point{200.0, 0.0});
-        CHECK(std::abs(px.x()) < 1.0e5);
-        click(f.view()->viewport(), f.pixel_of_node("b"));
-        CHECK(f.view()->selection().single() == node("b"));
-        // And so does the subnet, and the link between the two nodes that are still here.
-        f.editor()->action_deselect()->trigger();
-        click(f.view()->viewport(), f.pixel_of_subnet("campus"));
-        CHECK(f.view()->selection().single() == subnet("campus"));
-    }
-    SECTION("it can still be dragged, deleted and undone - it is not hidden, only out of reach") {
-        CHECK(f.view()->item(node("a")) != nullptr);
-        f.editor()->action_select_all()->trigger();
-        CHECK(f.view()->selection().contains(node("a")));
-        f.window().action(frame::MainWindow::Action::Undo)->trigger();
-        CHECK(node_of(f.model(), "a")->x == 0.0);
-        CHECK(f.model() == project());
-    }
-    SECTION("Zoom to fit fits what can be reached, not what cannot") {
-        f.editor()->action_zoom_fit()->trigger();
-        CHECK(std::isfinite(f.view()->scale()));
-        // Fitting to 1e300 would mean the minimum scale and an empty-looking sheet.
-        CHECK(f.view()->scale() > CanvasView::kMinScale);
-        click(f.view()->viewport(), f.pixel_of_node("b"));
-        CHECK(f.view()->selection().single() == node("b"));
-    }
-    SECTION("and the icon itself is clamped and then culled, not drawn at the clamp") {
-        // `sim/docs/ui-canvas.md` 3.9 said such a node "is drawn at the clamp". The clamp is
-        // 40000 pixels (`kDrawLimit`), three orders of magnitude outside any window, so
-        // `paint_objects`'s viewport test throws the icon away: it is clamped so that
-        // `static_cast<int>` is defined, and then not drawn at all.
-        const QPointF px = f.view()->to_pixel(*f.view()->item_position(node("a")));
-        CHECK(px.x() > 1.0e6);
-        CHECK(f.view()->viewport()->width() < 40000 - 100);
-    }
-    SECTION("every object of the scope out past the limit: the sheet is still a sheet") {
-        for (const char* n : {"b"}) {
-            REQUIRE(f.host().submit(std::make_unique<ui::MoveNode>(n, -1e200, 1e200)) ==
-                    ui::EditError::Ok);
-        }
-        REQUIRE(f.host().submit(std::make_unique<ui::MoveSubnet>("campus", 1e250, 1e250)) ==
-                ui::EditError::Ok);
-        const ui::Point look = f.view()->origin();
-        CHECK(std::isfinite(look.x));
-        CHECK(std::isfinite(look.y));
-        CHECK(std::abs(look.x) <= 1.0e7 + 1.0);
-        // A scope with nothing reachable in it is still something to click on and place into.
-        CHECK(f.view()->horizontalScrollBar()->maximum() >= 0);
-    }
-}
 
 TEST_CASE("coverage: a drag that is refused mid-gesture stops and says so") {
     // `drag_to` submits a `MoveNode` per mouse event. If one is refused the gesture has to end -
