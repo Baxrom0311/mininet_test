@@ -73,6 +73,11 @@ public:
 private:
     const model::PacketFormat* current() const;
     const model::PacketField* selected_field() const;
+    // How many fields of the open format carry this name. More than one is a document
+    // `model::validate` refuses, and every by-name command in `sim/ui/core` then addresses the
+    // first of them - so the view has to say so rather than let a button act on a field the
+    // user was not pointing at.
+    std::size_t namesakes(const std::string& field) const;
 
     void rebuild(bool reloaded);
     void refresh_format_box();

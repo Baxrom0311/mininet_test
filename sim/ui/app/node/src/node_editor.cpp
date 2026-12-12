@@ -103,7 +103,21 @@ std::optional<model::Value> parse_value(model::ValueKind kind, const QString& te
             return model::Value::real(d);
         }
         case model::ValueKind::String: return model::Value::string(text.toStdString());
-        case model::ValueKind::Enum: return model::Value::enumerated(text.toStdString());
+        case model::ValueKind::Enum: {
+            // An Enum's symbol is a NAME in this file format, not free text: `model::check_value`
+            // sends it through `check_name`, so an empty symbol, one over 256 bytes or one
+            // carrying a control character leaves the document unsaveable - the same way `nan`
+            // does for a double. The rule is therefore the same rule: text that is not a value
+            // of this kind is not an edit at all. No command is submitted and the cell goes back
+            // to what the document holds.
+            const std::string s = text.toStdString();
+            if (s.empty() || s.size() > model::kMaxNameLength) return std::nullopt;
+            for (const char ch : s) {
+                const auto c = static_cast<unsigned char>(ch);
+                if (c < 0x20 || c == 0x7f) return std::nullopt;
+            }
+            return model::Value::enumerated(s);
+        }
         case model::ValueKind::List:
         case model::ValueKind::Compound: break;
     }
@@ -446,6 +460,16 @@ const model::Module* NodeEditor::selected_module() const {
     return nullptr;  // a name the document no longer holds: the caller must cope
 }
 
+std::size_t NodeEditor::connection_namesakes(const std::string& name) const {
+    const model::NodeModel* nm = current();
+    if (nm == nullptr) return 0;
+    std::size_t n = 0;
+    for (const model::Connection& c : nm->connections) {
+        if (c.name == name) ++n;
+    }
+    return n;
+}
+
 const model::Connection* NodeEditor::selected_wire() const {
     const model::NodeModel* nm = current();
     if (nm == nullptr) return nullptr;
@@ -546,15 +570,25 @@ void NodeEditor::refresh_module_panel() {
         updating_ = was;
         return;
     }
-    module_caption_->setText(QStringLiteral("%1 (%2)")
-                                 .arg(QString::fromStdString(mod->name),
-                                      QString::fromLatin1(ui::describe(mod->kind))));
+    QString caption = QStringLiteral("%1 (%2)")
+                          .arg(QString::fromStdString(mod->name),
+                               QString::fromLatin1(ui::describe(mod->kind)));
     kind_box_->setEnabled(true);
     const int kind_row = kind_box_->findData(static_cast<int>(mod->kind));
     if (kind_row >= 0) kind_box_->setCurrentIndex(kind_row);
 
+    // A module may name a process model the document does not have: `SetProcessModel` refuses
+    // an unknown name, so it can only come from a file - and a file written by another tool is
+    // exactly where it comes from. Clamping that to row 0 would read as `(none)`, which is a
+    // different document from the one on disk and the one `why_kind_refused` then quotes back
+    // at the user. -1 shows nothing instead, and the caption says what is missing.
     const int at = process_box_->findText(QString::fromStdString(mod->process_model));
-    process_box_->setCurrentIndex(mod->process_model.empty() ? 0 : std::max(0, at));
+    process_box_->setCurrentIndex(mod->process_model.empty() ? 0 : at);
+    if (at < 0 && !mod->process_model.empty()) {
+        caption += QStringLiteral(" — runs '%1', which is not a process model of this document")
+                       .arg(QString::fromStdString(mod->process_model));
+    }
+    module_caption_->setText(caption);
     // Only the kinds that may hold one. The command refuses the rest, and a combo box that
     // offers an edit which is always refused is a combo box the user learns to ignore.
     const bool may = mod->kind == model::ModuleKind::Processor ||
@@ -1006,12 +1040,28 @@ void NodeEditor::on_disconnect() {
         return;
     }
     const std::string name = c->name;
+    // `ui::Disconnect` addresses a connection BY NAME and removes the first one that answers to
+    // it. A document the validator refuses can carry two of one name, and then a click on the
+    // second row selects the first (which is what the table highlights and the diagram draws
+    // selected) and the second cannot be deleted from here at all. The delete still happens -
+    // refusing it would leave a document that cannot be saved with no way out of this editor -
+    // but it says which one went and that there was more than one.
+    const std::size_t many = connection_namesakes(name);
     const EditError e =
         submit(std::make_unique<ui::Disconnect>(diagram_->node_model(), name));
-    say(e == EditError::Ok
-            ? QStringLiteral("Disconnected %1.").arg(QString::fromStdString(name))
-            : QStringLiteral("Could not disconnect %1: %2.")
-                  .arg(QString::fromStdString(name), QString::fromLatin1(ui::describe(e))));
+    if (e != EditError::Ok) {
+        say(QStringLiteral("Could not disconnect %1: %2.")
+                .arg(QString::fromStdString(name), QString::fromLatin1(ui::describe(e))));
+        return;
+    }
+    QString text = QStringLiteral("Disconnected %1.").arg(QString::fromStdString(name));
+    if (many > 1) {
+        text += QStringLiteral(" %1 connections of this node model were called '%2', which a "
+                               "model file cannot carry; the FIRST of them was the one removed.")
+                    .arg(many)
+                    .arg(QString::fromStdString(name));
+    }
+    say(text);
 }
 
 void NodeEditor::on_connection_row_chosen() {

@@ -218,6 +218,16 @@ const model::PacketFormat* PacketFormatEditor::current() const {
     return nullptr;
 }
 
+std::size_t PacketFormatEditor::namesakes(const std::string& field) const {
+    const model::PacketFormat* pf = current();
+    if (pf == nullptr) return 0;
+    std::size_t n = 0;
+    for (const model::PacketField& f : pf->fields) {
+        if (f.name == field) ++n;
+    }
+    return n;
+}
+
 const model::PacketField* PacketFormatEditor::selected_field() const {
     const model::PacketFormat* pf = current();
     if (pf == nullptr || stack_->selected().empty()) return nullptr;
@@ -300,16 +310,40 @@ void PacketFormatEditor::refresh_field_panel() {
         return;
     }
     const std::optional<std::size_t> at = stack_->selected_position();
-    field_caption_->setText(QStringLiteral("%1 (field %2 of %3)")
-                                .arg(QString::fromStdString(f->name))
-                                .arg(at.has_value() ? *at + 1 : 0)
-                                .arg(current() == nullptr ? 0 : current()->fields.size()));
+    QString caption = QStringLiteral("%1 (field %2 of %3)")
+                          .arg(QString::fromStdString(f->name))
+                          .arg(at.has_value() ? *at + 1 : 0)
+                          .arg(current() == nullptr ? 0 : current()->fields.size());
+    // A field is addressed BY NAME - `DeleteField`, `SetFieldType` and `SetFieldWidth` all
+    // search for one - and a document the validator refuses can carry two fields of one name.
+    // Every one of those commands then finds the FIRST, so a click on the second selects the
+    // first (which is what the stack highlights) and the second cannot be edited from here at
+    // all. That is a limit, and a limit the user is told about beats a button that quietly
+    // edits a field they were not pointing at.
+    if (const std::size_t n = namesakes(f->name); n > 1) {
+        caption += QStringLiteral(" — %1 fields of this format are called '%2', which a model "
+                                  "file cannot carry; only the first can be edited here")
+                       .arg(n)
+                       .arg(QString::fromStdString(f->name));
+    }
     type_->setEnabled(true);
     const int row = type_->findData(static_cast<int>(f->type));
     if (row >= 0) type_->setCurrentIndex(row);
     bits_->setText(QString::number(f->bits));
+    // SET, not "set when found". `Apply to field` submits what this combo says, so a selection
+    // left over from the previous field is an edit nobody asked for: a field carrying a format
+    // the document has lost would otherwise read as carrying whichever format happened to be
+    // selected, and one press of Apply - meaning "change nothing" - would point it there for
+    // real. `findText` gives -1 for a name the list does not hold, which shows nothing.
     const int ref_row = ref_->findText(QString::fromStdString(f->format_ref));
-    if (ref_row >= 0) ref_->setCurrentIndex(ref_row);
+    ref_->setCurrentIndex(ref_row);
+    if (ref_row < 0 && !f->format_ref.empty()) {
+        // The one case the stack also marks "no such format". Saying it here as well is what
+        // keeps the empty combo from reading as "carries nothing".
+        caption += QStringLiteral(" — carries '%1', which is not a format of this document")
+                       .arg(QString::fromStdString(f->format_ref));
+    }
+    field_caption_->setText(caption);
     const bool is_packet = f->type == model::FieldType::Packet;
     bits_->setEnabled(!is_packet);
     ref_->setEnabled(is_packet);
@@ -491,6 +525,20 @@ void PacketFormatEditor::on_apply() {
     const auto type = static_cast<model::FieldType>(type_->currentData().toInt());
     const std::string ref =
         type == model::FieldType::Packet ? ref_->currentText().toStdString() : std::string();
+    if (type == model::FieldType::Packet && ref.empty()) {
+        // Nothing is named, so there is nothing to submit - and the one way to get here with a
+        // field that already IS a packet field is a `format_ref` the document does not hold.
+        // Submitting the empty name would be refused anyway; saying which name is missing is
+        // what the user can act on.
+        say(before.type == model::FieldType::Packet && !before.format_ref.empty()
+                ? QStringLiteral("%1 carries '%2', which is not a format of this document. "
+                                 "Choose the format it should carry.")
+                      .arg(QString::fromStdString(before.name),
+                           QString::fromStdString(before.format_ref))
+                : QStringLiteral("A field that carries a packet needs a format to carry."));
+        refresh_field_panel();
+        return;
+    }
     std::uint32_t bits = 0;
     if (type != model::FieldType::Packet) {
         const std::optional<std::uint32_t> typed = parse_bits(bits_->text());

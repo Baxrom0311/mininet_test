@@ -11,8 +11,8 @@ workflow — build a node out of modules, give a module a process model, define 
 
 `sim/docs/ui-frame.md` sections 1 to 4 are the contract both editors are written against, and
 `sim/docs/ui-core.md` section 2.2 is the command set they use. Section 3 below is the decision
-both of these editors face and nothing else in the interface does; section 10 is the honest list
-of what is not done.
+both of these editors face and nothing else in the interface does; section 9 is what an
+adversarial review of it found, and section 11 is the honest list of what is not done.
 
 ---
 
@@ -252,10 +252,21 @@ because `ValueInvalid` covers four different rules).
 
 Every name either editor holds is looked up again after every notification and survives finding
 nothing: the picked module, the picked connection, the selected field, the module a connect drag
-started from, the field a reorder drag started from, and the row the attribute list is on. A
-rename **moves** a name and a delete takes one away.
+started from, and the field a reorder drag started from. A rename **moves** a name and a delete
+takes one away.
 
-Two places where that is more than a formality:
+One thing in these editors is held as an **index** and not a name, and the sentence above used to
+claim otherwise: the row the module attribute list is on is `QTableWidget::currentRow()`. A
+module's attributes have no name a command can address them by *in the view* - `Clear attribute`
+reads the row and takes the name from the model at that row - so after an edit that removes an
+earlier attribute, that row is a different attribute. It is safe rather than right: the table is
+rewritten in place, every row of it keeps its index, and the highlight the user can see moves
+with the index, so the row the editor acts on is always the row that is highlighted. Nothing
+reorders a module's attributes (`SetModuleAttr` appends or replaces in place, `ClearModuleAttr`
+erases at an index and its revert inserts at the same index), which is the only reason a stale
+index cannot silently point somewhere else.
+
+Two places where holding a name is more than a formality:
 
 - a **rename** is the one edit where the selection is deliberately carried: the editor knows the
   new name, because it is the one that asked for it, so it re-picks the module under its new name
@@ -290,6 +301,16 @@ loosened: a value that does not parse as the row's kind is **not an edit at all*
 dialog, the widget goes back to what the document holds), and `nan`, `inf` and `-inf` count as not
 parsing even though `QString::toDouble` accepts them, because `model::check_value` requires a
 double to be finite and a NaN would leave the document unsaveable. There is a test for each.
+
+The **five** scalar kinds are editable in place, which is one more than the four the "New
+attribute" form offers: an `Enum` value already in a document can be retyped, because its value
+is a symbol and a symbol is text. It needs its own rule for exactly the same reason `nan` does,
+and the first version of this editor did not have one. `model::check_value` sends an `Enum`
+through `check_name`, so an **empty** symbol, one over `kMaxNameLength` (256 bytes) or one
+carrying a control character leaves the document unsaveable just as surely as a NaN does — and a
+module's attributes have no schema, so nothing between the keyboard and the document would have
+stopped it. `parse_value` refuses all three as "not a symbol", no command is submitted and the
+cell goes back; there is a test per case (`tests/test_fidelity.cpp`).
 
 A list or a compound value is **shown and not offered**: editing one needs the kind of tree the
 frame's inspector is, and there is no schema here to build one from.
@@ -357,18 +378,31 @@ revert → **whole-model compare equal**, through `ui::Document` as well as dire
 - `ui::format_widths(m)` — every format's width in **one** pass over the format graph, parallel to
   `Model::packet_formats`. `format_width` is a walk, so asking it per field is that walk per
   field; this shares the memo across the roots. `format_width` is now a single-root call into the
-  same walk, so there is still exactly one width rule in the tree and the test asserts the two
-  agree for every format of a document that has a chain, a shared sub-format and a cycle in it.
+  same walk, so there is exactly one width rule in the tree, and the two agree for **every**
+  format of **any** document — which they did not when this was first written. Sharing one rule
+  is not the same as giving one answer: the two functions seed that shared memo in different
+  orders (`format_width` from the format asked for, `format_widths` from the first format of the
+  document), and **inside a cycle the order decides which member accumulates the other's bits**.
+  With `a` carrying `b` carrying `a`, a walk rooted at `a` reported 24 bits for `a` and a walk
+  over the document reported 8, so the ruler and the box drawn under it disagreed on one screen.
+  A format that reaches a cycle now reports **no width at all** — `bits` 0, `variable` false,
+  `cyclic` true — which is both what the editor already says in words ("CONTAINS ITSELF: this
+  format has no finite size") and the only answer that does not depend on where the walk started.
+  `cyclic` itself was always order-independent: it means "reaches a cycle", which is a property
+  of the graph. The test is a cycle whose members have widths of their own; the test that was
+  here before used a cycle of two empty formats, where both answers are zero and the
+  disagreement cannot show.
 
 **Three `describe` overloads** for `model::ModuleKind`, `model::FieldType` and `model::ConnKind`,
 so that there is one spelling of "queue" and a status line and a combo box cannot disagree.
 
 ## 7. Tests
 
-`netlab_ui_node_tests`: **71 cases, 1074 assertions**, measured by running the binary at this
+`netlab_ui_node_tests`: **79 cases, 1320 assertions**, measured by running the binary at this
 revision. Catch2 with its own `main()` (a `QApplication` has to exist before the first widget),
-`QT_QPA_PLATFORM=offscreen` on the ctest test and defaulted in the binary. Plus **23 cases, 169
-assertions** in `netlab_ui_core_tests` for the layout and the new command.
+`QT_QPA_PLATFORM=offscreen` on the ctest test and defaulted in the binary. Plus **25 cases, 180
+assertions** in `netlab_ui_core_tests` for the layout and the new command. (The review that
+followed this piece added 8 cases here and 2 there; it was 71/1074 and 23/169 when it started.)
 
 Everything is driven by posting real Qt events at the views — `QApplication::sendEvent` to the
 scroll areas' viewports, which is where a `QAbstractScrollArea` receives them — or by the widgets'
@@ -382,6 +416,7 @@ made passes every assertion.
 | `tests/test_packet_editor.cpp` | 19 cases: the box widths and their ratios, the ruler's three statements, add/delete/retype/resize/reorder, the drag and its preview, the cycle, `File > New` |
 | `tests/test_robustness.cpp` | 12 cases: see below |
 | `tests/test_cost.cpp` | 7 cases: section 7.2 |
+| `tests/test_fidelity.cpp` | 8 cases, from the review: section 11. One question — does what the user SEES match what the document HOLDS, and does what the editor SUBMITS mean what the user DID — asked of every place where the answer turned out to be no, plus the two coverage cases that found nothing (every gesture's undo, and every gesture that changes nothing) |
 | `tests/node_fixture.hpp` | a **valid** document — it is written as a real `.nlm` by one of the tests — with a module in every band, both wire kinds, a module a link names as its port, and a second node model with a module of the same name |
 
 One thing in the fixture is worth knowing before reading the tests: the trap case changes `tx`
@@ -417,6 +452,17 @@ holds anyway:
 | `netlab_ui_node_tests` run 8 times consecutively, plus `--order rand` | no failure |
 | TSAN | **not applicable**: this library starts no thread, and the one timer-free gesture state it has is on the GUI thread |
 | the whole `ctest` suite | **not** re-run from this branch; the two long validation gates take about forty minutes between them and nothing here touches a module they cover. What was run is the four UI suites above |
+
+Re-run after the review's fixes, which touch `sim/ui/core` and so every editor:
+
+| | |
+|---|---|
+| GCC 15.2, development build | `netlab_ui_node_tests` (79 cases), `netlab_ui_core_tests` (159 cases), `netlab_ui_frame_tests` (43), `netlab_ui_canvas_tests` (47), `netlab_ui_run_tests` (46) — all pass |
+| GCC 15.2, optimised (`-DNETLAB_SANITIZE=OFF -DCMAKE_BUILD_TYPE=Release`) | `netlab_ui_node_tests`, `netlab_ui_core_tests` — all pass |
+| Clang 21.1, development build (ASan+UBSan) | `netlab_ui_node_tests`, `netlab_ui_core_tests` — all pass |
+| `netlab-studio` | rebuilt, and both checks of section 8 re-run: the packed fixture opens with no diagnostic and the negative control is still refused by name |
+| `netlab_ui_node_tests` three times with `--order rand` | no failure |
+| `ctest` on everything but the two long validation gates | **35 of 35 suites pass**, 652 s with `-j6`. More than the branch itself ran, and worth running because this review's fix is in `sim/ui/core` |
 
 ### 7.2 What one interaction costs, and where the cost was
 
@@ -490,7 +536,7 @@ as, and about thirty times faster:
 | one repaint of a 1000-module diagram | 20.1 ms | **9.24 ms** |
 | one repaint of a 2000-field stack | 2.8 ms | **0.72 ms** |
 | one notification on a 2000-field format | 1.9 ms | **0.02 ms** |
-| the layout of 1000 chained formats | 16.4 ms | **0.44 ms** |
+| the layout of 1000 chained formats | 8.75 ms | **0.21 ms** |
 | adding a module end to end, 1000 modules | 68 ms | **17.8 ms** |
 | one `Edit > Undo` of it | 59 ms | **14.9 ms** |
 
@@ -499,6 +545,15 @@ the repaint (2.2×, because the offscreen platform's rasterising is not what the
 down) and the end-to-end edit (3.8×, because it is mostly the frame's revalidation of the whole
 document, which is somebody else's cost). Every figure in both columns is a run on this machine
 while it carried other agents.
+
+The chained-format line is the one the review moved, and it moved because a correctness fix took
+a walk away rather than because anything was tuned: `layout_of_packet_format` was calling
+`format_width` for the ruler **and** `format_widths` for the boxes, which is the format graph
+walked twice, and taking the ruler out of the same memo as the boxes is what made the two agree
+(section 6). MEASURED as the best of five consecutive runs of the one cost case, development
+build, GCC 15.2, on this machine while it carried other agents: **18.43 ms before, 8.75 ms
+after**; the typical run was 29 ms before and 13 ms after, which is why the best of five is
+quoted for both rather than one run of each. Optimised, best of one run: **0.21 ms**.
 
 ### 7.3 What the suites cost
 
@@ -515,7 +570,7 @@ and the run editor are, so the binary contains both editors:
 
 ```
 $ nm -C ui/app/frame/netlab-studio | grep -c 'netlab::ui::node::'
-470
+472
 $ strings -el ui/app/frame/netlab-studio | grep -cE '^(node|packet)\.[a-z_]+$'
 50
 ```
@@ -544,7 +599,100 @@ The same refusal, through the window's own `File > Open` rather than the command
 in `test_robustness.cpp` ("a file that is not a model is refused by name"), including that the
 message names the file and that the open document is untouched.
 
-## 9. Clean room
+## 9. What the adversarial review of this piece found
+
+One lens, asked of every widget and every button: **does what the user SEES match what the
+document HOLDS, and does what the editor SUBMITS mean what the user actually DID?** Six defects,
+all six fixed on the review's branch, each with a test in `tests/test_fidelity.cpp` or
+`sim/ui/core/tests/test_node_layout.cpp` that fails without the fix. Two of them are the same
+defect in two editors, and that pair is the one to remember: **a combo box that keeps a value the
+document does not hold is not a cosmetic problem, because a button submits what the combo box
+says.**
+
+1. **`Apply to field` retyped a field nobody had touched.** `refresh_field_panel` set the
+   "Carries format" combo only *when the format was found* (`if (ref_row >= 0)`), so a field
+   carrying a format the document does not have left the combo on whatever the previous field
+   carried. The combo then read `eth_frame` for a field the document says carries `gone`, and one
+   press of `Apply to field` — the gesture that means "change nothing" — submitted
+   `SetFieldType(..., "eth_frame")` and pointed the field at a different format for real, with an
+   undo entry. Fixed by setting the combo unconditionally (`findText` gives -1, which shows
+   nothing), by saying in the field's caption which format is missing, and by refusing the Apply
+   with that name in the message instead of submitting an empty one.
+2. **The same shape in the node editor**, one step less harmful: `process_box_` used
+   `std::max(0, at)`, so a module running a process model the document has lost read as
+   `(none)` — a different document from the one on disk, and one the editor itself contradicts
+   the moment `why_kind_refused` quotes the missing name back at the user. Fixed the same way,
+   with the module caption saying what is missing. No edit could be submitted from it (`updating_`
+   covers every refresh), which is why it is a lie and not a wrong edit.
+3. **An enum module attribute could be typed into a value the file cannot carry.**
+   `model::check_value` sends an `Enum` through `check_name`, so an empty symbol, one over 256
+   bytes, or one carrying a control character leaves the document **unsaveable** — and a module's
+   attributes have no schema, so this editor's own list is the only thing between the keyboard and
+   the document. This is the `nan` defect of `sim/docs/ui-frame.md` 4 in a new place, and it was
+   reachable from a document the validator accepts: a valid `.nlm` with one enum module attribute
+   plus one keystroke. Three tests, one per way of breaking it. 4.6 has the rule.
+4. **The ruler contradicted the boxes under it.** `layout_of_packet_format` took the format's
+   total from `format_width` and each field's width from `format_widths`, which are two walks
+   that seed one memo in two different orders — and inside a cycle the order decides which member
+   of the cycle accumulates the other's bits. Fixed in `sim/ui/core`: a format that reaches a
+   cycle reports no width at all, which is the only order-independent answer and is what the
+   editor already says in words, and the ruler now comes out of the same pass as the boxes.
+   Section 6 has the arithmetic, and the fix made the 1000-chained-format layout 2.1× cheaper by
+   deleting a walk (7.2).
+5. **and 6. Two objects of one name, where a command can reach only the first.** A document the
+   validator refuses can carry two fields called `dup` or two connections called `mac_tx`. Both
+   editors address them by name, so a click on the second selected the first — which both views
+   then highlight, so the view is at least self-consistent — and `Move up` / `Disconnect` edited
+   the first. The user's gesture did not mean what they did: `Disconnect` on the duplicate row
+   removed the ORIGINAL wire and left the duplicate, and the status line said "Disconnected
+   mac_tx", which is true of either. Both editors now say that the name is not unique and which
+   one they can act on. The delete still happens, deliberately: refusing it would leave a
+   document that cannot be saved with no way out of this editor. Reaching the second one needs
+   position-addressed commands in `sim/ui/core` — section 11 item 11.
+
+**Where the review looked hard and found nothing**, which is worth as much as the list above:
+
+- **Every gesture's undo.** All eighteen gestures the two editors offer — including the two
+  reorder drags, in both directions, and the deletes from the middle of a list — are exactly ONE
+  undo entry whose revert restores the whole model, compared with `model::Model::operator==`,
+  which compares `modules`, `connections` and `fields` in the order they stand in. Seven gestures
+  that change nothing (a click, a drag that ends in the box it started in, a drag that lands on
+  nothing, a field dragged back to where it started, a field dragged down and back, `Apply` with
+  nothing changed, the same kind chosen again) leave no undo entry at all. Two cases in
+  `test_fidelity.cpp`; nothing had to be fixed for either.
+- **An edit submitted from inside `document_changed`.** Every handler that submits begins with
+  `if (updating_) return;` or is a `QAction::triggered` a refresh cannot raise, and the
+  `updating_` flag is saved and restored rather than set and cleared, so a nested refresh cannot
+  switch it off early. No path was found from a refresh to a `submit`.
+- **A widget destroyed inside its own signal.** Nothing in this directory deletes a widget.
+  `fill_combo`'s `clear()` is never reached from the combo's own `currentIndexChanged`, and the
+  two tables hold items and no cell widgets at all.
+- **The on-disk encoding.** The geometry decision (section 3) took option (a), so nothing under
+  `sim/modules/model` was touched, `kFormatMinor` did not move, and the "is a file written by the
+  old encoding still read" question has no content for this piece. The round trip is still
+  checked: one test writes the fixture as a real `.nlm`, reopens it through `File > Open` and
+  asserts the module and field order the computed layout is keyed on.
+- **The refusal paths.** Every refused edit in both editors puts its widget back from the model
+  (`refresh_module_panel`, `refresh_attributes`, `refresh_field_panel`) and reports from the
+  return value, which is what the host requires because it announces nothing when it refuses.
+  There is no check box anywhere in this directory, which is the widget that would have shown an
+  edit before the command was asked.
+
+Two things the review deliberately did **not** change:
+
+- `ui::SetAttr`, `ui::SetModuleAttr` and `ui::MoveNode` do not validate the VALUE they are given,
+  so a command can make a document unsaveable. That is this project's standing decision and not a
+  defect here: `sim/ui/app/frame/tests/test_frame.cpp` and the canvas's tests assert that
+  `MoveNode` with a NaN coordinate returns `Ok`, because a document is allowed to be invalid while
+  it is being built and the validator's complaint is a label in the status area. The rule that
+  keeps a document saveable therefore lives in the VIEW, which is where defect 3 was fixed.
+- `ui::ReorderField::apply` returns `Ok` for `from == to` and so leaves an undo entry that does
+  nothing. No gesture can reach it — `FieldStack` emits no signal for a drag that changes nothing
+  and `on_move` is bounded by the ends — but `NothingToDo` is what `command.hpp` says that state
+  should be. It is pre-existing, in `sim/ui/core`, and shared with whatever edits a packet format
+  next.
+
+## 10. Clean room
 
 Nothing of the commercial product is in this directory. No file of it was read while this was
 written; what was used is this repository's own `sim/docs/spec-ui.md` 4.2 and 4.4, which state in
@@ -553,7 +701,7 @@ our own words what a node editor and a packet format editor are, and the headers
 derived from our specification's sentence plus the engine's own `is_source`/`is_sink` rule, not
 from anybody's layout file.
 
-## 10. What is NOT done
+## 11. What is NOT done
 
 1. **A user cannot arrange the diagram.** Section 3 is the decision and what it costs. If and
    when it changes, it arrives as the `Model::extensions` side-car with geometry folded into the
@@ -589,5 +737,18 @@ from anybody's layout file.
 9. **The connection form does not pre-fill a free output index.** A user who drags a second wire
    out of a module that already streams from output 0 is told the index is in use rather than
    being offered the next free one.
-10. **Only the four scalar value kinds can be typed into a module attribute.** Enum, list and
-    compound values already in a document are shown read-only (4.6).
+10. **Only the four scalar value kinds can be ADDED as a module attribute**, and only five of the
+    seven can be edited at all. The "New attribute" form offers boolean, integer, number and
+    text; an `Enum` already in a document can be retyped in place (4.6, and the symbol has to be
+    a name the file format can carry), and a list or a compound is shown read-only.
+11. **A second object of one name cannot be reached at all.** Every by-name command in
+    `sim/ui/core` — `DeleteField`, `SetFieldType`, `SetFieldWidth`, `Disconnect`, `DeleteModule`,
+    `RenameModule`, `SetModuleAttr` — finds the FIRST object that answers to the name, so in a
+    document that carries two fields called `dup`, or two connections called `mac_tx`, the second
+    one can be seen, selected (the selection moves to the first, which is what will be edited)
+    and never edited. Both editors now SAY so rather than letting a button act on an object the
+    user was not pointing at (section 9), which is the whole of the fix available here: making
+    the second reachable means a position-addressed form of each of those commands, in
+    `sim/ui/core`, with an apply → revert → whole-model compare test each. `model::validate`
+    refuses such a document and `ui::Document` holds it, which is why it is a gap and not a
+    non-question.
