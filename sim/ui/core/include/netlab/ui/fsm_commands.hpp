@@ -141,6 +141,40 @@ private:
     std::string name_;
 };
 
+// A state's ENTER and EXIT executives: the user's own code, run when the machine arrives in the
+// state and when it leaves it. They are TEXT and nothing here parses them - `fsm_codec.hpp` says
+// why, and the engine binds them by name at compile time, so a name this build cannot bind is a
+// `FsmErrc::UnboundExecutive` from the engine and not an edit this layer can refuse.
+//
+// They are two commands and not one because they are two undo entries: a user who types an enter
+// executive and then an exit executive has made two edits and expects two undos. Setting one to
+// the text it already holds is `EditError::NothingToDo` - the same answer `MoveNode` gives for a
+// click that moves nothing, and for the same reason: `Ok` would cost an undo entry, a discarded
+// redo branch, a modified flag and a revalidation for an edit that changed nothing.
+class SetStateEnterExec final : public FsmCommand {
+public:
+    SetStateEnterExec(std::string process_model, std::string state, std::string code);
+    std::string describe() const override;
+
+protected:
+    EditError edit(process::FsmDef& def) override;
+
+private:
+    std::string state_, code_;
+};
+
+class SetStateExitExec final : public FsmCommand {
+public:
+    SetStateExitExec(std::string process_model, std::string state, std::string code);
+    std::string describe() const override;
+
+protected:
+    EditError edit(process::FsmDef& def) override;
+
+private:
+    std::string state_, code_;
+};
+
 // --- transitions -------------------------------------------------------------------------
 
 // Appended, so it is evaluated last out of its source state. A second transition out of the
