@@ -36,12 +36,12 @@ set_target_properties(netlab_ui_frame PROPERTIES AUTOMOC ON)
 # the only shared lines it needs are this one and its `add_editor` in main.cpp. The arrow still
 # points one way - `netlab_ui_frame` does not depend on any editor, and nothing in this directory
 # includes one - so adding an editor to the application costs two lines and touches no editor but
-# its own. `netlab_ui_canvas` and `netlab_ui_run` are defined in sibling directories that
-# `sim/ui/app/CMakeLists.txt` adds beside this one; CMake resolves a target named before it is
-# defined, so the directories stay independent of each other's order.
+# its own. `netlab_ui_canvas`, `netlab_ui_process` and `netlab_ui_run` are defined in sibling
+# directories that `sim/ui/app/CMakeLists.txt` adds beside this one; CMake resolves a target
+# named before it is defined, so the directories stay independent of each other's order.
 add_executable(netlab_studio src/main.cpp)
 target_link_libraries(netlab_studio
-  PRIVATE netlab_ui_frame netlab_ui_canvas netlab_ui_run netlab_warnings)
+  PRIVATE netlab_ui_frame netlab_ui_canvas netlab_ui_process netlab_ui_run netlab_warnings)
 set_target_properties(netlab_studio PROPERTIES OUTPUT_NAME netlab-studio AUTOMOC ON)
 
 # The tests need a QApplication before any widget exists, so they bring their own main() rather
