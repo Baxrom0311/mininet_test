@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "netlab/ui/command.hpp"
 
@@ -119,5 +120,16 @@ struct FormatWidth {
     bool operator==(const FormatWidth&) const = default;
 };
 FormatWidth format_width(const model::Model& m, const std::string& packet_format);
+
+// The width of EVERY format of the document, parallel to `Model::packet_formats`, in ONE pass
+// over the format graph.
+//
+// It exists because a view that draws the fields of one format needs the width of each format
+// that format CARRIES, and `format_width` is a walk: asking it per field is that walk per field,
+// which on a header of 500 carried formats in a document of 500 formats is a quarter of a
+// million format visits for one repaint. Sharing the memo across the roots makes it one visit
+// per format. The answer for any one format is exactly what `format_width` gives for it - the
+// same code decides it - which is why there is no second width rule anywhere.
+std::vector<FormatWidth> format_widths(const model::Model& m);
 
 }  // namespace netlab::ui

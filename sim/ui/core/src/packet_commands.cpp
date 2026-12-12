@@ -274,15 +274,16 @@ void add_bits(std::uint64_t* into, std::uint64_t more) {
 //
 // A cycle is reported rather than followed. The loader refuses one, but an editor holds one for
 // the moment between the two commands that make and break it, and the ruler is drawn in between.
-FormatWidth width_of(const Model& m, const std::string& name) {
-    const detail::ByName<model::PacketFormat> index(m.packet_formats);
-    const std::size_t count = m.packet_formats.size();
-    const std::size_t start = index.index_of(name);
-    if (start == count) return FormatWidth{};  // a format that is not there has no width
+enum class Mark : std::uint8_t { Unknown = 0, Walking, Done };
 
-    enum class Mark : std::uint8_t { Unknown = 0, Walking, Done };
-    std::vector<Mark> mark(count, Mark::Unknown);
-    std::vector<FormatWidth> width(count);
+// Works out the width of `start` and of every format it reaches, into `width`, skipping whatever
+// `mark` already says is Done. The memo is a parameter rather than a local so that one walk can
+// serve several roots - which is what `format_widths` is - without a second copy of this rule
+// existing anywhere.
+void walk_from(const Model& m, const detail::ByName<model::PacketFormat>& index,
+               std::size_t start, std::vector<Mark>& mark, std::vector<FormatWidth>& width) {
+    const std::size_t count = m.packet_formats.size();
+    if (start >= count || mark[start] != Mark::Unknown) return;
     struct Frame {
         std::size_t format;
         std::size_t field;
@@ -329,13 +330,28 @@ FormatWidth width_of(const Model& m, const std::string& name) {
         }
         ++stack.back().field;
     }
-    return width[start];
 }
 
 }  // namespace
 
 FormatWidth format_width(const Model& m, const std::string& packet_format) {
-    return width_of(m, packet_format);
+    const detail::ByName<model::PacketFormat> index(m.packet_formats);
+    const std::size_t count = m.packet_formats.size();
+    const std::size_t start = index.index_of(packet_format);
+    if (start == count) return FormatWidth{};  // a format that is not there has no width
+    std::vector<Mark> mark(count, Mark::Unknown);
+    std::vector<FormatWidth> width(count);
+    walk_from(m, index, start, mark, width);
+    return width[start];
+}
+
+std::vector<FormatWidth> format_widths(const Model& m) {
+    const detail::ByName<model::PacketFormat> index(m.packet_formats);
+    const std::size_t count = m.packet_formats.size();
+    std::vector<Mark> mark(count, Mark::Unknown);
+    std::vector<FormatWidth> width(count);
+    for (std::size_t i = 0; i < count; ++i) walk_from(m, index, i, mark, width);
+    return width;
 }
 
 }  // namespace netlab::ui
