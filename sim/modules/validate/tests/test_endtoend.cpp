@@ -92,7 +92,7 @@ TEST_CASE("the point-to-point case reproduces its exact reference numbers", "[va
     auto r = run_case(c, builtin_runners(), options("e2e-ptp", shipped_reference_root()));
     REQUIRE(r.has_value());
     expect_pass(*r);
-    REQUIRE(r->comparisons.size() == 7);
+    REQUIRE(r->comparisons.size() == 9);
     for (const auto& cmp : r->comparisons) {
         INFO(cmp.stat);
         // The case is compared against a real capture of the reference simulator, not against its
@@ -103,14 +103,21 @@ TEST_CASE("the point-to-point case reproduces its exact reference numbers", "[va
         // Deterministic model: every seed gives the same number, so there is nothing to average.
         CHECK(cmp.ours.stddev == 0.0);
     }
-    // In the order the case declares them.
+    // In the order the case declares them. The two queuing-delay rows joined on 2026-12-12, when
+    // issue N-V2 was settled: the statistic is the wait plus the transmitted packet's own
+    // transmission time, so at this operating point - where nothing ever waits - it is the 1 ms
+    // transmission time of a 1000-bit packet at 1 Mbit/s. Under the definition this project used
+    // before that date both numbers would be 0, which is why they are asserted by value here and
+    // not only counted.
     CHECK_THAT(r->comparisons[0].ours.mean, WithinRel(100000.0, 1e-9));  // bits/s on the link
     CHECK_THAT(r->comparisons[1].ours.mean, WithinRel(100.0, 1e-9));     // packets/s on the link
     CHECK_THAT(r->comparisons[2].ours.mean, WithinRel(10.0, 1e-9));      // percent utilization
-    CHECK_THAT(r->comparisons[3].ours.mean, WithinRel(0.003, 1e-9));     // mean end-to-end delay
-    CHECK_THAT(r->comparisons[4].ours.mean, WithinRel(0.003, 1e-9));     // worst end-to-end delay
-    CHECK_THAT(r->comparisons[5].ours.mean, WithinRel(100.0, 1e-9));     // packets delivered
-    CHECK_THAT(r->comparisons[6].ours.mean, WithinRel(100.0, 1e-9));     // packets offered
+    CHECK_THAT(r->comparisons[3].ours.mean, WithinRel(0.001, 1e-9));     // mean link queuing delay
+    CHECK_THAT(r->comparisons[4].ours.mean, WithinRel(0.001, 1e-9));     // worst link queuing delay
+    CHECK_THAT(r->comparisons[5].ours.mean, WithinRel(0.003, 1e-9));     // mean end-to-end delay
+    CHECK_THAT(r->comparisons[6].ours.mean, WithinRel(0.003, 1e-9));     // worst end-to-end delay
+    CHECK_THAT(r->comparisons[7].ours.mean, WithinRel(100.0, 1e-9));     // packets delivered
+    CHECK_THAT(r->comparisons[8].ours.mean, WithinRel(100.0, 1e-9));     // packets offered
     // Nothing is compared against theory any more, so the warning that used to say so is gone.
     CHECK(r->warnings.empty());
 }

@@ -58,13 +58,82 @@ TEST_CASE("ptp transfer time = txdel + propdel exactly; occupancy serialises the
     auto* s = net.stats().find("l", "point-to-point.throughput (bits/sec)");
     REQUIRE(s != nullptr);
     REQUIRE_THAT(s->scalar(net.run_start(), net.run_end()), WithinRel(24000.0 / 0.1, 1e-12));
-    auto* qd = net.stats().find("l", "point-to-point.queuing delay (sec)");
-    REQUIRE(qd != nullptr);
-    REQUIRE(qd->count() == 3);
-    REQUIRE_THAT(qd->samples().max(), WithinRel(0.014, 1e-9));  // third packet: enqueued 3 ms, sent 17 ms
     auto* util = net.stats().find("A.tx.channel [0]", "point-to-point transmitter.utilization");
     REQUIRE(util != nullptr);
     REQUIRE_THAT(util->scalar(net.run_start(), net.run_end()), WithinRel(24.0, 1e-9));  // 24 ms busy of 100 ms, percent
+}
+
+// Issue N-V2 in sim/docs/netmodel.md. `queuing delay (sec)` is the interval from a packet
+// reaching the transmitter to its LAST bit leaving - its wait PLUS its own transmission time -
+// and the sample is written at that last-bit instant, not when transmission begins. Both halves
+// of that are the reference's behaviour and both were measured there (the definition packet by
+// packet to 1.8e-15 s over 30 406 packets at rho = 0.8 with a random packet size, the write
+// instant to 0 s exactly). The scenario below is the one above: three 8000-bit packets handed to
+// a 1 Mbit/s transmitter at 1, 2 and 3 ms, so the queue is occupied, every packet's own service
+// time is the same 8 ms, and wait and service are separately visible in each sample.
+TEST_CASE("ptp queuing delay = wait + this packet's own transmission time, written at its last bit", "[ptp][nv2]") {
+    Network net(1);
+    auto a = add_ptp_host(net, "A", std::make_unique<PeriodicSource>(SimTime::from_ms(1), SimTime::from_ms(1), 8000, 3),
+                          std::make_unique<Sink>());
+    auto b = add_ptp_host(net, "B", std::make_unique<Sink>(), std::make_unique<Recorder>());
+    LinkAttrs la;
+    la.data_rate_bps = 1e6;  // 8000 bits -> 8 ms
+    la.delay = SimTime::from_ms(2);
+    REQUIRE(net.add_ptp_link("l", Endpoint{a.node, a.tx, a.rx}, Endpoint{b.node, b.tx, b.rx}, la, /*duplex=*/false));
+    net.request_vectors("l", "*");
+    net.request_vectors("A.tx.channel [0]", "*");
+    REQUIRE(run_network(net, SimTime::from_ms(100)));
+
+    // Transmissions: 1->9, 9->17, 17->25 ms; the packets reached the transmitter at 1, 2, 3 ms.
+    // So the three samples are 8, 15 and 22 ms, written at 9, 17 and 25 ms. Under the OLD
+    // definition they were 0, 7 and 14 ms written at 1, 9 and 17 ms - every value and every
+    // instant moves, which is what makes this test the pin on the decision rather than on a
+    // number.
+    const std::vector<std::pair<std::int64_t, std::int64_t>> want = {{9, 8}, {17, 15}, {25, 22}};
+    for (const char* owner : {"l", "A.tx.channel [0]"}) {
+        const std::string name = std::string(owner) == "l" ? "point-to-point.queuing delay (sec)"
+                                                           : "point-to-point transmitter.queuing delay (sec)";
+        auto* qd = net.stats().find(owner, name);
+        REQUIRE(qd != nullptr);
+        REQUIRE(qd->count() == 3);
+        const auto& s = qd->series();
+        REQUIRE(s.size() == want.size());
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            CHECK(s[i].first.ps() == want[i].first * 1'000'000'000);
+            CHECK_THAT(s[i].second, WithinRel(static_cast<double>(want[i].second) * 1e-3, 1e-12));
+        }
+        // The service term is not merely right on average: every sample exceeds the wait by this
+        // packet's own 8 ms, and the smallest sample is the service time of the packet that did
+        // not wait at all.
+        CHECK_THAT(qd->samples().min(), WithinRel(0.008, 1e-12));
+        CHECK_THAT(qd->samples().max(), WithinRel(0.022, 1e-12));
+    }
+    // The control that separates the three candidate definitions from each other. With EQUAL
+    // packet sizes "wait + own service" and "wait + the PREVIOUS packet's service" agree on every
+    // sample but the first, which is why the measurement that settled this needed a random packet
+    // size. Here the sizes differ: 4000, 8000 and 2000 bits all handed in at t = 1 ms, so the
+    // transmissions are 1->5, 5->13 and 13->15 ms and the three candidates are three different
+    // series.
+    //   wait + own service      : 4, 12, 14 ms  (ours now, and the reference's)
+    //   wait + previous service : 4,  8, 20 ms
+    //   wait alone              : 0,  4, 12 ms  (ours before)
+    Network net2(1);
+    auto c = add_ptp_host(net2, "A",
+                          std::make_unique<BurstSource>(SimTime::from_ms(1), std::vector<std::uint64_t>{4000, 8000, 2000}),
+                          std::make_unique<Sink>());
+    auto d = add_ptp_host(net2, "B", std::make_unique<Sink>(), std::make_unique<Recorder>());
+    REQUIRE(net2.add_ptp_link("l", Endpoint{c.node, c.tx, c.rx}, Endpoint{d.node, d.tx, d.rx}, la, /*duplex=*/false));
+    net2.request_vectors("l", "*");
+    REQUIRE(run_network(net2, SimTime::from_ms(100)));
+    auto* qd2 = net2.stats().find("l", "point-to-point.queuing delay (sec)");
+    REQUIRE(qd2 != nullptr);
+    const std::vector<std::pair<std::int64_t, std::int64_t>> want2 = {{5, 4}, {13, 12}, {15, 14}};
+    const auto& s2 = qd2->series();
+    REQUIRE(s2.size() == want2.size());
+    for (std::size_t i = 0; i < want2.size(); ++i) {
+        CHECK(s2[i].first.ps() == want2[i].first * 1'000'000'000);
+        CHECK_THAT(s2[i].second, WithinRel(static_cast<double>(want2[i].second) * 1e-3, 1e-12));
+    }
 }
 
 TEST_CASE("ptp arrival instants are exact in ps", "[ptp]") {

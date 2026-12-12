@@ -1170,19 +1170,20 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 137`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 141`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn a
-hundred and thirty-seven passing comparisons into zero and the test would still exit 0 having
-compared nothing at all. A hundred and thirty-seven is the total of the statistics of the ready
+hundred and forty-one passing comparisons into zero and the test would still exit 0 having
+compared nothing at all. A hundred and forty-one is the total of the statistics of the ready
 cases that AGREE with their reference, and every term is RECOMPUTED FROM A RUN rather than carried
-forward: `ptp-link-throughput-delay` 7 + `mm1-queue` 4 + `aloha-bus-collisions` 12 +
+forward: `ptp-link-throughput-delay` 9 + `mm1-queue` 6 + `aloha-bus-collisions` 12 +
 `eth-coax-bus-csmacd` 4 + `eth-switched-lan` 6 + `ip-forward-chain` 7 + `tcp-transfer` 8 +
-`udp-app-throughput` 9 + `rip-convergence` 72 + `ospf-convergence` 8 = 137. It was 122 until the
-two captures of 2026-12-10: `aloha-bus-collisions` went from 2 compared statistics to 12 and
-`ptp-link-throughput-delay` from 2 to 7. Adding such a case, or a statistic to one, means raising
-it. `ospf-convergence` contributes all 8 of its statistics only because it has
+`udp-app-throughput` 9 + `rip-convergence` 72 + `ospf-convergence` 8 = 141. It was 122 until the
+captures of 2026-12-10: `aloha-bus-collisions` went from 2 compared statistics to 12,
+`ptp-link-throughput-delay` from 2 to 7 and `mm1-queue` from 4 to 6, which made 139; settling
+issue N-V2 on 2026-12-12 took `ptp-link-throughput-delay` from 7 to 9 and the total to 141.
+Adding such a case, or a statistic to one, means raising it. `ospf-convergence` contributes all 8 of its statistics only because it has
 a capture: three of them are counts of jittered Hellos, have no closed form at all
 (`StatTarget::no_closed_form`) and could never pass against theory.
 `eth-coax-collisions` is not in that total and not in that gate: it disagrees on purpose, and its
@@ -2838,17 +2839,27 @@ through `-probe NLPTP-link1` and no simulation attribute at all:
 | `l1` `point-to-point.throughput (bits/sec) -->` | sum/time | 100000 | 100000 | 0 | 1e-4 | pass |
 | `l1` `point-to-point.throughput (packets/sec) -->` | sum/time | 100 | 100 | 0 | 1e-6 | pass |
 | `l1` `point-to-point.utilization -->` | time-average | 10.000000000012609 | 10.000000000001512 | -1.1097e-11 | 1e-6 | pass |
+| `l1` `point-to-point.queuing delay (sec) -->` | mean | 0.001000000000001262 | 0.0010000000000000501 | -1.2119e-15 s | 3e-14 s | pass |
+| `l1` `point-to-point.queuing delay (sec) -->` | max | 0.00100000000000477 | 0.001 | -4.7701e-15 s | 3e-14 s | pass |
 | `r1.sink` `Traffic Sink.End-to-End Delay (seconds)` | mean | 0.0030000000000001133 | 0.003000000000000101 | -1.2143e-17 s | 3e-14 s | pass |
 | `r1.sink` `Traffic Sink.End-to-End Delay (seconds)` | max | 0.00300000000000011 | 0.003 | -1.0972e-16 s | 3e-14 s | pass |
 | `r1.sink` `Traffic Sink.Traffic Received (packets/sec)` | sum/time | 100 | 100 | 0 | 1e-6 | pass |
 | `s1.src` `Traffic Source.Traffic Sent (packets/sec)` | sum/time | 100 | 100 | 0 | 1e-6 | pass |
 
-`summary: 7 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`. Four of the seven are
-exactly equal as doubles; the other three differ by the double-grid artefact every case in this
-document has met, three orders inside bands sized from the arithmetic before the capture was taken.
+`summary: 9 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`. Four of the nine are
+exactly equal as doubles; the other five differ by the double-grid artefact every case in this
+document has met, three orders or more inside bands sized from the arithmetic before the capture
+was taken.
+
+The last two rows are new on 2026-12-12: the case compared seven numbers until issue **N-V2** was
+settled and the link's queuing delay became the same quantity on both sides (see below). Their
+reference numbers come from a RE-CAPTURE of the same scenario with a seventh export pattern added,
+and the re-capture reproduced the 2026-12-10 one exactly - all 70 per-seed samples of the seven
+statistics that were already compared came back byte-identical - which is what makes the two new
+numbers trustworthy rather than merely new.
 
 Both sides are deterministic and that is measured: the reference executes 60,005 events in every
-one of the ten runs with byte-identical exports, and our side reports `sd = 0` on all seven.
+one of the ten runs with byte-identical exports, and our side reports `sd = 0` on all nine.
 
 ### What this case settles for every other case: how a link statistic is named
 
@@ -2908,10 +2919,13 @@ uncaptured cases should be assumed to have the same problem until measured.
 
 ### What the capture found: two statistics that do not mean the same thing
 
-Both are ours, both are recorded in `sim/docs/netmodel.md` with their numbers, and both are left
-unfixed - the same treatment as the Ethernet side's E-V5, E-V7 and E-V8, and for the same reason:
-the write instant of a statistic is observable behaviour, and adjusting a model while its
-comparison is being written is what this harness exists to prevent.
+Both are ours, both are recorded in `sim/docs/netmodel.md` with their numbers, and both were left
+unfixed when the case was written - the same treatment as the Ethernet side's E-V5, E-V7 and E-V8,
+and for the same reason: the write instant of a statistic is observable behaviour, and adjusting a
+model while its comparison is being written is what this harness exists to prevent. **Both are now
+fixed, each on a later branch and each after its own measurement** - N-V1 on 2026-12-11 and N-V2 on
+2026-12-12 - and each fix left the case's existing numbers where they were, which is the result
+that confirms a fix here rather than a weak one.
 
 * **N-V1 (FIXED 2026-12-11)**: a link direction's `throughput` WAS one impulse at the END of a
   transmission for us and a held level that starts at its BEGINNING for them (20002 rows against
@@ -2922,10 +2936,24 @@ comparison is being written is what this harness exists to prevent.
   end-of-run terminator, which are the E-V8 family and are excluded by every window this harness
   uses. The same link's `utilization` always had their shape in our code, so the defect was an
   internal inconsistency as much as a disagreement.
-* **N-V2**: `point-to-point.queuing delay (sec)` is the waiting time for us (0 at this load) and
-  the waiting time plus the service time for them (exactly 1 ms, the transmission time of a
-  1000-bit packet at 1 Mbit/s). The case collects it and does not compare it: two definitions are
-  not a disagreement.
+* **N-V2 (CLOSED 2026-12-12)**: `point-to-point.queuing delay (sec)` WAS the waiting time for us
+  (0 at this load) and the waiting time plus the service time for them (exactly 1 ms, the
+  transmission time of a 1000-bit packet at 1 Mbit/s). The case collected it and did not compare
+  it, because two definitions are not a disagreement - and that is the one of these two that
+  needed a second *measurement* before it could be decided at all: at an operating point with an
+  empty queue and a fixed packet size, "wait + this packet's transmission time" and "wait + the
+  previous packet's" are the same number. A loaded point with a RANDOM packet size (scenario
+  `NLQ8-load`, generated from this case's own scenario program, rho = 0.8, two seeds, 30 406
+  packets) separated them: the reference's sample matches "wait + **this** packet's transmission
+  time" to 1.8e-15 s and the alternative is wrong by up to 1.24e-3 s, and the sample is written at
+  that packet's last bit to 0 s exactly. **We adopted their definition**, which is the default
+  answer for a 1:1 rebuild and which nothing in this tree argued against (nothing read the
+  statistic; the wait alone remains recoverable as `queuing delay - size / data rate`, while the
+  converse is not). The statistic is now the same quantity on both sides and the case **compares
+  it**, under `mean` and `max`, taking it from 7 statistics to 9. The reference numbers come from
+  a re-capture of this case's own scenario with the seventh pattern added; the six old values came
+  back unchanged, which is what makes the new one trustworthy. Written up in full in
+  `sim/docs/netmodel.md` issue N-V2.
 
 ### Three properties of the installation that the next scenario builder will meet
 

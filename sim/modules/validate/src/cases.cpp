@@ -116,6 +116,41 @@ ValidationCase ptp_link() {
              "This is the control on the transmission-delay stage itself - it is the only compared "
              "number that depends on the link's data rate, so a wrong rate moves it and nothing "
              "else."),
+        // Compared since 2026-12-12. Until then the two sides measured DIFFERENT quantities under
+        // this name - theirs the wait plus the transmitted packet's own transmission time, ours
+        // the wait alone - and the case collected the statistic on the reference side without
+        // reducing it, because comparing two definitions is not a comparison (issue N-V2 in
+        // sim/docs/netmodel.md). The reference's definition was then measured at a LOADED
+        // operating point with a random packet size, where the three candidate definitions give
+        // three different series, and this project adopted it. The statistic is now the same
+        // quantity on both sides and is compared here.
+        //
+        // At THIS operating point the wait is zero on every packet - the source offers one packet
+        // per 10 ms and a packet takes 1 ms to send - so the number is the pure service term and
+        // the comparison is a statement about the service term alone. That is the right thing for
+        // this case to assert: the service term is the whole of what the two sides used to
+        // disagree about, and a case with an occupied queue would mix it with the wait. MEASURED
+        // on the reference side over the same 100.005 s runs: 10002 samples, every one of them
+        // 1 ms (min 0.00099999999999767, max 0.00100000000000477 over the whole run).
+        stat("l1", "point-to-point.queuing delay (sec) -->", Reduction::Mean, "link queuing delay", "sec",
+             EquivalenceBand{.absolute = 3e-14}, l + "queuing delay (sec) -->",
+             "exact: 1 ms, the transmission time of a 1000-bit packet at 1 Mbit/s, plus a wait of "
+             "zero. The band is the arithmetic and not the margin the capture left, and it is the "
+             "SAME band and the same derivation as the end-to-end delay's below: the reference "
+             "forms this statistic as the difference of two absolute simulation times held as "
+             "doubles, so the difference of the two window means is bounded by "
+             "2 * ulp(duration_s) = 2.9e-14 s. Ours is a difference of two int64 picosecond "
+             "instants and carries no error at all, which is why the bound is the reference's "
+             "alone rather than twice it."),
+        stat("l1", "point-to-point.queuing delay (sec) -->", Reduction::Max, "worst link queuing delay", "sec",
+             EquivalenceBand{.absolute = 3e-14}, l + "queuing delay (sec) -->",
+             "the same series under the reduction that a mean over 9000 samples cannot see. It is "
+             "what makes this comparison a statement about the DEFINITION rather than about an "
+             "average: under the definition this case used before 2026-12-12 the mean would have "
+             "been 0 and the max would have been 0 as well, and under 'wait + the PREVIOUS "
+             "packet's transmission time' both would still be 1 ms here - only a loaded point "
+             "with a random packet size separates those two, which is where the definition was "
+             "measured. Same band for the same reason: it is ulp(TIME) either way."),
         stat("r1.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::Mean, "end-to-end delay", "sec",
              EquivalenceBand{.absolute = 3e-14}, "...r1.sink.Traffic Sink.End-to-End Delay (seconds)",
              "exact: 1 ms transmission + 2 ms propagation, with no queueing (the source is slower "

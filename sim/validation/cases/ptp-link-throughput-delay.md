@@ -172,15 +172,46 @@ single-threaded resource shared with the other agents; the per-step script
 `sim/tools/opnet/fetch_reference.sh` remains the reference implementation and the staging files
 carry exactly the provenance block it writes.
 
+## What stopped being "not compared": the link's queuing delay (2026-12-12)
+
+This case opened issue **N-V2** and for two days did not compare
+`point-to-point.queuing delay (sec) -->`, because the two sides measured different quantities
+under that name: the reference's is the wait **plus the transmitted packet's own transmission
+time**, written at that packet's last bit, and ours was the wait alone, written when transmission
+began. At this operating point the queue is never occupied, so theirs was exactly 1 ms (the
+transmission time of a 1000-bit packet at 1 Mbit/s) and ours was exactly 0.
+
+Which definition this project keeps was a DECISION and not a measurement - but the decision could
+not be taken from this case's data, because at an operating point with an empty queue and a fixed
+packet size "wait + this packet's transmission time" and "wait + the previous packet's" are the
+same number. A loaded point with a random packet size was built for the purpose (`NLQ8-load`,
+generated from this case's own `nlptp.em.c` by `mk_nlptpq.py` so the two cannot drift apart, rho =
+0.8, two seeds, 30 406 transmitted packets) and separated the candidates: the reference's sample
+matches "wait + **this** packet's transmission time" to 1.8e-15 s, the alternative is wrong by up
+to 1.24e-3 s, and the write instant is that packet's last bit to 0 s exactly.
+
+The project adopted the reference's definition on 2026-12-12 - the default answer for a 1:1
+rebuild, and nothing in the tree argued against it - and the statistic is now **compared here**,
+under `mean` and `max`. The case went from seven statistics to nine and the suite gate from 139 to
+141. `sim/docs/netmodel.md` issue N-V2 has the whole argument, the search for dependents and the
+before-and-after of the series shape.
+
+Two things about the comparison are worth stating in the case's own terms:
+
+* **At this operating point the number is the pure service term**, because the wait is zero on
+  every packet. That is the right thing for this case to assert and not a weakness: the service
+  term is the whole of what the two sides used to disagree about, and a case with an occupied
+  queue would mix it with the wait. The case that separates the candidates is the loaded scenario
+  above, which is a measurement rig outside this repository rather than a shipped case.
+* **The band is 3e-14 s, which is the case's end-to-end delay band, derived the same way.** The
+  reference forms this statistic as the difference of two absolute simulation times held as
+  doubles, so the difference of the two window means is bounded by `2 * ulp(100.005) = 2.9e-14 s`.
+  Ours is a difference of two int64 picosecond instants and contributes nothing to the bound,
+  which is why it is the reference's error alone rather than twice it. Nothing about the band is
+  statistical and nothing about it was chosen after seeing the measurement.
+
 ## What is not compared, and why
 
-* **`point-to-point.queuing delay (sec)`.** The reference's is 1 ms at this operating point - the
-  transmission time of a 1000-bit packet at 1 Mbit/s - and ours is 0, because ours is the waiting
-  time alone and theirs includes the service time. Two different definitions are not a
-  disagreement, so the case does not compare them; the statistic is collected on the reference
-  side so the measurement is reproducible, and the difference is written up as issue **N-V2** in
-  `sim/docs/netmodel.md`. Settling which definition we keep needs a loaded operating point, which
-  this case deliberately does not reach.
 * **The reverse direction.** On the reference side `net.l1 [0].point-to-point.throughput (bits/sec)
   <--` holds exactly one sample, a 0 at t = 0, and `net.s1.sink.Traffic Sink.Traffic Received
   (packets/sec)` - s1's own sink - is registered and **never written at all**. On ours the reverse
@@ -199,7 +230,7 @@ carry exactly the provenance block it writes.
   which is where the packet size enters the result; adding the bits/sec forms to our behaviours
   would be a netmodel change made to serve a comparison, which is the wrong order.
 
-## The seven numbers, and the verdict
+## The nine numbers, and the verdict
 
 Ten seeds on each side, the same list in the same order, so the samples are paired; window
 `[10.005, 100.005)` s; the reference side through `-probe NLPTP-link1` with no simulation
@@ -211,6 +242,8 @@ that reaches a compared number.
 | `l1` `point-to-point.throughput (bits/sec) -->` | sum/time | 100000 | 100000 | 100000 | 0 | 1e-4 | pass |
 | `l1` `point-to-point.throughput (packets/sec) -->` | sum/time | 100 | 100 | 100 | 0 | 1e-6 | pass |
 | `l1` `point-to-point.utilization -->` | time-average | 10 | 10.000000000012609 | 10.000000000001512 | -1.1097e-11 | 1e-6 | pass |
+| `l1` `point-to-point.queuing delay (sec) -->` | mean | 0.001 | 0.001000000000001262 | 0.0010000000000000501 | -1.2119e-15 s | 3e-14 s | pass |
+| `l1` `point-to-point.queuing delay (sec) -->` | max | 0.001 | 0.00100000000000477 | 0.001 | -4.7701e-15 s | 3e-14 s | pass |
 | `r1.sink` `Traffic Sink.End-to-End Delay (seconds)` | mean | 0.003 | 0.0030000000000001133 | 0.003000000000000101 | -1.2143e-17 s | 3e-14 s | pass |
 | `r1.sink` `Traffic Sink.End-to-End Delay (seconds)` | max | 0.003 | 0.00300000000000011 | 0.003 | -1.0972e-16 s | 3e-14 s | pass |
 | `r1.sink` `Traffic Sink.Traffic Received (packets/sec)` | sum/time | 100 | 100 | 100 | 0 | 1e-6 | pass |
@@ -223,13 +256,13 @@ form, so `meta no-closed-form` is empty and `no_closed_form()` has no entry for 
 `tests/test_cases.cpp` recomputes all seven from the case's own parameters, independently of both
 reference files.
 
-`summary: 7 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`.
+`summary: 9 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`.
 
-**Four of the seven are exactly equal as doubles on both sides.** That is not luck: each is a sum
+**Four of the nine are exactly equal as doubles on both sides.** That is not luck: each is a sum
 of identical integers divided by the same window length, and 9e6, 9000 and 90 are all exact in
 binary.
 
-### How many independent quantities are really compared: four, not seven
+### How many independent quantities are really compared: five, not nine
 
 * the link's bit rate and its packet rate are the same 9000 transmissions counted twice, once
   weighted by 1000 bits. They differ only if the packet size differs, which is worth one of the
@@ -248,10 +281,15 @@ binary.
   absolute time rather than as a fraction. The mean and the max are the same number here because
   every sample is the same; they are both compared so that a *future* difference in one packet
   cannot hide in the mean.
+* the two queuing-delay reductions are the fifth thing, and the one the end-to-end delay cannot
+  make on its own: the transmission time **alone**, with no propagation term in it. The
+  end-to-end delay is their sum, so two compensating errors - a transmission time too long and a
+  propagation delay too short - pass it and fail this. They are also, and mainly, the statement
+  that the two sides now mean the same thing by `queuing delay`, which is what issue N-V2 decided.
 
-So the case tests four things: the packet count, the losslessness, the data rate and the
-end-to-end time. The three redundant comparisons are kept because each would move under a
-different kind of defect, and a redundancy that costs nothing is cheap insurance.
+So the case tests five things: the packet count, the losslessness, the data rate, the transmission
+time on its own and the end-to-end time. The redundant comparisons are kept because each would
+move under a different kind of defect, and a redundancy that costs nothing is cheap insurance.
 
 ### The bands, argued
 
@@ -260,6 +298,12 @@ different kind of defect, and a redundancy that costs nothing is cheap insurance
   exactly equal, so any band would do; these are the suite's standing numerical bands for a rate
   whose sum is exact in binary, and the measured difference of 0 is what justifies keeping them
   that tight.
+* **The two queuing-delay reductions**: `absolute = 3e-14` s, the end-to-end delay's band and
+  the end-to-end delay's derivation - `2 * ulp(100.005) = 2.9e-14 s` bounds the difference of two
+  window means formed from absolute simulation times held as doubles. Ours is a difference of two
+  int64 picosecond instants and contributes nothing, so the bound is theirs alone rather than
+  twice it. The measured differences are -1.2119e-15 s and -4.7701e-15 s, six and a half times
+  inside the band, and nothing about the band was chosen after seeing them.
 * **The utilization**: `absolute = 1e-6` percentage points, no relative term. The measured
   difference is 1.11e-11, which comes from the two sides' time grids and nothing else - ours lands
   every instant on the picosecond grid and converts once, theirs carries each absolute instant as
