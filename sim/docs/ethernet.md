@@ -636,6 +636,26 @@ Where the flush IS visible, and that is the point of it: `last` and `time-averag
 ending at the run length now read the level the signal really has there, zero, instead of the value
 of the last real write.
 
+#### The other half of E-V8 is now a rule, and it is not the MAC's (measured 2026-12-12)
+
+E-V8 was written up as two observations: the pair of zeros at `t = duration`, fixed above, and -
+left open in a parenthesis - "the one `Undefined` row at t = 0 that five of their six vectors carry
+and ours never does". The second one is not an Ethernet behaviour at all. It is a property of the
+reference's output vectors, it affects every statistic in every module, and
+`sim/docs/validation.md` **section 21** is its measurement and its rule:
+
+> every vector of a statistic attached to an OBJECT opens with exactly one row at `t = 0`, carrying
+> the statistic's value then or the word `Undefined` when it has none; a GLOBAL statistic's vector
+> has no opening row.
+
+That is why the one vector of this capture without the row is the global `Ethernet.Delay (sec)` and
+the five with it are the local ones. The sixth vector of the capture answered a question nobody had
+asked: the local `Ethernet.Delay (sec)` of a station MAC, exported for the first time on
+2026-12-12, opens with `0  Undefined` like every other local statistic and has **nothing** at
+`t = duration`. That is the independent confirmation the flush above was missing - the flush is
+`flush_endsim_stats`' two rate groups and not "whatever this module registers", which is what the
+fix assumed and what no measurement had yet separated.
+
 ### A capture-boundary artifact, measured so it is not mistaken for a model difference
 
 In the 100 s coax runs the reference's last `Ethcoax.Load` sample is at t = 99.99 and ours at
