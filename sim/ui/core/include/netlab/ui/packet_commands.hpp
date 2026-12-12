@@ -112,7 +112,8 @@ private:
 // `variable` comes back true when any field in the format (or in one it carries) is a
 // variable-length `Bytes` field, in which case `bits` is the fixed part only. A format that
 // contains itself - which the validator refuses, but which an editor can hold mid-edit - stops
-// the walk and sets `cyclic`.
+// the walk and sets `cyclic`; such a format has no finite size, so `bits` is 0 and `variable`
+// is false, which is the only answer that does not depend on which format the walk started at.
 struct FormatWidth {
     std::uint64_t bits = 0;
     bool variable = false;

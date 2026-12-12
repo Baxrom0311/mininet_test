@@ -303,15 +303,25 @@ FormatLayout layout_of_packet_format(const Model& m, const std::string& packet_f
     if (carries) {
         all = format_widths(m);
         index.emplace(m.packet_formats);
-        // This format's own width comes OUT of that walk. It used to be a separate
-        // `format_width(m, packet_format)` above, which is the same walk over the same graph a
-        // second time, with its own index: on a document holding a chain of 20000 formats it was
-        // 153 ms of the layout's 282 (`sim/docs/ui-node.md` 7.4). One walk, one answer - and the
-        // rule is still spelt once, in `walk_from`.
+        // This format's own width comes OUT of that walk, and TWO independent reviews of this
+        // file arrived at that one line for two different reasons - both of them kept here,
+        // because either one alone makes the fix look smaller than it is.
+        //
+        // CORRECTNESS: two calls are two walks, and two walks of a format graph that has a CYCLE
+        // in it are two answers - the one on the ruler and the ones in the boxes - which is a
+        // diagram contradicting itself. `format_width` seeds the shared memo from the format
+        // asked for and `format_widths` from the first format of the document; inside a cycle the
+        // seeding order decides which member accumulates the other's bits, because a back edge
+        // contributes nothing while a `Done` child contributes everything.
+        // COST: it was the same walk over the same graph a second time, with its own index - on a
+        // document holding a chain of 20000 formats, 153 ms of the layout's 282
+        // (`sim/docs/ui-node.md` 7.4).
+        //
+        // One pass, one answer, and the rule is still spelt once, in `walk_from`.
         out.total = all[index->index_of(packet_format)];
     } else {
-        // Nothing to resolve, so the walk is this header's own fields and `format_width` does
-        // not build an index for it at all.
+        // No `Packet` field, so nothing is carried and no graph is walked: the width is the sum
+        // of this format's own fields, which `format_width` does without building an index.
         out.total = format_width(m, packet_format);
     }
 

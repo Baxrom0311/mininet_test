@@ -107,6 +107,10 @@ private:
     const model::Module* selected_module() const;
     // The connection the user has picked, or nothing.
     const model::Connection* selected_wire() const;
+    // How many connections of the open node model carry this name. More than one is a document
+    // `model::validate` refuses, and `ui::Disconnect` then addresses the first of them - so the
+    // editor has to say which one it removed rather than let the user believe it was theirs.
+    std::size_t connection_namesakes(const std::string& name) const;
 
     // --- rebuilding the view ---------------------------------------------------------------
 
