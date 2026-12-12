@@ -14,6 +14,7 @@ set(NETLAB_UI_PROCESS_HEADERS
 
 add_library(netlab_ui_process
   src/code_edit.cpp
+  src/label_text.cpp
   src/fsm_diagram.cpp
   src/process_editor.cpp
   ${NETLAB_UI_PROCESS_HEADERS})
@@ -33,6 +34,7 @@ add_executable(netlab_ui_process_tests
   tests/test_process_robustness.cpp
   tests/test_process_fidelity.cpp
   tests/test_process_cost.cpp
+  tests/test_process_review_cost.cpp
   tests/process_fixture.hpp)
 target_link_libraries(netlab_ui_process_tests
   PRIVATE netlab_ui_process netlab_ui_frame netlab_ui_core netlab_warnings Catch2::Catch2)

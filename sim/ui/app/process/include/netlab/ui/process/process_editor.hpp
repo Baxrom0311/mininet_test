@@ -127,6 +127,16 @@ private:
     // the panel onto an arrow the user never touched.
     bool send_transition_edit(CommandPtr command, const process::TransitionDef& after,
                               const QString& done);
+
+    // Commits the field the keyboard is in, before an edit that did not come from a click.
+    //
+    // Clicking a button or a row moves the keyboard focus to it, so the code field the user was
+    // typing in commits on the way out. A MENU ENTRY AND A KEYBOARD SHORTCUT DO NOT: `Insert`
+    // pressed in the middle of typing an executive used to add a state, refill the panel from
+    // the document, and the typing was gone - never committed and never seen again. Every
+    // action-driven edit calls this first, which makes the keyboard path do what the pointer
+    // path already did. `sim/docs/ui-process.md` section 8.7.
+    void commit_focused_field();
     const model::ProcessModel* current() const;
     std::string free_state_name() const;
 
