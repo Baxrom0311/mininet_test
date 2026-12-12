@@ -66,22 +66,71 @@ Commit messages in this repository carry no attribution trailer and no co-author
 unpushed history was rewritten once to remove them, and `.git/hooks/commit-msg` strips them from
 every future commit, including those made by agents in worktrees of this repository.
 
-## Status (2026-12-11, after wave 6a)
+## Status (2026-12-12, after wave 6b)
 28 modules on `main` (and on `sim/foundation`, which is kept in step with it): core, kernel, rng,
 results, model, packet, netaddr, netmodel, process (waves 1-2), ethernet, arp, ip, udp, tcp,
 apps, cli, validate (wave 3), rtesupport, rip, ospf, bgp, eigrp, isis, mpls, multicast (wave 4),
 atm, framerelay, wireless (wave 5), plus the first two layers of the interface in sim/ui (wave
 6a): sim/ui/core, which holds the editing rules and is Qt-free, and sim/ui/app/frame, the Qt 6
-window. 248 714 lines of C++ and headers in 935 files, 2814 test cases, 34 ctest suites, 44
-documents in sim/docs.
-All 34 suites pass under GCC 15 + ASan/UBSan on the merged trunk, the two interface suites
-included: `netlab_ui_frame_tests` runs headless with QT_QPA_PLATFORM=offscreen, so a machine with
+window, plus its first two editors (wave 6b): sim/ui/app/canvas, the project canvas, and
+sim/ui/app/run, the run dialog and the results viewer. 261 173 lines of C++ and headers in 977
+files, 2918 test cases, 36 ctest suites, 46 documents in sim/docs.
+All 36 suites pass under GCC 15 + ASan/UBSan on the merged trunk (1046 s), the four interface
+suites included: every one of them runs headless with QT_QPA_PLATFORM=offscreen, so a machine with
 no display runs the whole tree. Configure with -DNETLAB_BUILD_UI=ON to get them; the default is
 OFF and then the configure never calls find_package(Qt6), so the simulator still builds on a
 machine with no Qt at all. Each wave-5 module was also run
 by its own reviewers under Clang 21 + ASan/UBSan and GCC + TSAN on their branches; those two
 toolchains have not been re-run on the merged trunk, and the module documents say so where they
 quote a figure from a branch measurement.
+
+### Wave 6b (2026-12-12): the first two editors, and a merge that created a defect
+Six agents, same shape as 6a: a builder and two independent adversarial reviewers for each of two
+pieces - the project canvas (`sim/ui/app/canvas`, `sim/docs/ui-canvas.md`) and the run dialog with
+the results viewer (`sim/ui/app/run`, `sim/docs/ui-run.md`). 29 defects found, 27 fixed. Merged as
+six pull requests, #77 to #82. Every agent took its own worktree, which is the 6a lesson held.
+
+This is the wave that made the interface usable end to end, and that was checked by hand rather
+than only by a test: `netlab pack sim/modules/model/tests/data/sample.json --out studio-check.nlm`
+produced a 6160-byte file, `QT_QPA_PLATFORM=offscreen netlab-studio studio-check.nlm` opened it
+with no diagnostic, and the negative control - 19 bytes of text named `.nlm` - was refused by name
+("not an .nlm file (missing identifier)") and exited at once. The control is what makes the first
+result mean anything.
+
+The figures the cost lens produced, each measured on this machine and each a thing no test failed
+on:
+
+| | before | after |
+|---|---|---|
+| `Select all` + `Delete` on 5908 objects | 337 624 ms, 5908 undo entries | 6189 ms, 1 entry |
+| a placement click into a 4000-node scope | 575 ms | 52 ms |
+| one edit in a document 4000 subnets deep | 1631 ms | 39 ms |
+| one edit in the run dialog | 875 ms | rebuilds only what changed |
+| 100 open/edit/undo/redo/reload sessions | 2.57 GB, 80 000 leaked combo boxes | flat |
+
+Two more the lens found that are not about speed at all: a destructor that ran against a
+controller which had already gone - a segmentation fault in an optimised build and invisible to
+ASan in the development one - and **Return in any text field of the run dialog saved the document
+and started a simulation**, because the dialog's default button ate the keystroke.
+
+**What is new this wave, and the reason the method is written down rather than just used: the
+merge itself created a defect.** The cost review's "do not rebuild a widget that would come out
+the same" put back the correctness review's "a refused edit must put the dialog back". Both
+branches' suites passed; the correctness review's own case - `a refused edit puts the dialog back
+from the model` - failed on the merged tree, `CHECK(after->checkState() == Qt::Checked)` reading
+`0 == 2`. The fix was to name the invariant the optimisation had broken: each cache is a claim
+about what the WIDGETS are showing, and that claim is false at exactly one moment, a refusal - so
+`report_refusal` forgets every cache before it rebuilds. The same merge also restored an int64
+overflow in the series plot that the correctness review had fixed, while renaming the variables
+around it; the resolution took the cost review's names and the correctness review's arithmetic.
+That is three merges in two waves where only a build and a run of the MERGED tree found the
+defect, and it is why no branch's own green suite is accepted as evidence here.
+
+One finding of this wave is about the reviews themselves: the canvas cost reviewer found the
+frame's attribute sheet quadratic in the size of the model SCHEMA *and* found that the frame's own
+cost test could not have seen it, because it grew the wrong dimension. A review that finds a
+previous review's test inadequate is the only thing that catches a test which measures the wrong
+axis.
 
 ### Wave 6a (2026-12-11): the interface's first two layers
 Six agents: a builder and two independent adversarial reviewers for each of two pieces, one
