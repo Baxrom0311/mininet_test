@@ -1,6 +1,7 @@
 #include "netlab/ui/process/process_editor.hpp"
 
 #include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
@@ -21,6 +22,7 @@
 #include "netlab/ui/fsm_codec.hpp"
 #include "netlab/ui/fsm_commands.hpp"
 #include "netlab/ui/fsm_layout.hpp"
+#include "netlab/ui/process/label_text.hpp"
 
 namespace netlab::ui::proc {
 namespace {
@@ -36,7 +38,10 @@ constexpr const char* kNewCondition = "";
 // How many warnings the list shows before it starts counting instead. See `refresh_warnings`.
 constexpr std::size_t kMaxWarningRows = 200;
 
-QString named(const std::string& s) { return QStringLiteral("'") + QString::fromStdString(s) + QStringLiteral("'"); }
+// A name from the document, quoted, for a status line or a note. `label_of` and not
+// `QString::fromStdString` because a state name in a state table is a `String` and the format
+// bounds no `String`'s length - only `check_name` does, and that does not apply here.
+QString named(const std::string& s) { return QStringLiteral("'") + label_of(s) + QStringLiteral("'"); }
 
 }  // namespace
 
@@ -426,8 +431,8 @@ void ProcessEditor::refresh_panels() {
         const process::TransitionDef& t = def.transitions[sel.transition];
         const ui::FsmTransitionItem& item = l.transitions[sel.transition];
         panel_transition_ = sel.transition;
-        trans_header_->setText(QString::fromStdString(t.from) + QStringLiteral(" \xE2\x86\x92 ") +
-                               QString::fromStdString(t.to));
+        trans_header_->setText(label_of(t.from) + QStringLiteral(" \xE2\x86\x92 ") +
+                               label_of(t.to));
         condition_->show_text(QString::fromStdString(t.condition));
         executive_->show_text(QString::fromStdString(t.executive));
         QString note;
@@ -458,11 +463,14 @@ void ProcessEditor::refresh_panels() {
         for (std::size_t position = 0; position < order.size(); ++position) {
             const std::size_t index = order[position];
             const process::TransitionDef& other = def.transitions[index];
+            // `label_of` on both: a row of a list shows one line, and the condition and the
+            // target state are document strings of unbounded length. One 2 MB condition in this
+            // list cost five seconds to select the transition it belongs to.
             QString text = QString::number(static_cast<qulonglong>(position + 1)) +
                            QStringLiteral(".  ") +
                            (other.condition.empty() ? QStringLiteral("(always)")
-                                                    : QString::fromStdString(other.condition)) +
-                           QStringLiteral("  \xE2\x86\x92  ") + QString::fromStdString(other.to);
+                                                    : label_of(other.condition)) +
+                           QStringLiteral("  \xE2\x86\x92  ") + label_of(other.to);
             if (l.transitions[index].unreachable) text += QStringLiteral("   [dead]");
             auto* row = new QListWidgetItem(text, order_);
             row->setData(Qt::UserRole, static_cast<qulonglong>(index));
@@ -474,7 +482,7 @@ void ProcessEditor::refresh_panels() {
             if (l.transitions[i].role != ui::FsmRole::Default) continue;
             auto* row = new QListWidgetItem(
                 QStringLiteral("D.  default  \xE2\x86\x92  ") +
-                    QString::fromStdString(def.transitions[i].to) +
+                    label_of(def.transitions[i].to) +
                     QStringLiteral("   (the fallback: no position)"),
                 order_);
             row->setData(Qt::UserRole, static_cast<qulonglong>(i));
@@ -495,7 +503,9 @@ void ProcessEditor::refresh_warnings() {
     const std::size_t shown = std::min<std::size_t>(all.size(), kMaxWarningRows);
     for (std::size_t i = 0; i < shown; ++i) {
         const ui::FsmWarning& w = all[i];
-        auto* row = new QListWidgetItem(QString::fromStdString(w.text), warnings_);
+        // A warning's text has a state name and a condition built into it, so it is as long as
+        // they are.
+        auto* row = new QListWidgetItem(label_of(w.text), warnings_);
         row->setData(Qt::UserRole, QString::fromStdString(w.state));
         row->setData(Qt::UserRole + 1, static_cast<qulonglong>(w.transition));
     }
@@ -540,6 +550,16 @@ bool ProcessEditor::send(CommandPtr command, const QString& done) {
     return false;
 }
 
+void ProcessEditor::commit_focused_field() {
+    if (loading_) return;
+    QWidget* w = QApplication::focusWidget();
+    if (w == nullptr) return;
+    if (w != name_ && w != enter_ && w != exit_ && w != condition_ && w != executive_) return;
+    // The same route a click on a button takes: losing the focus is what a field's commit means,
+    // and the commit slots are the ones that decide whether the text is an edit at all.
+    w->clearFocus();
+}
+
 std::string ProcessEditor::free_state_name() const {
     std::set<std::string> taken;
     for (const process::StateDef& s : diagram_->machine().states) taken.insert(s.name);
@@ -550,6 +570,7 @@ std::string ProcessEditor::free_state_name() const {
 }
 
 void ProcessEditor::on_add_state() {
+    commit_focused_field();
     if (current() == nullptr || !banner_->text().isEmpty()) return;
     const std::string name = free_state_name();
     // A new state is UNFORCED: it blocks, which is the state a user can reason about and the one
@@ -563,6 +584,7 @@ void ProcessEditor::on_add_state() {
 }
 
 void ProcessEditor::on_delete() {
+    commit_focused_field();  // and THEN read the selection: a commit can move it
     const DiagramSelection sel = diagram_->selection();
     if (sel.kind == DiagramSelection::Kind::State) {
         send(std::make_unique<ui::DeleteState>(pm_, sel.state),
@@ -579,6 +601,7 @@ void ProcessEditor::on_delete() {
 }
 
 void ProcessEditor::on_toggle_forced() {
+    commit_focused_field();
     const DiagramSelection sel = diagram_->selection();
     if (sel.kind != DiagramSelection::Kind::State) return;
     const ui::FsmStateItem* item = diagram_->layout().state(sel.state);
@@ -594,6 +617,7 @@ void ProcessEditor::on_toggle_forced() {
 }
 
 void ProcessEditor::on_start_here() {
+    commit_focused_field();
     const DiagramSelection sel = diagram_->selection();
     if (sel.kind != DiagramSelection::Kind::State) return;
     send(std::make_unique<ui::SetInitialState>(pm_, sel.state),
@@ -601,6 +625,7 @@ void ProcessEditor::on_start_here() {
 }
 
 void ProcessEditor::on_move_earlier() {
+    commit_focused_field();
     const DiagramSelection sel = diagram_->selection();
     if (sel.kind != DiagramSelection::Kind::Transition) return;
     const auto to = ui::reorder_within_state(diagram_->machine(), sel.transition, -1);
@@ -615,6 +640,7 @@ void ProcessEditor::on_move_earlier() {
 }
 
 void ProcessEditor::on_move_later() {
+    commit_focused_field();
     const DiagramSelection sel = diagram_->selection();
     if (sel.kind != DiagramSelection::Kind::Transition) return;
     const auto to = ui::reorder_within_state(diagram_->machine(), sel.transition, +1);

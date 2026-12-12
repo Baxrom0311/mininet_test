@@ -1,5 +1,7 @@
 #include "netlab/ui/process/fsm_diagram.hpp"
 
+#include "netlab/ui/process/label_text.hpp"
+
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QKeyEvent>
@@ -56,13 +58,17 @@ QPointF clamp_px(QPointF p) {
 // The text beside a transition: what the engine will test, in the engine's own words. An empty
 // condition is not blank - it is the one that always holds, and the user has to be able to see
 // the difference between "no condition yet" and "a condition I have not typed".
+// A condition is a `String` in the state table and the format bounds no `String`'s length, so
+// this is `label_of` and not `QString::fromStdString`: the text below is elided to 216 pixels
+// anyway, and laying out a 2 MB condition to throw all but twenty characters of it away cost
+// 423 ms per repaint. See `label_text.hpp`.
 QString condition_label(const ui::FsmTransitionItem& t, const process::TransitionDef& def) {
     switch (t.role) {
         case ui::FsmRole::Always: return QStringLiteral("(always)");
         case ui::FsmRole::Default: return QStringLiteral("default");
         case ui::FsmRole::Ordered: break;
     }
-    return QString::fromStdString(def.condition);
+    return label_of(def.condition);
 }
 
 }  // namespace
@@ -89,6 +95,12 @@ void FsmDiagram::set_machine(process::FsmDef def) {
     // out a second time, which on a 500-state machine is the one cost in this layer big enough
     // to notice (sim/docs/ui-process.md section 8).
     warnings_ = ui::fsm_warnings(def_, layout_);
+    // The names of the warned states, gathered once per machine rather than scanned once per
+    // painted state. See the member's comment for what the scan cost.
+    warned_states_.clear();
+    for (const ui::FsmWarning& w : warnings_) {
+        if (!w.state.empty()) warned_states_.insert(w.state);
+    }
     has_machine_ = true;
 
     // The selection is held by name and by index, and both are looked up again here. A state that
@@ -122,6 +134,7 @@ void FsmDiagram::clear_machine() {
     def_ = process::FsmDef{};
     layout_ = ui::FsmLayout{};
     warnings_.clear();
+    warned_states_.clear();
     has_machine_ = false;
     cancel_gesture();
     set_selection(DiagramSelection{});
@@ -321,10 +334,7 @@ void FsmDiagram::resizeEvent(QResizeEvent* event) {
 }
 
 bool FsmDiagram::state_has_warning(const std::string& name) const {
-    for (const ui::FsmWarning& w : warnings_) {
-        if (w.state == name) return true;
-    }
-    return false;
+    return warned_states_.find(name) != warned_states_.end();
 }
 
 // --- painting -----------------------------------------------------------------------------
@@ -492,7 +502,7 @@ void FsmDiagram::paint_states(QPainter& p) {
         if (!labels) continue;
         p.setPen(ink);
         const QFontMetrics metrics(font());
-        const QString name = QString::fromStdString(s.name);
+        const QString name = label_of(s.name);
         p.drawText(circle, Qt::AlignCenter,
                    metrics.elidedText(name, Qt::ElideRight, static_cast<int>(2.0 * r - 6.0)));
         // Below the circle, in words, so that the shape never has to be guessed at.

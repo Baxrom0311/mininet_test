@@ -245,6 +245,23 @@ inline void type_code(CodeEdit* field, const QString& text) {
     QApplication::processEvents();
 }
 
+// Types into a code box with real keys and does NOT commit it: the state a user is in while they
+// are still typing. What happens to that text when something else edits the document is the
+// question `test_process_review_cost.cpp` asks.
+inline void type_code_no_commit(CodeEdit* field, const QString& text) {
+    REQUIRE(field != nullptr);
+    REQUIRE(field->isEnabled());
+    field->setFocus();
+    QApplication::processEvents();
+    REQUIRE(field->hasFocus());
+    field->selectAll();
+    press_key(field, Qt::Key_Delete);
+    for (const QChar c : text) {
+        press_key(field, static_cast<Qt::Key>(c.unicode()), Qt::NoModifier, QString(c));
+    }
+    REQUIRE(field->toPlainText() == text);
+}
+
 // A click on a row of a list, where the row really is. `setCurrentRow` would move the current
 // item without ever delivering the signal a user's click delivers.
 inline void click_at_row(QListWidget* list, int row) {

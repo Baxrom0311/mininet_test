@@ -24,6 +24,8 @@
 #include <QPointF>
 #include <QString>
 #include <cstddef>
+#include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -147,6 +149,15 @@ private:
     process::FsmDef def_;
     ui::FsmLayout layout_;
     std::vector<ui::FsmWarning> warnings_;
+    // THE NAMES IN `warnings_`, ONCE. Each painted state asks whether it has a warning, and
+    // asking the list was a scan of it: one repaint cost states-on-screen times warnings, and
+    // BOTH of those grow with the document - a machine whose every state has no transition out of
+    // it has one warning per state, and a thousand dead transitions out of one state are a
+    // thousand warnings. A repaint of 200 states on screen went from 30 ms to 122 ms as the
+    // warning count went from 0 to 8000 with the picture unchanged, which is a cost the editor's
+    // own cost test could not see: its machines have no warnings at all. `sim/docs/ui-process.md`
+    // section 8.6.
+    std::set<std::string, std::less<>> warned_states_;
     bool has_machine_ = false;
 
     DiagramSelection sel_;
