@@ -223,6 +223,10 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
 # still covers that, and nothing in the Ethernet fix makes the SUITE slower; if it starts timing
 # out, that is the shared machine and not a regression. The collisions gate above is the one the
 # fix made intrinsically more expensive, and it has its own figure.
+# RE-MEASURED 2026-12-12 after N-V2 raised the gate to 141, with three other agents running the
+# suite at the same time: 731 s under GCC + ASan/UBSan through ctest. The two statistics the gate
+# gained are two reductions of a series the case already recorded, so they cost no simulation at
+# all; the spread between 572 s, 731 s and 2285 s is this machine's load and nothing else.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 5400)
 
 # A runner may publish a DERIVED value that its case deliberately does not compare -
