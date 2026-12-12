@@ -563,10 +563,14 @@ Three consequences worth stating because no test would have failed on them:
 `ptp-link-throughput-delay` compares it under two reductions, `mean` and `max`, taking the case
 from 7 statistics to 9 and the suite gate from 139 to 141. The reference numbers come from a
 re-capture of that case's own scenario on 2026-12-12 with the pattern
-`...l1 [0].point-to-point.queuing delay (sec) -->` added to the six it already exported; the whole
-capture was redone rather than extended, because the earlier run's result containers were deleted,
-so the six old values are a reproduction check on the capture route. The band is **3e-14 s
-absolute**, which is the same band and the same derivation as the case's end-to-end delay:
+`...l1 [0].point-to-point.queuing delay (sec) -->` added to the six it already exported (six
+patterns, seven values - the end-to-end delay is exported once and reduced twice). The whole
+capture was redone rather than extended, because the earlier run's result containers AND the
+scenario's model files were gone from the VM's shared model directory, so the run had to happen
+again; that makes the seven values the case already compared a reproduction check on the capture
+route, and they came back byte-identical.
+
+The band is **3e-14 s absolute**, which is the same band and the same derivation as the case's end-to-end delay:
 `2 * ulp(100.005) = 2.9e-14 s` bounds the difference of two window means formed from absolute
 simulation times held as doubles. Ours is integer picoseconds and contributes nothing to it.
 

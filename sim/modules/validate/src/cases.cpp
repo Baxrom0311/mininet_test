@@ -130,8 +130,12 @@ ValidationCase ptp_link() {
         // the comparison is a statement about the service term alone. That is the right thing for
         // this case to assert: the service term is the whole of what the two sides used to
         // disagree about, and a case with an occupied queue would mix it with the wait. MEASURED
-        // on the reference side over the same 100.005 s runs: 10002 samples, every one of them
-        // 1 ms (min 0.00099999999999767, max 0.00100000000000477 over the whole run).
+        // on the reference side over the same 100.005 s runs: 10002 rows - an opening row at t = 0
+        // whose value prints `Undefined`, 10000 samples at k*10 ms + 1 ms, and a terminator at
+        // t = duration - and every one of the 10000 samples is 1 ms (min 0.00099999999999767,
+        // max 0.00100000000000477 over the whole run; the spread is their double clock). Ours has
+        // the 10000 samples at the same instants and not the two edge rows, which are outside the
+        // window either way.
         stat("l1", "point-to-point.queuing delay (sec) -->", Reduction::Mean, "link queuing delay", "sec",
              EquivalenceBand{.absolute = 3e-14}, l + "queuing delay (sec) -->",
              "exact: 1 ms, the transmission time of a 1000-bit packet at 1 Mbit/s, plus a wait of "
