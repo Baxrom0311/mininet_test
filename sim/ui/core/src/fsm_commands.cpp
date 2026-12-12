@@ -183,6 +183,39 @@ EditError SetInitialState::edit(process::FsmDef& def) {
     return EditError::Ok;
 }
 
+// --- SetStateEnterExec / SetStateExitExec ------------------------------------------------
+
+SetStateEnterExec::SetStateEnterExec(std::string process_model, std::string state,
+                                     std::string code)
+    : FsmCommand(std::move(process_model)), state_(std::move(state)), code_(std::move(code)) {}
+
+std::string SetStateEnterExec::describe() const {
+    return "set the enter executive of " + state_;
+}
+
+EditError SetStateEnterExec::edit(process::FsmDef& def) {
+    auto it = std::find_if(def.states.begin(), def.states.end(),
+                           [&](const process::StateDef& s) { return s.name == state_; });
+    if (it == def.states.end()) return EditError::NoSuchObject;
+    if (it->enter_exec == code_) return EditError::NothingToDo;
+    it->enter_exec = code_;
+    return EditError::Ok;
+}
+
+SetStateExitExec::SetStateExitExec(std::string process_model, std::string state, std::string code)
+    : FsmCommand(std::move(process_model)), state_(std::move(state)), code_(std::move(code)) {}
+
+std::string SetStateExitExec::describe() const { return "set the exit executive of " + state_; }
+
+EditError SetStateExitExec::edit(process::FsmDef& def) {
+    auto it = std::find_if(def.states.begin(), def.states.end(),
+                           [&](const process::StateDef& s) { return s.name == state_; });
+    if (it == def.states.end()) return EditError::NoSuchObject;
+    if (it->exit_exec == code_) return EditError::NothingToDo;
+    it->exit_exec = code_;
+    return EditError::Ok;
+}
+
 // --- AddTransition -----------------------------------------------------------------------
 
 AddTransition::AddTransition(std::string process_model, process::TransitionDef transition)

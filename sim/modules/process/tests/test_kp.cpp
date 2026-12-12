@@ -447,14 +447,17 @@ TEST_CASE("statistics: local/global merge, scalars, annotation, results written 
     REQUIRE(run);
     auto v = run->open_vector("n1.a", "G.Local");
     REQUIRE(v);
-    CHECK(v->size() == 1);
-    CHECK(v->at(0) == std::pair<std::int64_t, double>{0, 1.0});
+    // Two rows, not one: a local statistic's series opens with the row at t = 0 carrying no value,
+    // which is not a sample (tests/test_series_bounds.cpp has the rule and the measurement).
+    CHECK(v->size() == 2);
+    CHECK(std::isnan(v->at(0).second));
+    CHECK(v->at(1) == std::pair<std::int64_t, double>{0, 1.0});
     auto gv = run->open_vector(std::string(Network::kGlobalOwner), "G.Shared");
     REQUIRE(gv);
-    CHECK(gv->size() == 4);
+    CHECK(gv->size() == 4);  // a global statistic has no opening row
     auto dv = run->open_vector("n2.a", "G.Dim [3]");
     REQUIRE(dv);
-    CHECK(dv->size() == 1);
+    CHECK(dv->size() == 2);
     CHECK(run->scalars().records().size() == 2);
     CHECK(run->scalars().find("n2.a", "Final")->value == 2.0);
     std::filesystem::remove_all(dir);

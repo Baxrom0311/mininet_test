@@ -47,7 +47,13 @@ private:
 };
 
 struct VectorSummary {
-    std::uint64_t count = 0;
+    std::uint64_t count = 0;  // ROWS in the file, `no_value` ones included
+    // Rows that carry no value (`results::is_no_value`, a quiet NaN): the opening row of an
+    // object-attached statistic that has none at the run's start, which is not a sample. The four
+    // value fields below are over the `count - no_value` rows that do carry one, so a statistic
+    // that was registered and never written reports count=1, no_value=1 and zeros rather than a
+    // row of NaNs. See netlab/results/series_bounds.hpp.
+    std::uint64_t no_value = 0;
     std::int64_t t_min_ps = 0, t_max_ps = 0;
     double v_min = 0, v_max = 0, mean = 0, stddev = 0;
 };

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 
 #include "netlab/results/reader.hpp"
@@ -162,8 +163,12 @@ TEST_CASE("statistics kinds, vectors and results writing", "[statistics]") {
     REQUIRE(rr->scalars().find("l", "point-to-point.throughput (bits/sec) <--") == nullptr);  // never written: no samples
     auto vec = rr->open_vector("B.sink", "Traffic Sink.End-to-End Delay (seconds)");
     REQUIRE(vec.has_value());
-    REQUIRE(vec->size() == 5);
-    REQUIRE(vec->at(0).first == SimTime::from_ms(9).ps());
+    // Six rows for five samples: the series opens with one row at the run's start carrying no
+    // value, which is not a sample (tests/test_series_bounds.cpp).
+    REQUIRE(vec->size() == 6);
+    REQUIRE(vec->at(0).first == 0);
+    REQUIRE(std::isnan(vec->at(0).second));
+    REQUIRE(vec->at(1).first == SimTime::from_ms(9).ps());
     std::filesystem::remove_all(dir);
 }
 

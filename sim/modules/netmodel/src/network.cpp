@@ -769,7 +769,14 @@ Result<void> Network::Impl::register_statistics() {
             if (!err) err = Error{Errc::Duplicate, "statistic owner collision: '" + owner + "' / '" + name + "' is registered twice"};
             return nullptr;
         }
-        return &stats.add(owner, std::move(name), kind);
+        Statistic& s = stats.add(owner, std::move(name), kind);
+        // A link's and a channel's statistics are maintained by the kernel rather than written by
+        // a model, so the quantity behind a level or a rate HAS a value before anything has
+        // happened - an idle link's utilization and throughput are 0 - while a per-observation
+        // value has none. Measured on the reference install for both halves of that split on one
+        // link in one run; see results/series_bounds.hpp.
+        s.set_bounds(kernel_series_bounds(kind));
+        return &s;
     };
     // Links.
     for (auto& l : links) {
@@ -924,6 +931,10 @@ Statistic& ModuleSetup::stat(std::string name, StatKind kind) {
         if ((it == ms.local_stats.end() || it->second != existing) && !impl.setup_error)
             impl.setup_error = Error{Errc::Duplicate, "statistic owner collision: '" + owner + "' / '" + name + "' is registered by two modules"};
     }
+    // A module's local statistic is written by a MODEL, so it has no value until the model writes
+    // one whatever its kind is - the reference's `Traffic Sink.Traffic Received (packets/sec)`, a
+    // rate, opens `Undefined` where a link channel's rate opens 0. That is `add`'s default, so
+    // nothing is set here; the kernel's own statistics are the ones that override it.
     Statistic& s = impl.stats.add(owner, name, kind);
     ms.local_stats[std::move(name)] = &s;
     return s;

@@ -190,7 +190,7 @@ TEST_CASE("the row limit is visible in the list and above the table") {
     CHECK(view.summary().count == netlab::ui::run::kMaxSeriesSamples);
 }
 
-TEST_CASE("a series of one sample, a flat series, and a series of NaN all paint and summarise") {
+TEST_CASE("one sample, a flat series, a series of no-value rows and one carrying an infinity all paint and summarise") {
     const TempDir dir("edges");
     Shown shown;
     ResultsView& view = shown.view;
@@ -213,15 +213,33 @@ TEST_CASE("a series of one sample, a flat series, and a series of NaN all paint 
         view.plot()->repaint();  // the paint path itself, with v_hi == v_lo
         CHECK(view.plot()->non_finite() == 0);
     }
-    SECTION("every sample NaN: nothing is drawn, the count still says three") {
+    SECTION("every row NaN: nothing is drawn, and none of them is counted as a sample") {
+        // A NaN is "the statistic has no value at this instant" - the reference's `Undefined`, and
+        // what an object-attached series opens with (netlab/results/series_bounds.hpp). It is not a
+        // sample, so `count` is 0 rather than 3 and `sum` is the 0 of an empty window rather than a
+        // NaN; the plot says the rows are there and says why none of them is drawn.
         const double nan = std::numeric_limits<double>::quiet_NaN();
         write_series_run(dir.path() / "nan", "o", "s", {{0, nan}, {1000, nan}, {2000, nan}});
         REQUIRE(view.open(QString::fromStdString((dir.path() / "nan").string())));
         click_row(view, QStringLiteral("s"));
-        CHECK(view.summary().count == 3);
-        CHECK(std::isnan(view.summary().sum));
+        CHECK(view.summary().count == 0);
+        CHECK(view.summary().sum == 0.0);
+        CHECK_FALSE(view.summary().known);  // mean, min and max are undefined over no sample
         view.plot()->repaint();
         CHECK(view.plot()->non_finite() == 3);
-        CHECK(view.plot()->description() == QStringLiteral("no finite sample to draw"));
+        CHECK(view.plot()->no_value() == 3);
+        CHECK(view.plot()->description() == QStringLiteral("no sample: every row carries no value"));
+    }
+    SECTION("an infinity is a value, wrong but present, and is still reported as a sample") {
+        const double inf = std::numeric_limits<double>::infinity();
+        write_series_run(dir.path() / "inf", "o", "s", {{0, 1.0}, {1000, inf}, {2000, 3.0}});
+        REQUIRE(view.open(QString::fromStdString((dir.path() / "inf").string())));
+        click_row(view, QStringLiteral("s"));
+        CHECK(view.summary().count == 3);
+        CHECK(std::isinf(view.summary().sum));
+        view.plot()->repaint();
+        CHECK(view.plot()->non_finite() == 1);   // not drawable
+        CHECK(view.plot()->no_value() == 0);     // but not "no value" either
+        CHECK(view.plot()->description().contains(QStringLiteral("1 sample(s) not finite")));
     }
 }

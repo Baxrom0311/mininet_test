@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -237,8 +238,12 @@ TEST_CASE("--stats selects sample series") {
     CHECK(run->vectors().front().name == "Traffic Sink.End-to-End Delay (seconds)");
     auto vec = run->open_vector("n1.proc", "Traffic Sink.End-to-End Delay (seconds)");
     REQUIRE(vec.has_value());
-    CHECK(vec->size() == 10);  // sends at 0 .. 1.0, arrivals up to 0.9 + 2.024 ms
-    CHECK(vec->at(0).second == Approx(kDelayS).epsilon(1e-12));
+    // Eleven rows for ten arrivals (sends at 0 .. 1.0, arrivals up to 0.9 + 2.024 ms): the series
+    // of a module's own statistic opens with one row at the run's start carrying no value, which is
+    // not a sample - see sim/modules/netmodel/tests/test_series_bounds.cpp for the rule.
+    CHECK(vec->size() == 11);
+    CHECK(std::isnan(vec->at(0).second));
+    CHECK(vec->at(1).second == Approx(kDelayS).epsilon(1e-12));
 }
 
 TEST_CASE("--stats takes globs and the owner-prefix shorthand, and warns when nothing matches") {

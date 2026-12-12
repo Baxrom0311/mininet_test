@@ -6,6 +6,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "netlab/results/series_bounds.hpp"
+
 #include "bytes.hpp"
 
 namespace netlab::results {
@@ -230,8 +232,18 @@ VectorSummary VectorReader::summary() const {
             s.t_min_ps = std::min(s.t_min_ps, t);
             s.t_max_ps = std::max(s.t_max_ps, t);
         }
-        for (double v : chunk_values(c)) st.add(v);
+        for (double v : chunk_values(c)) {
+            // A row that carries no value is not a sample: folding it in would make min, max, mean
+            // and the deviation NaN for the whole vector, and a never-written statistic is now
+            // exactly one such row (netlab/results/series_bounds.hpp).
+            if (is_no_value(v)) {
+                ++s.no_value;
+                continue;
+            }
+            st.add(v);
+        }
     }
+    if (st.count() == 0) return s;
     s.v_min = st.min();
     s.v_max = st.max();
     s.mean = st.mean();

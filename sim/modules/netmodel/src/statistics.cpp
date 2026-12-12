@@ -15,6 +15,15 @@ std::string_view to_string(StatKind k) {
     return "?";
 }
 
+results::SeriesBounds kernel_series_bounds(StatKind k) {
+    switch (k) {
+        case StatKind::TimeAverage:
+        case StatKind::SumPerTime: return results::SeriesBounds::attached_value(0.0);
+        case StatKind::Sample: return results::SeriesBounds::attached_undefined();
+    }
+    return results::SeriesBounds::attached_undefined();
+}
+
 Statistic::Statistic(std::string owner, std::string name, StatKind kind)
     : owner_(std::move(owner)), name_(std::move(name)), kind_(kind) {}
 
@@ -65,6 +74,7 @@ double Statistic::scalar(SimTime start, SimTime end) const {
 Statistic& StatRegistry::add(std::string owner, std::string name, StatKind kind) {
     if (auto* s = find(owner, name)) return *s;
     stats_.push_back(std::make_unique<Statistic>(std::move(owner), std::move(name), kind));
+    stats_.back()->set_bounds(results::SeriesBounds::attached_undefined());
     const Statistic& s = *stats_.back();
     index_.emplace(std::pair<std::string_view, std::string_view>{s.owner(), s.name()}, stats_.size() - 1);
     return *stats_.back();
@@ -104,18 +114,23 @@ std::size_t StatRegistry::enable_vectors(std::string_view owner_pattern, std::st
 
 Result<void> StatRegistry::write(results::RunWriter& w, SimTime start, SimTime end) const {
     for (const auto& s : stats_) {
-        if (s->count() == 0) continue;
-        results::Result<void> r;
-        switch (s->kind()) {
-            case StatKind::Sample: r = w.write_stat(s->owner(), s->name(), s->samples()); break;
-            default: r = w.write_scalar(s->owner(), s->name(), s->scalar(start, end)); break;
+        // A statistic nothing ever wrote gets no scalar: the reference's own summary export of one
+        // prints every numeric column, element count included, EMPTY. Its series still exists,
+        // because the opening row is written whether or not the writer ever writes again - a
+        // registered-but-never-written object statistic is a series of exactly that one row.
+        if (s->count() != 0) {
+            results::Result<void> r;
+            switch (s->kind()) {
+                case StatKind::Sample: r = w.write_stat(s->owner(), s->name(), s->samples()); break;
+                default: r = w.write_scalar(s->owner(), s->name(), s->scalar(start, end)); break;
+            }
+            if (!r) return fail(Errc::Results, "scalar '" + s->owner() + "|" + s->name() + "': " + r.error().message);
         }
-        if (!r) return fail(Errc::Results, "scalar '" + s->owner() + "|" + s->name() + "': " + r.error().message);
-        if (s->vector_enabled()) {
-            auto v = w.open_vector(s->owner(), s->name());
-            if (!v) return fail(Errc::Results, "vector '" + s->owner() + "|" + s->name() + "': " + v.error().message);
-            for (const auto& [t, val] : s->series()) (*v)->record(t, val);
-        }
+        if (!s->vector_enabled() || (s->count() == 0 && !s->bounds().writes_anything())) continue;
+        auto v = w.open_vector(s->owner(), s->name());
+        if (!v) return fail(Errc::Results, "vector '" + s->owner() + "|" + s->name() + "': " + v.error().message);
+        results::write_series(**v, s->bounds(), start, end,
+                              [&] { for (const auto& [t, val] : s->series()) (*v)->record(t, val); });
     }
     return {};
 }

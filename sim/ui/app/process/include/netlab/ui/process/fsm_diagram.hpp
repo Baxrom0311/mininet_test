@@ -1,0 +1,177 @@
+// The drawing surface of the process editor: one `process::FsmDef` as states and transitions.
+//
+// WHAT THIS CLASS IS AND IS NOT. It is a view. It owns the zoom, the pan, what is selected and
+// the gesture the pointer is in the middle of, and it owns NO geometry and no document: it is
+// handed a decoded machine, it asks `sim/ui/core` where everything goes (`ui::layout_fsm`) and
+// what the engine will make of it (`ui::fsm_warnings`), and it draws that. It never sees a
+// `model::Model`, never submits a command and never knows which process model it is showing -
+// `ProcessEditor` owns all of that. So every rule about what is where, and about which
+// transition the engine tries first, is tested in `netlab_ui_core_tests` without a widget.
+//
+// There is no scene graph, for the reason `sim/docs/ui-canvas.md` 3.1 gives: one item per state
+// would be a second copy of a layout that is already a pure function of the machine, and it
+// would have to be rebuilt after every edit.
+//
+// A drag from one state to another is how a transition is drawn. That gesture is free here
+// precisely because the layout is computed: there is no position for a drag to change, so the
+// most natural pointer gesture on a diagram is not already taken. See `sim/docs/ui-process.md`
+// section 3.
+#pragma once
+
+#include <QAbstractScrollArea>
+#include <QFont>
+#include <QPoint>
+#include <QPointF>
+#include <QString>
+#include <cstddef>
+#include <functional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "netlab/process/fsm.hpp"
+#include "netlab/ui/fsm_layout.hpp"
+
+class QKeyEvent;
+class QMouseEvent;
+class QPainter;
+class QPaintEvent;
+class QResizeEvent;
+class QWheelEvent;
+
+namespace netlab::ui::proc {
+
+// What is selected on the sheet. A state is held by NAME, as the frame's contract requires. A
+// transition has no name to hold - `TransitionDef::name` is optional and the command set
+// addresses a transition by its position - so it is held by index, and `ProcessEditor` is where
+// that index is checked against the transition it was pointing at after every edit.
+struct DiagramSelection {
+    enum class Kind : std::uint8_t { None = 0, State, Transition };
+    Kind kind = Kind::None;
+    std::string state;
+    std::size_t transition = 0;
+
+    bool empty() const { return kind == Kind::None; }
+    bool operator==(const DiagramSelection&) const = default;
+};
+
+class FsmDiagram final : public QAbstractScrollArea {
+    Q_OBJECT
+
+public:
+    explicit FsmDiagram(QWidget* parent = nullptr);
+    ~FsmDiagram() override;
+
+    // --- the machine ----------------------------------------------------------------------
+
+    // The machine to draw, decoded by the editor. Recomputes the layout and the warnings, keeps
+    // the selection when what it names is still there, and repaints.
+    void set_machine(process::FsmDef def);
+    // There is nothing to draw: no process model, or a state table this build cannot read. The
+    // sheet is blank and the selection is gone.
+    void clear_machine();
+
+    const process::FsmDef& machine() const { return def_; }
+    const ui::FsmLayout& layout() const { return layout_; }
+    const std::vector<ui::FsmWarning>& warnings() const { return warnings_; }
+    // The transitions out of one state, in the order the engine tries them. The order list in the
+    // editor's panel and the numbers on the sheet are the same answer.
+    std::vector<std::size_t> order_of(const std::string& state) const;
+
+    // --- selection ------------------------------------------------------------------------
+
+    const DiagramSelection& selection() const { return sel_; }
+    void select_state(const std::string& name);
+    void select_transition(std::size_t index);
+    void clear_selection();
+
+    // --- zoom and pan ---------------------------------------------------------------------
+
+    static constexpr double kMinScale = 1.0 / 8.0;
+    static constexpr double kMaxScale = 4.0;
+
+    double scale() const { return scale_; }
+    void set_scale(double s, QPoint anchor_px);
+    void zoom_in();
+    void zoom_out();
+    void zoom_reset();
+    void zoom_to_fit();
+    ui::Point origin() const;
+
+    // --- geometry, for the editor and for a test -------------------------------------------
+
+    QPointF to_pixel(ui::Point p) const;
+    ui::Point to_model(QPointF px) const;
+    // The hit radii for this view: the model-unit sizes divided by the scale, so that a target is
+    // always the same number of pixels as the shape the user can see.
+    ui::FsmHitParams hit_params() const;
+    // Where a state is drawn, in pixels. A test aims at this rather than at a guess.
+    QPoint pixel_of_state(const std::string& name) const;
+    QPoint pixel_on_transition(std::size_t index, double u) const;
+
+Q_SIGNALS:
+    void selection_changed();
+    // A drag from one state to another: the editor turns it into `ui::AddTransition`.
+    void connect_requested(const QString& from, const QString& to);
+    // A double click on empty space.
+    void add_state_requested();
+    // A double click on a state: the editor puts the cursor in its name field.
+    void state_activated(const QString& name);
+    // Delete or Backspace with something selected.
+    void delete_requested();
+    // Something to tell the user that is not an error dialog. Nothing in this directory raises a
+    // modal dialog at all.
+    void status_message(const QString& text);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void scrollContentsBy(int dx, int dy) override;
+
+private:
+    enum class Gesture : std::uint8_t { None = 0, Connect, Pan };
+
+    void recompute(bool keep_view);
+    void update_scrollbars();
+    void paint_transitions(QPainter& p);
+    void paint_states(QPainter& p);
+    void paint_pending(QPainter& p);
+    void cancel_gesture();
+    bool state_has_warning(const std::string& name) const;
+    void set_selection(DiagramSelection s);
+
+    process::FsmDef def_;
+    ui::FsmLayout layout_;
+    std::vector<ui::FsmWarning> warnings_;
+    // THE NAMES IN `warnings_`, ONCE. Each painted state asks whether it has a warning, and
+    // asking the list was a scan of it: one repaint cost states-on-screen times warnings, and
+    // BOTH of those grow with the document - a machine whose every state has no transition out of
+    // it has one warning per state, and a thousand dead transitions out of one state are a
+    // thousand warnings. A repaint of 200 states on screen went from 30 ms to 122 ms as the
+    // warning count went from 0 to 8000 with the picture unchanged, which is a cost the editor's
+    // own cost test could not see: its machines have no warnings at all. `sim/docs/ui-process.md`
+    // section 8.6.
+    std::set<std::string, std::less<>> warned_states_;
+    bool has_machine_ = false;
+
+    DiagramSelection sel_;
+    double scale_ = 1.0;
+    ui::Rect content_;
+
+    Gesture gesture_ = Gesture::None;
+    QPointF press_px_;
+    QPointF pointer_px_;
+    // The state a connect gesture started on, by NAME, re-looked-up on every move and dropped
+    // when it stops being there - the rule the canvas's half-drawn link had to learn.
+    std::string connect_from_;
+    QPoint pan_from_;
+    QFont badge_font_;
+};
+
+}  // namespace netlab::ui::proc

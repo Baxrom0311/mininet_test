@@ -322,6 +322,7 @@ KpStatus Network::run_until(SimTime end, bool final) {
     if (!started_) {
         started_ = true;
         const SimTime t0 = sim_->now();
+        run_start_ = t0;
         for (auto& m : mods_) {
             if (m->disabled_) continue;
             if (m->intrpts_.begsim) {
@@ -540,9 +541,20 @@ std::vector<ScalarRecord> Network::scalars() const {
 }
 
 results::Result<void> Network::write_results(results::RunWriter& w) const {
+    const SimTime t_end = sim_ ? sim_->now() : run_start_;
+    // Two modules CAN land on one vector: an object statistic (op_stat_obj_reg) is owned by the
+    // topology object, so two modules registering the same name against the same object share the
+    // series. The opening row belongs to the series, not to a registrant, so it is written once -
+    // and this set is also what keeps a never-written second registration from adding a second one.
+    std::set<std::pair<std::string, std::string>> opened;
     for (const auto& m : mods_) {
         for (const auto& rec : m->stats_) {
-            if (rec.scope != StatScope::Local || !rec.written) continue;
+            if (rec.scope != StatScope::Local) continue;
+            // A statistic the model never wrote is still a SERIES: the opening row is written
+            // whether or not the writer ever writes again, so it comes out as exactly that one
+            // row. Measured on three reference vectors (a counter, a rate and a filtered-frame
+            // count) that no model in their scenario ever wrote.
+            if (!rec.written && !rec.bounds.writes_anything()) continue;
             std::string name = rec.name;
             if (rec.dim_index != kStatIndexNone) name += " [" + std::to_string(rec.dim_index) + "]";
             // An object statistic belongs to the object it was registered against, not to the
@@ -550,9 +562,17 @@ results::Result<void> Network::write_results(results::RunWriter& w) const {
             const std::string owner = rec.owner == kInvalidObjId ? m->hname_ : hname(rec.owner);
             auto v = w.open_vector(owner, name);
             if (!v) return std::unexpected(v.error());
-            for (const auto& s : rec.samples) (*v)->record(s.time, s.value);
+            results::SeriesBounds b = rec.bounds;
+            if (!opened.insert({owner, name}).second) b.opening = false;
+            results::write_series(**v, b, run_start_, t_end,
+                                  [&] { for (const auto& s : rec.samples) (*v)->record(s.time, s.value); });
         }
     }
+    // No opening row here, and that is the measured half of the rule rather than an omission: the
+    // same statistic collected locally and globally in ONE run of the reference - same model, same
+    // module, same conversion - gave 10002 elements opening `0 Undefined` against 10001 opening
+    // with the first real sample. A global statistic is attached to no object, so there is no
+    // object whose value at the run's start the row could carry.
     for (const auto& name : global_stat_names()) {
         auto v = w.open_vector(std::string(kGlobalOwner), name);
         if (!v) return std::unexpected(v.error());

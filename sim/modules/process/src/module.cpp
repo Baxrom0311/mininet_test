@@ -657,6 +657,10 @@ KpStatus ProcessorModule::strm_access(int instrm) {
 
 // ---- statistics --------------------------------------------------------------------------------
 
+results::SeriesBounds series_bounds_for(StatScope scope) {
+    return scope == StatScope::Global ? results::SeriesBounds::global() : results::SeriesBounds::attached_undefined();
+}
+
 KpResult<Stathandle> ProcessorModule::stat_obj_reg(ObjId obj, std::string_view name, int index, StatScope scope) {
     if (name.empty()) return kp_fail(KpError::InvalidArgument);
     if (!net_->valid(obj)) return kp_fail(KpError::InvalidObject);
@@ -669,6 +673,7 @@ KpResult<Stathandle> ProcessorModule::stat_obj_reg(ObjId obj, std::string_view n
     rec.scope = scope;
     rec.dim_index = index;
     rec.owner = obj;
+    rec.bounds = series_bounds_for(scope);
     stats_.push_back(std::move(rec));
     return Stathandle{self_, static_cast<std::uint32_t>(stats_.size() - 1), 1};
 }
@@ -690,6 +695,7 @@ KpResult<Stathandle> ProcessorModule::stat_reg(std::string_view name, int index,
     rec.name = std::string(name);
     rec.scope = scope;
     rec.dim_index = index;
+    rec.bounds = series_bounds_for(scope);
     stats_.push_back(std::move(rec));
     const auto idx = static_cast<std::uint32_t>(stats_.size() - 1);
     for (auto& w : wires_out_)

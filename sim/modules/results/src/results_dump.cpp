@@ -137,9 +137,12 @@ int dump_run(const std::filesystem::path& dir, bool json, bool verify, std::uint
         if (verify) if (auto ok = v->verify(); !ok) { std::fprintf(stderr, "verify failed: %s: %s\n", vi.path.c_str(), ok.error().message.c_str()); rc = 1; }
         auto s = v->summary();
         if (json) {
-            std::printf("%s{\"owner\":%s,\"name\":%s,\"count\":%llu,\"complete\":%s,\"t_min_s\":%s,\"t_max_s\":%s,\"min\":%s,\"max\":%s,\"mean\":%s,\"stddev\":%s",
+            // `no_value` is the rows that carry no value (the opening row of an object-attached
+            // statistic with none at the run's start); min/max/mean/stddev are over the rest.
+            std::printf("%s{\"owner\":%s,\"name\":%s,\"count\":%llu,\"no_value\":%llu,\"complete\":%s,\"t_min_s\":%s,\"t_max_s\":%s,\"min\":%s,\"max\":%s,\"mean\":%s,\"stddev\":%s",
                         first ? "" : ",", jstr(v->owner()).c_str(), jstr(v->name()).c_str(),
-                        static_cast<unsigned long long>(s.count), v->complete() ? "true" : "false",
+                        static_cast<unsigned long long>(s.count),
+                        static_cast<unsigned long long>(s.no_value), v->complete() ? "true" : "false",
                         jnum(netlab::SimTime::from_ps(s.t_min_ps).seconds()).c_str(),
                         jnum(netlab::SimTime::from_ps(s.t_max_ps).seconds()).c_str(), jnum(s.v_min).c_str(),
                         jnum(s.v_max).c_str(), jnum(s.mean).c_str(), jnum(s.stddev).c_str());
@@ -153,8 +156,11 @@ int dump_run(const std::filesystem::path& dir, bool json, bool verify, std::uint
             }
             std::printf("}");
         } else {
-            std::printf("  %s :: %s n=%llu%s t=[%s,%s]s min=%s max=%s mean=%s sd=%s\n", v->owner().c_str(),
-                        v->name().c_str(), static_cast<unsigned long long>(s.count),
+            char nv[48] = "";
+            if (s.no_value)
+                std::snprintf(nv, sizeof(nv), " (%llu without a value)", static_cast<unsigned long long>(s.no_value));
+            std::printf("  %s :: %s n=%llu%s%s t=[%s,%s]s min=%s max=%s mean=%s sd=%s\n", v->owner().c_str(),
+                        v->name().c_str(), static_cast<unsigned long long>(s.count), nv,
                         v->complete() ? "" : " (TRUNCATED)",
                         tnum(netlab::SimTime::from_ps(s.t_min_ps).seconds()).c_str(),
                         tnum(netlab::SimTime::from_ps(s.t_max_ps).seconds()).c_str(), tnum(s.v_min).c_str(),

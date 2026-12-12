@@ -116,7 +116,11 @@ ResultsView::ResultsView(QWidget* parent) : QWidget(parent) {
     list_ = new QTreeWidget(split);
     list_->setObjectName(QStringLiteral("results.statistics"));
     list_->setColumnCount(3);
-    list_->setHeaderLabels({QStringLiteral("Statistic"), QStringLiteral("Owner"), QStringLiteral("Samples")});
+    // "Rows", not "Samples": a series carries its opening row as well as its samples, and a
+    // registered-but-never-written statistic is exactly one row and no samples
+    // (netlab/results/series_bounds.hpp). The five numbers shown for the selected statistic are
+    // over its samples; this column is over its file.
+    list_->setHeaderLabels({QStringLiteral("Statistic"), QStringLiteral("Owner"), QStringLiteral("Rows")});
     list_->setRootIsDecorated(false);
     // Every column sized to what is in it: a statistic's name is long, its owner is not, and a
     // list whose first column swallows the other two leaves a user unable to tell a sample

@@ -63,6 +63,13 @@ struct Window {
 // Reduces `samples` (sorted by time, which every series our results writer produces is) over
 // `w`. Errc::Statistic when the window holds nothing the reduction can use (so a missing or
 // empty statistic can never silently become 0).
+//
+// A row that carries NO VALUE (a NaN, `results::is_no_value`) is not a sample and takes part in no
+// reduction: that is how the reference's `Undefined` row is read on its side (`parse_export` counts
+// them separately) and how the opening row of an object-attached statistic with no value at the
+// run's start is read on ours (results/series_bounds.hpp). Both sides are therefore reduced by the
+// same arithmetic over the same set of rows. An infinity is a value - a wrong one - and is reduced,
+// so that it reaches `summarize`, which refuses a non-finite per-seed number by name.
 Result<double> reduce(Reduction r, const std::vector<Sample>& samples, const Window& w);
 
 // Identifies one number: the statistic (results owner + name, exactly as the run directory

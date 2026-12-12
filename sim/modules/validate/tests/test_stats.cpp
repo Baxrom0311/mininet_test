@@ -92,6 +92,53 @@ TEST_CASE("reduce: every reduction on a hand-checked series", "[validate][reduce
     }
 }
 
+TEST_CASE("reduce: a row that carries no value is not a sample", "[validate][reduce]") {
+    // The E-V8 family. An object-attached statistic opens its series with one row at t = 0 carrying
+    // the value it has there, or no value when it has none - `Undefined` in the reference's export,
+    // a quiet NaN in ours (results/series_bounds.hpp). The reference's parser already drops those
+    // rows; `reduce` drops them on both sides, so the same arithmetic runs over the same rows.
+    const auto plain = series({{1.0, 2.0}, {2.0, 4.0}, {4.0, 1.0}, {5.0, 3.0}});
+    const double nv = std::numeric_limits<double>::quiet_NaN();
+    std::vector<Sample> opened = series({{0.0, 0.0}, {1.0, 2.0}, {2.0, 4.0}, {4.0, 1.0}, {5.0, 3.0}});
+    opened[0].value = nv;
+
+    for (Reduction r : {Reduction::Count, Reduction::Sum, Reduction::Mean, Reduction::Min, Reduction::Max,
+                        Reduction::Last, Reduction::SumPerTime, Reduction::CountPerTime, Reduction::TimeAverage}) {
+        INFO(to_string(r));
+        for (const Window& w : {win(0, 5), win(0, 6), win(2, 5), win(3, 5)}) {
+            auto a = reduce(r, plain, w);
+            auto b = reduce(r, opened, w);
+            REQUIRE(a.has_value() == b.has_value());
+            if (a) CHECK(*a == *b);
+        }
+    }
+
+    SECTION("the no-value row does not become the starting level of a time average") {
+        // This is the half that a `count` test would miss: with a warm-up above 0 the opening row
+        // sits just BEFORE the window, which is exactly where `time-average` reads the level the
+        // signal starts at. Left in, the whole integral would be NaN.
+        auto ta = reduce(Reduction::TimeAverage, opened, win(1.5, 5));
+        REQUIRE(ta.has_value());
+        CHECK_FALSE(std::isnan(*ta));
+        CHECK(*ta == *reduce(Reduction::TimeAverage, plain, win(1.5, 5)));
+    }
+    SECTION("a series of nothing but no-value rows reduces like an empty one") {
+        std::vector<Sample> only = series({{0.0, 0.0}});
+        only[0].value = nv;
+        CHECK(*reduce(Reduction::Count, only, win(0, 5)) == 0.0);
+        CHECK(*reduce(Reduction::Sum, only, win(0, 5)) == 0.0);
+        CHECK_FALSE(reduce(Reduction::Mean, only, win(0, 5)).has_value());
+        CHECK_FALSE(reduce(Reduction::Last, only, win(0, 5)).has_value());
+        CHECK_FALSE(reduce(Reduction::TimeAverage, only, win(0, 5)).has_value());
+    }
+    SECTION("an infinity is a value, wrong but present, and is reduced") {
+        std::vector<Sample> inf = series({{1.0, 0.0}});
+        inf[0].value = std::numeric_limits<double>::infinity();
+        CHECK(*reduce(Reduction::Count, inf, win(0, 5)) == 1.0);
+        CHECK(std::isinf(*reduce(Reduction::Sum, inf, win(0, 5))));
+    }
+}
+
 TEST_CASE("StatKey round trips through its text form", "[validate][reduce]") {
     const StatKey k{"srv.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::SumPerTime};
     const std::string s = k.to_string();

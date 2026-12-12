@@ -11,6 +11,7 @@
 
 #include "netlab/core/time.hpp"
 #include "netlab/netmodel/common.hpp"
+#include "netlab/results/series_bounds.hpp"
 #include "netlab/results/stats.hpp"
 #include "netlab/results/writer.hpp"
 
@@ -23,6 +24,15 @@ enum class StatKind : std::uint8_t {
 };
 
 std::string_view to_string(StatKind k);
+
+// The opening row of a statistic the KERNEL maintains (a link direction's or a channel's), as
+// opposed to one a model writes. Measured on the reference install: an idle link's `utilization`
+// and `throughput` open with the value 0 and its `queuing delay (sec)` opens `Undefined`, in one
+// run of one link - so what decides the value is whether the quantity has a value before anything
+// has happened, and for these statistics the KIND already says so. A level (TimeAverage) and a
+// rate accumulated over the run (SumPerTime) are defined and idle at the start; a per-observation
+// value (Sample) is not defined until there is an observation.
+results::SeriesBounds kernel_series_bounds(StatKind k);
 
 class Statistic {
 public:
@@ -50,9 +60,17 @@ public:
     bool vector_enabled() const { return vector_; }
     const std::vector<std::pair<SimTime, double>>& series() const { return series_; }
 
+    // What the SERIES writes at the run's start and end, which is not a sample and is therefore
+    // not part of `samples()`, `count()` or the time average. Off by default: a statistic that
+    // writes a bound row says so at REGISTRATION (see results/series_bounds.hpp), so a new module
+    // cannot get the rule wrong by forgetting it in its writer.
+    void set_bounds(const results::SeriesBounds& b) { bounds_ = b; }
+    const results::SeriesBounds& bounds() const { return bounds_; }
+
 private:
     std::string owner_, name_;
     StatKind kind_;
+    results::SeriesBounds bounds_{};
     results::SampleStat samples_;
     results::TimeAverage ta_;
     bool ta_started_ = false;
@@ -65,6 +83,12 @@ private:
 class StatRegistry {
 public:
     // Returns the existing statistic when (owner, name) is already registered.
+    //
+    // Every statistic in this registry belongs to a topology object - a link, a channel, or a
+    // node's module - so a new one opens its series with one row at the run's start by default,
+    // carrying "no value" (the conservative reading: a model has written nothing yet). A
+    // kernel-maintained level or rate overrides that with `kernel_series_bounds`. There is no
+    // global scope in this registry; the process module's statistics are where `global()` applies.
     Statistic& add(std::string owner, std::string name, StatKind kind);
     std::size_t size() const { return stats_.size(); }
     Statistic* find(std::string_view owner, std::string_view name);

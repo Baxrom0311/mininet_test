@@ -308,6 +308,19 @@ and scalars in module order. Bucketing and the OPNET collection modes (`sum`, `s
 `sample mean`) are the reader's job (`results::BucketCollector`). The paired writes of the sink
 (`v` then `0.0` for the `/sec` statistics) are reproduced as written.
 
+**What a series opens with (the E-V8 family, 2026-12-12).** A model's statistic is attached to an
+object - the module that registered it, or the topology object of an `op_stat_obj_reg` - and such a
+statistic's vector opens with exactly one row at the run's start carrying **no value**, which the
+reference's converter prints as `Undefined`; a `OPC_STAT_GLOBAL` statistic's vector opens with
+nothing. That holds whatever the statistic measures (a counter, a rate, a level and a per-packet
+value all behave the same here) and whether or not the model ever writes to it, so a statistic that
+is registered and never written is a vector of exactly one row. MEASURED on the reference install
+and verified over the 840 vectors of every series export this project has staged:
+`sim/docs/validation.md` section 22 has the rule and the evidence,
+`results::SeriesBounds` / `series_bounds_for(scope)` the mechanism. The row is **not a sample**: it
+is not in `StatRec::samples`, `op_stat_read` does not see it, no statistic wire fires for it, and
+`validate::reduce` drops it, so nothing a model or a comparison can observe changed when it landed.
+
 ## 8. Attributes and topology
 
 `op_ima_obj_attr_get(objid, name, &value)` reads model attributes of any object through the
