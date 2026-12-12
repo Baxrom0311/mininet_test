@@ -1,0 +1,67 @@
+# CLAUDE.md
+
+Guidance for Claude Code working in this repository.
+
+## What this repo is
+
+A from-scratch **C++23 discrete-event network simulator** with OPNET Modeler 14.5-level
+functionality, written as its own product. Everything is under `sim/`. `main` carries nothing else.
+
+The Python line that used to live here — NetLab Real Mode, Mininet/FRR/OVS, the studio, the
+analytics and ml trees — is on the branch **`legacy/python-netlab`**, complete and working. It was
+moved off `main` on 2026-12-12. Do not re-add it here.
+
+## Read these before working
+
+| file | what it settles |
+|---|---|
+| `sim/CONTRACT.md` | the rules this project is held to — read it first, it is binding |
+| `sim/HANDOFF.md` | where the project is, what each wave produced, what is open |
+| `sim/docs/<module>.md` | one document per module, including every known deviation from the reference |
+| `sim/docs/validation.md` | how a claim of 1:1 fidelity is measured, and every case's result |
+
+## The rules that are not negotiable
+
+- **Clean room.** No code, header, model file or documentation text of the commercial product may
+  be copied into this repository, and no symbol of its API may appear here. Behaviour learnt from
+  *observing* the real installation is how this project is built and is wanted; text and code are
+  not. Tooling that drives the reference lives outside the repo, under `~/netlab-oracles/`.
+  `sim/tools/opnet/cleanroom_scan.py` checks this.
+- **Third party.** Never copy from ns-3, OMNeT++, INET, FRR or Linux — they are copyleft. Permissive
+  (BSD/ISC/Apache) code only as an isolated `sim/third_party/<name>/`. RFC facts and published test
+  vectors are free. Running another simulator as an oracle is encouraged.
+- **Qt 6 Widgets (LGPL) is dynamically linked and confined to `sim/ui/app`.** It must never appear
+  in `sim/ui/core` or in any module under `sim/modules`. Qt Charts is GPLv3 and is refused.
+- **Measure what you claim.** A figure in a document must come from a run on this machine and must
+  say which build it came from. The development build is unoptimised with ASan and UBSan; an
+  interface ships optimised, and they differ by about thirty times.
+- **Determinism is a contract, not an aspiration.** Results are bit-identical across thread counts
+  and partitionings. A change that could touch that has to be tested against it.
+- **Every change goes through a pull request**, and the pull request says what was verified and how.
+- **No attribution trailer and no co-author line in any commit message or pull request.**
+  `.git/hooks/commit-msg` strips them, including for agents working in worktrees.
+
+## Building
+
+```bash
+export TMPDIR=/home/user/.cache/buildtmp     # mandatory: /tmp is a RAM disk and builds there fail
+cmake -S sim -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+ninja -C build && ctest --test-dir build
+```
+
+Add `-DNETLAB_BUILD_UI=ON` for the Qt interface and its four suites; the default is OFF, and then
+the configure never calls `find_package(Qt6)`, so the simulator still builds on a machine with no
+Qt at all. UI tests run headless under `QT_QPA_PLATFORM=offscreen`.
+
+Two ctest suites are long (`netlab_validate_suite` ~700 s, the collisions gate ~1200 s). Exclude
+them with `-E "collisions|ospf_convergence"` while iterating, and run them before merging anything
+that touches a module or a reference file.
+
+## Two things worth knowing before you debug
+
+- **A GCC internal compiler error on this machine is most likely the machine.** It has logged
+  hardware machine-check events. Retry once before investigating.
+- **A branch's own green suite is not evidence.** Four times across two waves, a defect appeared
+  only on the *merged* tree while both branches passed — twice from git merging plausibly and
+  wrongly, once from one review's optimisation undoing another's fix, once from a resolution of
+  mine. Build and run the merge, every time.
