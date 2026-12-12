@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 
 #include "netlab/ui/node_model_commands.hpp"
@@ -638,19 +640,41 @@ void NodeEditor::refresh_connections() {
                                QString::fromStdString(c.dst_stat));
             set_cell(conns_, row, 4, detail);
         }
-        // Follow the diagram's pick, so clicking a wire highlights its row.
-        const Pick& p = diagram_->pick();
-        if (p.kind == PickKind::Wire) {
-            for (int row = 0; row < conns_->rowCount(); ++row) {
-                if (conns_->item(row, 0)->text() == QString::fromStdString(p.name)) {
-                    conns_->selectRow(row);
-                    break;
-                }
+    }
+    updating_ = was;
+    follow_pick_in_connections();
+}
+
+void NodeEditor::follow_pick_in_connections() {
+    // Moving the HIGHLIGHT, and nothing else. This used to be the tail of `refresh_connections`
+    // and was therefore reached only by rewriting every cell of the table, which is what a
+    // selection change paid for: on a node model with 4000 connections one click cost 15 ms of
+    // table writes alone, and not one cell of the 20 000 it wrote had changed - a connection's
+    // row can only change when the DOCUMENT changes, and a pick is not a document change
+    // (`sim/docs/ui-node.md` 7.4).
+    const bool was = updating_;
+    updating_ = true;
+    const model::NodeModel* nm = current();
+    const Pick& p = diagram_->pick();
+    if (nm == nullptr || p.kind != PickKind::Wire) {
+        conns_->clearSelection();
+        updating_ = was;
+        return;
+    }
+    // The table is filled in `connections` order, so the row is the index - found by comparing
+    // std::strings rather than by building a QString per row, and only while the two agree. They
+    // disagree for the moment between `set_node_model` (which drops the pick and emits) and the
+    // refill that follows it, and then there is nothing to highlight anyway.
+    if (conns_->rowCount() == static_cast<int>(nm->connections.size())) {
+        for (std::size_t i = 0; i < nm->connections.size(); ++i) {
+            if (nm->connections[i].name == p.name) {
+                conns_->selectRow(static_cast<int>(i));
+                updating_ = was;
+                return;
             }
-        } else {
-            conns_->clearSelection();
         }
     }
+    conns_->clearSelection();
     updating_ = was;
 }
 
@@ -688,7 +712,9 @@ void NodeEditor::on_node_model_chosen() {
 void NodeEditor::on_pick_changed() {
     refresh_module_panel();
     refresh_attributes();
-    refresh_connections();
+    // The HIGHLIGHT only: the rows themselves cannot have changed, because nothing about the
+    // document changed. See `follow_pick_in_connections`.
+    follow_pick_in_connections();
     refresh_actions();
     // The shared attribute inspector follows this. A module has no attribute SCHEMA in this
     // format, so the frame's sheet shows nothing for one today (ui-frame.md 8) and the module
@@ -1123,19 +1149,37 @@ QString NodeEditor::why_kind_refused(const model::Module& mod, model::ModuleKind
         // a transmitter or a receiver may be. The links are in another editor entirely, so the
         // message has to say where to go.
         if (kind != model::ModuleKind::Transmitter && kind != model::ModuleKind::Receiver) {
+            // INDEXED, which is the whole point of this block. `ui::SetModuleKind` asks the same
+            // question and was given a `detail::ByName<model::Node>` for it by an earlier review
+            // ("the cost the robustness review measured at 17.8 ms on 2000 nodes and 4000
+            // links"); this explanation of its refusal re-created the linear scan the command no
+            // longer has, so the REFUSAL was the expensive half. A link whose node runs a
+            // different node model does not return, so the scan runs to the end of the node list
+            // for every link that names the module - and a module name shared between two node
+            // models is the ordinary case, not a contrived one (`project()` shares `mac`).
+            // Measured at 9.9 / 149.5 / 483.3 ms for 250 / 1000 / 2000 nodes with twice as many
+            // links: x48.9 over an eight-fold range, which is a quadratic (ui-node.md 7.4).
+            //
+            // Looked up and never iterated, so it puts no order into anything (sim/CONTRACT.md),
+            // and `emplace` keeps the FIRST node of a repeated name, which is the one
+            // `detail::find_by_name` and `detail::ByName` both reach.
+            std::unordered_map<std::string_view, std::string_view> runs;
+            runs.reserve(model().nodes.size() * 2);
+            for (const model::Node& n : model().nodes) {
+                runs.emplace(std::string_view(n.name), std::string_view(n.node_model));
+            }
             for (const model::Link& l : model().links) {
                 const bool a_hit = l.a_module == mod.name;
                 const bool b_hit = l.b_module == mod.name;
                 if (!a_hit && !b_hit) continue;
                 const std::string& node = a_hit ? l.a : l.b;
-                for (const model::Node& n : model().nodes) {
-                    if (n.name != node || n.node_model != nm->name) continue;
-                    return QStringLiteral("%1 cannot become a %2: the link '%3' uses it as the "
-                                          "port at node '%4', and only a transmitter or a "
-                                          "receiver may be a link's port.")
-                        .arg(name, wanted, QString::fromStdString(l.name),
-                             QString::fromStdString(node));
-                }
+                const auto at = runs.find(std::string_view(node));
+                if (at == runs.end() || at->second != nm->name) continue;
+                return QStringLiteral("%1 cannot become a %2: the link '%3' uses it as the "
+                                      "port at node '%4', and only a transmitter or a "
+                                      "receiver may be a link's port.")
+                    .arg(name, wanted, QString::fromStdString(l.name),
+                         QString::fromStdString(node));
             }
         }
     }

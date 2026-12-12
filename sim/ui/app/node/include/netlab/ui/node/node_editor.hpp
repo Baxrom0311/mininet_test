@@ -126,6 +126,10 @@ private:
     void refresh_module_panel();
     void refresh_attributes();
     void refresh_connections();
+    // Moves the connection table's HIGHLIGHT to the diagram's pick and does nothing else. What
+    // a selection change costs, as against `refresh_connections`, which rewrites every cell:
+    // see its comment and `sim/docs/ui-node.md` 7.4.
+    void follow_pick_in_connections();
     void refresh_actions();
     void say(const QString& text);
 

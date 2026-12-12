@@ -42,6 +42,7 @@ add_executable(netlab_ui_node_tests
   tests/test_robustness.cpp
   tests/test_fidelity.cpp
   tests/test_cost.cpp
+  tests/test_review_cost.cpp
   tests/node_fixture.hpp
   tests/qt_events.hpp)
 target_include_directories(netlab_ui_node_tests PRIVATE tests)

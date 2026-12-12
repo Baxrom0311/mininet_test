@@ -18,6 +18,7 @@
 #include <QPoint>
 #include <QPointF>
 #include <QString>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -99,6 +100,15 @@ public:
     // The module the pointer is on in the middle of a connect gesture, empty when none.
     const std::string& connect_from() const { return connect_from_; }
 
+    // How many boxes and wires the LAST repaint actually drew, as against how many the node
+    // model holds. A view that draws what the viewport cannot show pays for every one of them -
+    // a box costs two text measurements and a wire costs a label - and the cost is invisible in
+    // every test that measures a document small enough to fit on screen. These two counters are
+    // what makes "only what is visible is painted" a thing a headless test can assert rather
+    // than a thing a timing has to imply (`sim/docs/ui-node.md` 7.4).
+    std::size_t boxes_painted() const { return boxes_painted_; }
+    std::size_t wires_painted() const { return wires_painted_; }
+
 Q_SIGNALS:
     void pick_changed();
     // A drag that started on one module and ended on another. The EDITOR turns it into a
@@ -146,6 +156,11 @@ private:
     std::string connect_from_;
     bool dragging_ = false;
     QPoint pointer_px_;
+
+    // What the last repaint drew. Mutable because painting is const as far as this view's own
+    // state is concerned and `paintEvent` is not.
+    mutable std::size_t boxes_painted_ = 0;
+    mutable std::size_t wires_painted_ = 0;
 };
 
 }  // namespace netlab::ui::node

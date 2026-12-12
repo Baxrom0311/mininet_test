@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -280,7 +281,13 @@ enum class Mark : std::uint8_t { Unknown = 0, Walking, Done };
 // `mark` already says is Done. The memo is a parameter rather than a local so that one walk can
 // serve several roots - which is what `format_widths` is - without a second copy of this rule
 // existing anywhere.
-void walk_from(const Model& m, const detail::ByName<model::PacketFormat>& index,
+//
+// The index is built ON FIRST USE, and that is a measurement rather than a nicety: building it is
+// a stable_sort of every format in the document, and the walk consults it only to resolve a field
+// of type `Packet`. Most headers carry no sub-format at all, so most calls resolve nothing -
+// a document of 20000 formats was paying 25 ms of sort per notification of the packet editor for
+// an answer that is the sum of one header's own fields (`sim/docs/ui-node.md` 7.4).
+void walk_from(const Model& m, std::optional<detail::ByName<model::PacketFormat>>& index,
                std::size_t start, std::vector<Mark>& mark, std::vector<FormatWidth>& width) {
     const std::size_t count = m.packet_formats.size();
     if (start >= count || mark[start] != Mark::Unknown) return;
@@ -322,7 +329,8 @@ void walk_from(const Model& m, const detail::ByName<model::PacketFormat>& index,
             ++stack.back().field;
             continue;
         }
-        const std::size_t j = index.index_of(f.format_ref);
+        if (!index.has_value()) index.emplace(m.packet_formats);
+        const std::size_t j = index->index_of(f.format_ref);
         if (j != count && mark[j] == Mark::Unknown) {
             // Work the carried format out first and come back to this field. The cursor does NOT
             // advance, so the answer is added when we return; `stack` may reallocate here, which
@@ -348,10 +356,13 @@ void walk_from(const Model& m, const detail::ByName<model::PacketFormat>& index,
 }  // namespace
 
 FormatWidth format_width(const Model& m, const std::string& packet_format) {
-    const detail::ByName<model::PacketFormat> index(m.packet_formats);
     const std::size_t count = m.packet_formats.size();
-    const std::size_t start = index.index_of(packet_format);
+    // A linear scan for the ONE format asked about, rather than the index: building the index
+    // costs a sort of the whole list, and the walk may not need it at all. Same answer as
+    // `detail::ByName` for a repeated name - both reach the first.
+    const std::size_t start = index_of(m.packet_formats, packet_format);
     if (start == count) return FormatWidth{};  // a format that is not there has no width
+    std::optional<detail::ByName<model::PacketFormat>> index;
     std::vector<Mark> mark(count, Mark::Unknown);
     std::vector<FormatWidth> width(count);
     walk_from(m, index, start, mark, width);
@@ -359,8 +370,8 @@ FormatWidth format_width(const Model& m, const std::string& packet_format) {
 }
 
 std::vector<FormatWidth> format_widths(const Model& m) {
-    const detail::ByName<model::PacketFormat> index(m.packet_formats);
     const std::size_t count = m.packet_formats.size();
+    std::optional<detail::ByName<model::PacketFormat>> index;
     std::vector<Mark> mark(count, Mark::Unknown);
     std::vector<FormatWidth> width(count);
     for (std::size_t i = 0; i < count; ++i) walk_from(m, index, i, mark, width);
