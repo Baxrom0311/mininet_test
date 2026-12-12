@@ -9,8 +9,12 @@
 #include <QAction>
 #include <QElapsedTimer>
 #include <QListWidget>
+#include <unistd.h>
+
 #include <cstdio>
+#include <filesystem>
 #include <memory>
+#include <system_error>
 
 #include "netlab/ui/fsm_commands.hpp"
 #include "process_fixture.hpp"
@@ -317,6 +321,54 @@ TEST_CASE("the selected transition's index is checked against what it was pointi
         }
         CHECK(f.stored().transitions.size() == 4);
     }
+}
+
+TEST_CASE("a machine saved to a real .nlm and opened again is the machine that is drawn") {
+    // End to end, through the file format rather than through a model built in memory: this is
+    // the same path `netlab-studio <file.nlm>` takes, and the one that would catch an encoding
+    // the writer drops or the loader cannot bring back.
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() /
+        ("netlab_ui_process_" + std::to_string(static_cast<long long>(::getpid())));
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string path = (dir / "saved.nlm").string();
+
+    {
+        ui::Document doc{sample_document()};
+        REQUIRE(doc.save_as(path).has_value());
+    }
+    auto opened = ui::Document::open(path);
+    REQUIRE(opened.has_value());
+    frame::FrameHost host(std::move(*opened));
+    auto* editor = new ProcessEditor(host);
+    editor->resize(900, 600);
+    editor->show();
+    QApplication::processEvents();
+
+    CHECK(editor->process_model() == "src_proc");
+    CHECK(editor->banner().isEmpty());
+    const ui::FsmLayout& l = editor->diagram()->layout();
+    REQUIRE(l.states.size() == 3);
+    REQUIRE(l.transitions.size() == 4);
+    CHECK(l.initial == "init");
+    CHECK(l.state("init")->forced);
+    CHECK_FALSE(l.state("idle")->forced);
+    CHECK(l.transitions[0].role == ui::FsmRole::Always);
+    CHECK(l.transitions[1].order == 1);
+    CHECK(l.transitions[2].role == ui::FsmRole::Default);
+    CHECK(editor->warning_list()->count() == 0);
+    // And an edit through the reopened document reaches the file's own process model.
+    editor->diagram()->select_state("idle");
+    editor->action(QStringLiteral("process.initial"))->trigger();
+    for (const model::ProcessModel& pm : host.model().process_models) {
+        if (pm.name != "src_proc") continue;
+        const auto def = ui::decode_fsm(pm);
+        REQUIRE(def.has_value());
+        CHECK(def->initial == "idle");
+    }
+    delete editor;
+    std::filesystem::remove_all(dir, ec);
 }
 
 TEST_CASE("fifty edits and fifty undos leave the document exactly as it was") {
