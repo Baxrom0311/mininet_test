@@ -1,3 +1,5 @@
-*.csv filter=lfs diff=lfs merge=lfs -text
-# kichik tekshiruv dalillari PR diff'da ko'rinsin — LFS emas
-docs/validation/*.csv -filter diff merge text
+# Nothing in this trunk belongs in Git LFS. The repository that needed it - the Python line's
+# dataset archive under results/ - lives on `legacy/python-netlab`, where its own .gitattributes
+# keeps the LFS rules. The simulator's reference files are small text and must stay readable in a
+# pull request diff.
+sim/validation/reference/**/*.ref -filter diff merge text

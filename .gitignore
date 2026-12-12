@@ -1,43 +1,22 @@
-# Datasets (too large for git)
-datasets/
-datasets_*/
+# Build trees. `sim/build*` is the conventional place; TMPDIR must be set to a disk-backed
+# directory before any build (see CLAUDE.md) because /tmp here is a RAM disk.
+build/
+sim/build*/
 
-# Generated images
-*_topology.png
+# Claude Code agent worktrees - temporary copies of the checkout
+.claude/worktrees/
 
-# Python
+# Python: the trunk holds one script (sim/tools/opnet/cleanroom_scan.py), and it still litters
 __pycache__/
 *.pyc
 *.pyo
 
-# Data
+# Run output: a simulation writes a results directory, and nothing of it belongs in git
 *.pcap
 *.jsonl
+*.nlm
 
-# OS
+# OS and coverage artifacts
 .DS_Store
-
-# Foydalanuvchi tomonidan analytics/ topologiya quruvchisida yaratilgan
-# custom topologiyalar -- lokal ijod, repo'ga shart emas
-custom_topologies/*.json
-
-# Studio ilova sozlamalari — SSH paroli bo'lishi mumkin, repo'ga YOZILMASIN
-studio/config.json
-# NetLab foydalanuvchi loyihalari (lab/examples/ — namunalar, repo'da)
-lab/projects/*.json
-lab/.venv/
-lab/results/
-
-# NetLab React UI: bog'liqliklar (yig'ilgan lab/web-react repo'da — Node.js'siz ishlashi uchun)
-lab/ui/node_modules/
-lab/ui/*.tsbuildinfo
-lab/ui/.test-build/
-
-# Claude Code agent worktree nusxalari (vaqtinchalik)
-.claude/worktrees/
-build/
-sim/build*/
-
-# macOS AppleDouble / coverage artifacts
 ._*
 .coverage
