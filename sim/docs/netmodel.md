@@ -574,7 +574,10 @@ The band is **3e-14 s absolute**, which is the same band and the same derivation
 `2 * ulp(100.005) = 2.9e-14 s` bounds the difference of two window means formed from absolute
 simulation times held as doubles. Ours is integer picoseconds and contributes nothing to it.
 
-MEASURED, both sides, seed 1415 of `ptp-link-throughput-delay`, window `[10.005, 100.005)` s:
+MEASURED, both sides, seed 1415 of `ptp-link-throughput-delay`, window `[10.005, 100.005)` s.
+The "ours (before)" column is a real run too, not a deduction: the tree at `ee621684` was built in
+a scratch copy with the one line that selects this vector added to `build_ptp_model`, and
+`netlab-validate run-stats ptp-link-throughput-delay --seed 1415` printed it.
 
 | | reference | ours (before) | ours (after) |
 |---|---|---|---|
@@ -584,6 +587,26 @@ MEASURED, both sides, seed 1415 of `ptp-link-throughput-delay`, window `[10.005,
 | in-window `count` | 9000 | 9000 | 9000 |
 | in-window `mean` | 0.001000000000001262 | 0 | 0.0010000000000000501 |
 | in-window `max` | 0.00100000000000477 | 0 | 0.001 |
+
+#### What moved in the whole harness: the two new comparisons, and nothing else
+
+`netlab-validate run` over the whole catalogue, the same command on the tree before and after
+(GCC 15, the development build - unoptimised, ASan and UBSan):
+
+| | before (`ee621684`) | after |
+|---|---|---|
+| summary | `145 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error` | `147 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error` |
+| verdict | INCONCLUSIVE (`eth-coax-collisions`, unchanged and unrelated) | INCONCLUSIVE, the same four |
+| `ptp-link-throughput-delay` | 7 pass | 9 pass |
+
+The two text reports were diffed line by line and the whole difference is the two new comparison
+blocks and the summary line: **no other number in any case moved at all**, which is what the
+change predicts - nothing else reads this statistic and no event was added or moved. The four
+inconclusive comparisons are `eth-coax-collisions`'s, which are open for an unrelated reason
+(E-V6's residual, `sim/docs/ethernet.md`). 31 of the tree's ctest suites pass as well (624 s; the
+two validation gates were run separately and the three Qt suites need `-DNETLAB_BUILD_UI=ON`), and
+`netlab-validate determinism ptp-link-throughput-delay` gives identical numbers over all six
+effective partition/thread configurations.
 
 So the two comparisons the case now makes are `mean` -1.2119e-15 s and `max` -4.7701e-15 s
 (ours minus theirs) against a 3e-14 s band, with `sd = 0` on both sides over all ten seeds -
