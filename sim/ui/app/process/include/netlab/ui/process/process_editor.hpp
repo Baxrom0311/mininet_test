@@ -118,6 +118,25 @@ private:
     void follow_transition();
     // Submits and says what happened. `NothingToDo` is success with nothing to report.
     bool send(CommandPtr command, const QString& done);
+    // `send`, for an edit that changes the FIELDS of the transition the panel is loaded for -
+    // which changes its fingerprint, and therefore its identity to `follow_transition`. `after`
+    // is the transition as it will be once the edit is in, and the fingerprint is moved to it
+    // BEFORE submitting, because `submit` announces synchronously. Without that the editor looks
+    // for the transition it was showing, finds the PRE-edit contents nowhere, and either lets the
+    // selection go or - when some other transition happens to hold exactly those contents - moves
+    // the panel onto an arrow the user never touched.
+    bool send_transition_edit(CommandPtr command, const process::TransitionDef& after,
+                              const QString& done);
+
+    // Commits the field the keyboard is in, before an edit that did not come from a click.
+    //
+    // Clicking a button or a row moves the keyboard focus to it, so the code field the user was
+    // typing in commits on the way out. A MENU ENTRY AND A KEYBOARD SHORTCUT DO NOT: `Insert`
+    // pressed in the middle of typing an executive used to add a state, refill the panel from
+    // the document, and the typing was gone - never committed and never seen again. Every
+    // action-driven edit calls this first, which makes the keyboard path do what the pointer
+    // path already did. `sim/docs/ui-process.md` section 8.7.
+    void commit_focused_field();
     const model::ProcessModel* current() const;
     std::string free_state_name() const;
 
@@ -128,11 +147,21 @@ private:
     // rather than editing a program the user is not looking at.
     std::size_t panel_transition_ = 0;
     std::string panel_fingerprint_;
+    // The state the panel is loaded for, and WHETHER it is loaded for one. The two are separate
+    // because an empty name is a legal state name in the format - `ui::check_name` will not make
+    // one, but a table another tool wrote can hold one, and the diagram draws it and a click
+    // selects it. Reading "no state" out of an empty `panel_state_` made that state's fields
+    // commit nothing, silently, so the panel went on showing text the document did not hold.
     std::string panel_state_;
+    bool panel_has_state_ = false;
     // True while the panels are being filled from the document. Every commit path checks it: a
     // widget that loses its focus BECAUSE the panel is being rebuilt must not submit a command,
     // which is the rule about never submitting from `document_changed`.
     bool loading_ = false;
+    // What the last `send` was answered. Kept so that one refusal whose generic words are not
+    // the reason - `InUse` for the state the machine starts in - can be explained in the status
+    // line without every caller having to care about the error code.
+    EditError last_error_ = EditError::Ok;
 
     FsmDiagram* diagram_ = nullptr;
     QComboBox* chooser_ = nullptr;

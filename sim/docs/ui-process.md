@@ -1,6 +1,7 @@
 # The process editor
 
-Status: built and tested, 2026-12-12, branch `sim/ui-process`. Directory `sim/ui/app/process`,
+Status: built, tested and cost-reviewed, 2026-12-12, branch `sim/ui-process` and the review on
+`sim/ui-process-review-cost`. Directory `sim/ui/app/process`,
 library `netlab_ui_process`, class `netlab::ui::proc::ProcessEditor`, tests
 `netlab_ui_process_tests` (headless, `QT_QPA_PLATFORM=offscreen`, `-DNETLAB_BUILD_UI=ON`).
 
@@ -61,7 +62,9 @@ ready to be typed over. A double click on a state puts the cursor in its name fi
 **Deleting** is `Delete` or `Backspace` with a state or a transition selected. `ui::DeleteState`
 takes the state's transitions with it and refuses to delete the state the machine starts in while
 other states remain (`EditError::InUse`); that refusal appears in the status line and never as a
-dialog.
+dialog, and it appears **in words that say the reason and what to do about it** - `EditError`'s own
+"something else still refers to it" is true of nothing here, because what stops the delete is that
+the machine STARTS there (section 12, defect 3).
 
 **Editing a state**: its name (a line edit), forced or unforced (a check box), `Start here` (the
 initial state), and its enter and exit executives (monospaced plain text).
@@ -206,6 +209,13 @@ one state's order and should not have to know what lies between them in the tabl
 submits that. The function is in `sim/ui/core` with its own tests because getting the arithmetic
 wrong in a widget would be an editor that silently reorders a different state's program.
 
+The panel lists **a window of 200 rows** of that order, not all of it, and places the window so
+that the selected transition is always inside it: the cap is the warning list's, for the warning
+list's reason (4.2), and a state table another tool wrote can hold thousands of transitions out of
+one state. Every row carries its TRUE position in the order, so the window narrows what is shown
+without changing what it says; a row standing for the rest is not selectable and names no
+transition. Section 12, defect 2, has the figure.
+
 Two properties worth knowing, both pinned by tests:
 
 - every other state's order is **untouched**, but the flat INDICES of other states' transitions do
@@ -236,6 +246,20 @@ to avoid is case (3) silently becoming case (1): editing the condition of a prog
 looking at. The code fields commit to the state name or the transition index the field was LOADED
 for, not to whatever is selected when the focus leaves, for the same reason.
 
+**An edit to the transition's own fields moves the fingerprint with it**, and it has to be moved
+BEFORE the command is submitted, because `submit` announces the edit synchronously and the rule
+above then runs against the fingerprint it finds. Leaving the pre-edit one there made every
+condition and executive edit look like case (3) or - when some other transition happened to hold
+exactly the pre-edit contents - case (2) onto an arrow the user had never touched. That was defect
+1 of section 12, and it was the first thing this editor did wrong.
+
+What this mechanism still cannot do: an UNDO of a condition or executive edit is case (3), because
+`document_changed(Edited)` does not say what changed, so the editor cannot tell "the transition I
+am showing has been put back" from "a different transition now holds what I was showing". The
+selection is dropped and the panel closes, which is the safe answer rather than the right one.
+Telling them apart needs `ui::Command` to be able to say what it touched - the same change
+`ui-frame.md` 3.1 names for carrying a selection across a rename - and it is open item 11 below.
+
 ## 6. The user's code, and a state table this build cannot read
 
 **The code is text.** A state's enter and exit executives and a transition's condition and
@@ -264,6 +288,14 @@ document are still reachable through the chooser. A `fsm_version` this build doe
 refused by name - "this build reads state-table version 1, the document says 2" - which is what the
 codec promises. **An empty compound is not an error**: it is exactly what a freshly created
 `ProcessModel` holds, and it opens as a blank sheet with `New state` enabled.
+
+**A state whose name is the empty string** is a state like any other here. `ui::check_name` will
+not make one, so it can only come from another tool, but `FsmDef` carries it, `layout_fsm` draws it
+and a click selects it - so the panel edits it: its name, its forced flag and both executives. The
+editor keeps "which state the panel is loaded for" and "whether it is loaded for one" as two
+separate things for exactly this reason; reading the second off the emptiness of the first made
+that state's fields commit nothing at all, silently, and the panel went on showing text the
+document did not hold (section 12, defect 4).
 
 A transition whose `from` or `to` is not a state of the machine is **not drawn** - a curve to
 nowhere would be a curve to the origin, which is a lie about where it goes - and no part of the
@@ -383,11 +415,16 @@ and a quadratic cost would be 8.
   (`netlab_ui_core_tests` 38 s, `netlab_ui_process_tests` 39 s, `netlab_ui_canvas_tests` 47 s,
   `netlab_ui_frame_tests` 54 s, `netlab_ui_run_tests` 21 s).
 - **Clang 21.1.8 + ASan/UBSan**, separate build directory: the same five suites pass (process 19 s).
+  Re-run after the cost review: `netlab_ui_process_tests` 54 cases / 1149 assertions and
+  `netlab_ui_core_tests` 147 / 7119 both pass under Clang + ASan/UBSan.
 - **GCC optimised, no sanitizers**: `netlab_ui_process_tests` and `netlab_ui_core_tests` pass, and
   are where the right-hand column of 8.1 comes from.
 - **TSAN** is not applicable: nothing in this library starts a thread.
 - The whole tree in the development build: **35 of 35 `ctest` suites pass**, which is everything
-  but the two gates below.
+  but the two gates below. Re-run after the cost review: 35 of 35, 509 s wall with `-j4`.
+- The process suite was run **three times in each build** after the review, because a cost test
+  that is flaky is worse than none: 54 cases and 1149 assertions, same result each time, in the
+  development build, the optimised one and under Clang.
 - The two long validation gates (`netlab_validate_suite`,
   `netlab_validate_case_eth_coax_collisions`, about 40 minutes between them) were not re-run:
   nothing here touches a module they cover.
@@ -397,7 +434,9 @@ and a quadratic cost would be 8.
 `netlab_ui_process` is registered in `sim/ui/app/frame/CMakeLists.txt` and `main.cpp`, so
 `netlab-studio` links it: `nm -C netlab-studio` shows 198 symbols of `netlab::ui::proc`, among them
 `ProcessEditor::ProcessEditor(DocumentHost&, QWidget*)` and
-`FsmDiagram::set_machine(process::FsmDef)`.
+`FsmDiagram::set_machine(process::FsmDef)`. After the cost review there are **202**, among them
+`ProcessEditor::commit_focused_field()` and `proc::label_of(std::string const&)`, so the fixes of
+8.6 and 8.7 are in the binary and not only in the test.
 
 Opened against a real packed `.nlm` - a model built as JSON with a `fsm_version` 1 state table and
 packed with `netlab pack`, which validates it - with `QT_QPA_PLATFORM=offscreen`, the optimised
@@ -411,6 +450,15 @@ file, **refuses it by name and exits 2** -
 netlab-studio: /.../notes.txt could not be opened: not an .nlm file (missing identifier)
 ```
 
+The cost review repeated the whole of that against the **hostile** document of 8.6 rather than an
+ordinary one: a model whose state table carries a 2 MB condition, written through
+`ui::Document::save_as` by `test_process_review_cost.cpp` with `NETLAB_KEEP_NLM=1` set, which is a
+**2 003 880-byte `.nlm`** that the validator accepts and the loader brings back whole. The
+optimised `netlab-studio` opens it with nothing on stdout and nothing on stderr but the offscreen
+plugin's `propagateSizeHints` note, and stays up until it is killed; given the text file instead it
+still refuses it by name and exits 2. Before 8.6's fix that same file made every repaint cost
+201 ms.
+
 And because a manual run only shows that nothing complained, the same path is driven inside the
 suite: `test_process_robustness.cpp` saves a document to a real `.nlm`, opens it with
 `ui::Document::open`, builds a `ProcessEditor` on it and asserts the machine that is drawn - three
@@ -418,10 +466,147 @@ states, four transitions, `init` forced and initial, transition 0 unconditional,
 in its order, transition 2 the fallback, no warnings - and then makes an edit through it and reads
 the result back out of the reopened document.
 
+### 8.6 The cost review: three dimensions section 8.1 to 8.3 did not grow
+
+An independent cost review (`test_process_review_cost.cpp`, 9 cases, 167 assertions) grew the
+dimensions the figures above hold fixed. The machines of 8.1 to 8.3 have **four transitions out of
+each state**, **conditions of two characters** and - because every condition is named and every
+state has a transition out - **no warnings at all**, so three real costs in this editor were
+multiplied by zero in its own cost test. All four figures below are the median of five to nine
+timings inside one run, on the project server (32 cores, shared with other agents building at the
+time), both columns GCC 15.2, the left unoptimised with ASan and UBSan and the right
+`-DNETLAB_SANITIZE=OFF -DCMAKE_BUILD_TYPE=Release`.
+
+| | development, before | development, after | optimised, before | optimised, after |
+|---|---|---|---|---|
+| one repaint of 201 states, **no warnings** | 23.8 ms | 32.8 ms | 13.3 ms | 13.0 ms |
+| the same picture with **8000 warnings** | **125.8 ms** (x5.3) | **32.9 ms** (x1.00) | 15.2 ms (x1.14) | 13.2 ms (x1.01) |
+| one repaint, one **2 MB condition** on screen | **333.3 ms** | **1.1 ms** | **200.7 ms** | **0.50 ms** |
+| selecting that transition | **4458 ms** | 264 ms | **3612 ms** | 158 ms |
+| the order row that transition makes | 2 000 012 characters | 315 | 2 000 012 | 315 |
+
+The two "no warnings" numbers in the development build are the same measurement nine milliseconds
+apart: this machine was building two other configurations at the time, and a figure from it is
+worth no more than its first two digits. That is exactly why the test asserts a RATIO
+within one run and prints the absolute numbers rather than gating on them.
+
+**The warning scan.** Each painted state asked whether it had a warning, and asking was a scan of
+the warning list: one repaint cost *states on screen* times *warnings*, and both of those grow with
+the document. A machine whose every state has no transition out of it has one warning per state; a
+thousand dead transitions out of one state are a thousand warnings, which section 8.3 already knew
+about from the other side when it capped the warning LIST at 200 rows - the list is capped, the
+vector behind it is not. The repaint of 201 states went from 23.8 ms to 125.8 ms as the warning
+count went from 0 to 8000 **with the picture unchanged**: the eight thousand extra transitions name
+a state that is not there, so not one of them is drawn. `FsmDiagram` now keeps the warned names in
+a `std::set` built once per machine. The test asserts the ratio stays under 2 and fails at 5.3
+without the fix in the development build, which is the build `ctest` runs; optimised the same scan
+was x1.14 at this size, because a `std::string` comparison that differs in length is nearly free
+there and the product would need a far larger machine to dominate a real repaint.
+
+**The unbounded string.** `model::check_text` asks of a `String` value only that it is valid UTF-8.
+The 256-byte limit is `check_name`, and it does not apply to anything inside a process model's
+state table: a transition's condition, a state's name, an executive and a transition's name may
+each be megabytes long, and a 2 MB condition is a 2 MB file that `netlab pack` accepts. Every place
+this editor turned one of those into something to LOOK at handed Qt the whole string - the text
+beside a curve (which is then elided to 216 pixels), the name inside a circle, a row of the
+evaluation-order list, the note under the condition field, the sentences in the warning list, the
+status line. The text layout of a 2 MB string cost **333 ms in every repaint** in the
+development build and 201 ms optimised, which is a diagram that cannot be scrolled, and the order
+list - which put the whole two million characters into one `QListWidgetItem` - made selecting that
+transition cost **4.5 seconds and 3.6 seconds**. `label_text.hpp` is the fix: `label_of` cuts a
+document string to 300 bytes at a UTF-8 boundary before it becomes a label, and the repaint is now
+flat in the length (1.1 ms and 0.50 ms at 2 MB, the same as at a hundred bytes). It is deliberately
+**not** used for `CodeEdit` or the state's name field: those two are what the user edits, their
+contents are compared against the document to decide whether an edit happened, and a truncated
+value loaded into them would be committed back as the truncation - a cost defect turned into data
+loss. So selecting a transition with a 2 MB condition still costs what loading 2 MB into a
+`QPlainTextEdit` costs, 264 ms and 158 ms - a seventeenth and a twenty-third of what it was; it is
+linear in the length, it is a one-off rather than a per-frame cost, and it is item 12 of
+section 11.
+
+**The fan-out of one state.** One state's evaluation-order list has one row per transition out of
+that state, rebuilt on every notification while that transition is selected, and it is NOT capped
+the way the warning list is. That is deliberate - the order IS the program, so a user has to be
+able to reach row 1500 to move it - and the cost is linear and recorded rather than removed:
+
+| a hub with N transitions out of it | development | optimised |
+|---|---|---|
+| 125 | +1.81 ms for the order list (0.014 ms a row) | +0.61 ms (0.0049 ms a row) |
+| 250 | +3.19 ms (0.013 ms a row) | +1.19 ms (0.0048 ms a row) |
+| 500 | +5.64 ms (0.011 ms a row) | +2.24 ms (0.0045 ms a row) |
+| 1000 | under the noise of a 96 ms notification | +4.66 ms (0.0047 ms a row) |
+
+Flat per row in both columns, so the list is linear and not quadratic in the fan-out; the
+development column stops being able to see it at a thousand rows because the notification it is a
+part of costs 96 ms by then, which is the figure of 8.2 and not this one.
+
+**Three dimensions that are NOT a cost here, measured rather than argued:**
+
+- **the size of the model schema**, which is how the frame's attribute sheet got away with being
+  quadratic and which this editor touches because it reports a selected state to the shared
+  inspector: one click on a state costs 5.06 ms with no attribute definitions and 5.34 ms with five
+  thousand (2.20 ms and 2.10 ms optimised). `AttributeInspector::target_defs` answers for a node
+  and a link and for nothing else, so a `Selection::Kind::State` reaches no schema at all - which
+  is also why the shared inspector shows a selected state nothing, and that is section 11 item 4's
+  problem rather than this one's;
+- **the number of process models in the document**: 0.21 ms a notification at 50 and 0.50 ms at
+  800 (0.005 ms and 0.038 ms optimised). The chooser's rows are refilled only when the names have
+  really changed, which is the shape the run editor's review priced at 638 ms;
+- **a long session**, 100 rounds of two edits, an undo, a redo, a **reload** and a repaint on a
+  401-state machine - the path that leaked 2.57 GB and 80 000 combo boxes in the run editor:
+  resident set size does not grow (**+0 KiB exactly** optimised; the development build ends between
+  13 and 140 MB BELOW where it started, which is ASan's allocator giving pages back and is why the
+  optimised column is the one to read), the editor's child widgets **75 before and 75 after**, and
+  the undo history empty because the reload discards it. Nothing in this editor is created per
+  edit, and the widget count is what asserts it.
+
+Nothing here is unbounded by recursion. The breadth-first layout is iterative, the forced-loop
+detection carries its own `path` vector rather than recursing, the codec reads a flat compound, and
+the 100 000-deep chain that overflowed the frame's stack cannot arrive: `model::loader` refuses a
+`Value` nested deeper than 32 (`kMaxValueDepth`, `loader.cpp` line 83) and `model::validate` refuses
+to write one, so the deepest state table a file can carry is 32.
+
+### 8.7 One keystroke, and what it cost the user
+
+**Typing in a code field and then pressing `Insert` threw the typing away.** Clicking a button or a
+row moves the keyboard focus to it, so the `CodeEdit` the user was typing in commits on the way out
+- that is the whole of `CodeEdit`'s reason to exist. **A keyboard shortcut and a menu entry do not
+move the focus.** So `Insert` pressed in the middle of typing an executive added a state, which
+refilled the panel from the document, and `show_text` put the document's value back over the
+typing: the text was gone, never committed, with nothing said in the status line. `New state` is
+one key away, and the same held for every action reachable from the `Process` menu while a field
+had the focus - `Forced / unforced`, `Start here`, `Delete`, both order buttons.
+
+Section 6 said "the only route to it is an undo or another view editing the same machine". That was
+not true, and the route was inside this editor. `ProcessEditor::commit_focused_field` is the fix:
+every action-driven edit commits the focused field first, which makes the keyboard path do what
+the pointer path already did. The user gets two undo entries, which is two edits, which is what
+they made.
+
+**Every other key was checked and is sound.** Twelve keys the sheet does not handle - `Return`,
+`Enter`, `Space`, `Tab`, `Backtab`, `Home`, `End`, `PageUp`, `PageDown`, `F1`, `F10`, `Menu` -
+leave the model comparing equal. `Return` in the state's name field commits the field and does
+nothing else: the key that in the run dialog saved the document and started a simulation, because
+the dialog's default button ate it, has nowhere to go here, since section 2 is right that this
+directory raises no dialog at all and so owns no default button.
+
+**And the editor's own shortcut while its tab is NOT the current one does nothing** - asserted,
+with the positive control beside it so that the silence means something. `Insert` adds a state with
+the process tab current and the diagram focused; with another tab current the process editor is
+hidden and the same key, delivered to the other editor and to the window, changes nothing. What
+defends that is worth writing down because it is not this editor's doing: the action's shortcut
+context is the default `Qt::WindowShortcut` and the action is still ENABLED, and the only reason Qt
+does not match it is that `MainWindow::add_editor` hides the editor's menu in the menu bar
+(`menuAction()->setVisible(false)`) and Qt will not match a shortcut through a hidden menu. The
+frame's one line is the whole defence; an editor whose actions were added to the window by any
+other route would not have it. `Delete` and `Backspace` are not shortcuts at all - the diagram
+handles them in `keyPressEvent` - so they only ever reach the widget with the focus.
+
 ## 9. The tests
 
 `netlab_ui_process_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
-first widget), `QT_QPA_PLATFORM=offscreen`. **45 test cases, 982 assertions.** Plus 13 cases in
+first widget), `QT_QPA_PLATFORM=offscreen`. **59 test cases, 1286 assertions** - 45 and 982 as the piece was
+built, and the rest from the two independent reviews of it.
 `netlab_ui_core_tests` for the layout, the order arithmetic, the warnings and the two new commands,
 which took that suite from 134 cases and 6892 assertions to 147 and 7119 (measured by
 building it without the new file and with it).
@@ -454,10 +639,23 @@ connection was ever made.
   model vanishing under the editor, through a `DocumentHost` of the test's own; a name longer than
   the format carries; the selected transition's index being checked against what it pointed at; the
   real `.nlm` round trip of 8.5; and fifty edits with fifty undos.
-- `test_process_cost.cpp` - section 8's figures, plus two cases that assert a shape: the cost per
-  state over an eight-fold range, and one edit being one rebuild.
+- `test_process_cost.cpp` - sections 8.1 to 8.3's figures, plus two cases that assert a shape: the
+  cost per state over an eight-fold range, and one edit being one rebuild.
+- `test_process_review_cost.cpp` - section 8.6 and 8.7, the cost review: one repaint against the
+  number of warnings with the picture held still, one repaint and one selection against the length
+  of one condition, typing and then an edit that did not come from a click, the `New state`
+  shortcut while another tab is current (with the positive control beside it), twelve keys the
+  sheet does not handle, the fan-out of one state, the size of the model schema, the number of
+  process models, and a hundred sessions with a reload in each. `type_code_no_commit` in the
+  fixture types with real keys and deliberately does NOT commit, which is the state a user is in
+  while they are still typing and the state in which the editor used to lose their work.
+- `test_process_fidelity.cpp` - the four cases of section 12, written by a reviewer who did not
+  write the editor: the selected transition surviving an edit to its own fields and an undo of one;
+  two transitions identical in every field, edited twice; a state whose name is empty; the order
+  list of a state with eight thousand transitions out of it; and the refusal that explains itself.
 
-**Five defects, each found by a test that fails without the fix:**
+**Eight defects, each found by a test that fails without the fix** - five as built, and three from
+the cost review (the last three rows; section 8.6 and 8.7 have their figures):
 
 | what was wrong | what found it |
 |---|---|
@@ -466,6 +664,9 @@ connection was ever made.
 | the hit radius was divided by the zoom, copied from the canvas - but a state here is drawn in MODEL units and grows with the zoom, so the target was a quarter of the circle at 2x | `test_process_gestures.cpp`, "the hit target is the same number of pixels at every zoom" |
 | a new document that happens to use the same state names opened with its own state **selected and its code in the panel**, because `set_machine` keeps a selection whose name still resolves; the frame drops the EDITOR's selection on a reload, and the diagram's has to go too | `test_process_robustness.cpp`, "a document replaced by a different one that uses the same names" |
 | a drag whose source state was deleted from another view was abandoned **silently** | `test_process_gestures.cpp`, "a transition whose source state is deleted mid-gesture is abandoned" |
+| one repaint asked each painted state whether it had a warning by **scanning the warning list**, so a repaint cost states-on-screen times warnings and both of those grow with the document: 23.8 ms to 125.8 ms at 8000 warnings with the picture unchanged | `test_process_review_cost.cpp`, "one repaint does not grow with the number of warnings" (ratio 5.3, bound 2) |
+| a document string of unbounded length - **nothing in the format bounds a `String`** - was handed to Qt whole wherever it became a label, so one 2 MB condition cost **333 ms in every repaint** and 4.5 s to select | `test_process_review_cost.cpp`, "one repaint does not grow with the length of a condition" |
+| **`Insert` pressed while typing in a code field threw the typing away**: a shortcut and a menu entry do not move the focus, so nothing committed the field, and the panel was refilled from the document over the top of it | `test_process_review_cost.cpp`, "an edit that did not come from a click keeps what the user typed" |
 
 And one in the test harness itself, which is worth recording because it is the kind that makes a
 suite worthless: `click_button` sent a press at the centre of a button that had just been shown and
@@ -522,11 +723,148 @@ written against them asserts, for a path this editor cannot reach. It is item 7 
    move; what is missing is the drag-and-drop model in the list widget and the test for it.
 7. `SetTransitionCondition`, `SetTransitionExecutive` and `ReorderTransition` still answer `Ok` to a
    no-op (section 10).
-8. **The warning list is capped at 200 rows.** A machine with more problems than that says how many
-   more and no longer lets the user click each one.
+8. **The warning list is capped at 200 rows**, and so is the evaluation-order list (4.3). A machine
+   with more problems than that says how many more and no longer lets the user click each one; a
+   state with more transitions out of it than that shows a window of the order around the selected
+   one and says how many are not shown, and the two ends of the order are then reachable only by
+   moving the selected transition towards them.
 9. **No level of detail below 0.45 zoom** beyond dropping the labels: the circles stay the same size
    in model units, so a 2000-state machine zoomed out is a field of circles. The canvas has the same
    gap from the other end (its icons never shrink).
 10. **The states' positions are not searchable**: there is no "find the state called ..." for a
     machine too large to look at, and on a 2000-state machine that is the first thing a user would
     ask for.
+11. **An undo of a condition or executive edit drops the selection**, because `document_changed`
+    does not say what changed. Section 12.3.
+12. **The evaluation-order list is a 200-row window, and the two reviews of this editor did not
+    agree that it should be.** The correctness review capped it (section 12.1, defect 2): the
+    warning list beside it is capped with the argument that a machine another tool wrote can be
+    wrong in thousands of places at once, and selecting one arrow out of a state with 8000
+    transitions cost 1601 ms of layout. The cost review had measured the same list and left it
+    uncapped ON PURPOSE, with its own argument: **the order IS the program**, so a user has to be
+    able to reach row 1500 in order to move it, and the cost is linear and small - 0.0047 ms a row
+    optimised, 0.013 ms in the development build, about 5 ms a notification for a thousand
+    transitions out of one state (8.6).
+    The cap landed, because an unbounded widget count on a hostile document is the worse failure
+    of the two and the window is placed AROUND the selected transition with every row still
+    numbered by its true position. But the cost review's objection is not answered by that: the
+    window moves with the SELECTION, and the selection is made on the diagram, so reaching row
+    1500 means finding that arrow in the picture first. Neither review was wrong; the thing both
+    of them want is a list that loads its rows as the user scrolls, which is a model rather than a
+    cap. Recorded here as a disagreement rather than resolved by the merge, because resolving it
+    is a decision about what the list is for.
+13. **A code field still costs what its contents cost.** `label_of` keeps a document string of
+    unbounded length out of every LABEL, but `CodeEdit` and the state's name field must hold the
+    real value - their contents are compared against the document to decide whether an edit
+    happened, so a truncation loaded there would be committed back as the truncation. Selecting a
+    transition whose condition is 2 MB therefore costs 264 ms in the development build and 158 ms
+    optimised, linear in the length, and a 20 MB condition would cost ten times that. The way out
+    is the banner this editor already has for a state table it cannot read: refuse to LOAD a value
+    past some size, say so by name, and disable the field, so that nothing can overwrite it
+    either. It is a deliberate decision about what the editor claims to be able to edit and it
+    should be made as one, with the threshold argued rather than guessed.
+14. **Nothing defends the editor's shortcuts except the frame hiding its menu.** `Insert` is a
+    `Qt::WindowShortcut` on an action that stays enabled while the editor's tab is not current, and
+    the only reason it does not fire there is `MainWindow::add_editor`'s
+    `menuAction()->setVisible(false)` (8.7, asserted both ways). It holds today and the test will
+    say so if it stops holding, but the robust form is `Qt::WidgetWithChildrenShortcut` with the
+    action added to the editor widget, which would make every editor's shortcuts scoped by
+    construction rather than by one line in the frame. That is a change to the frame's contract for
+    all three editors and belongs to the frame.
+
+## 12. What a fidelity review found
+
+Reviewed on branch `sim/ui-process-review-fidelity` by someone who did not write the editor, on one
+question: **does what the user sees match what the document holds, and does what the editor submits
+mean what the user actually did?** Four defects, each with a test in `test_process_fidelity.cpp`
+that fails without the fix, and the fixes are all in `sim/ui/app/process` - nothing in
+`sim/ui/core` needed changing, and no command was added.
+
+### 12.1 The four defects
+
+**1. Editing a transition's condition or executive let go of it - or moved the panel onto a
+different transition.** `follow_transition` compares the fingerprint the panel was loaded with
+against the transition at the panel's index after every change (section 5). An edit to the
+transition's own fields changes those fields, so after the editor's OWN edit the pre-edit
+fingerprint matched nothing and the selection was dropped: typing a condition and committing it
+closed the panel, deselected the arrow and emptied the order list. Worse, when another transition
+in the machine happened to hold exactly the pre-edit contents - two transitions identical in every
+field, which `FsmDef` permits and two drags of the same arrow produce - the rule found that one and
+followed it, so the panel silently moved to an arrow the user had never touched, and the NEXT edit
+landed there. Editing one arrow twice left `{"first", "second", "done"}` in the table where
+`{"second", "ready", "done"}` was what the user did. Fixed by moving the fingerprint to the
+transition's post-edit contents before submitting, and putting it back if the edit is refused
+(`ProcessEditor::send_transition_edit`). Two existing cases in `test_process.cpp` had been written
+around the symptom, re-selecting the transition by hand after editing it.
+
+**2. The evaluation-order list was unbounded.** The warning list is capped at 200 rows with the
+argument that a machine written by another tool can be wrong in thousands of places at once (4.2);
+the order list, which builds one `QListWidgetItem` per transition out of the selected transition's
+source state, had no cap at all. On a state with 8000 transitions out of it - a third of the size
+the robustness suite already opens, and a thousand of them out of one state is already a case there
+- selecting one arrow cost **1601 ms of layout in the development build** (GCC 15.2, unoptimised,
+ASan+UBSan) and 8000 rows. It is now a window of 200 placed around the selected transition:
+**0 ms**, 202 rows at most, each still numbered with its true position in the order. The per-edit
+cost was not the problem and did not change (406 ms with the panel open against 508 ms with it
+closed, on that machine, which is the decode and the layout, not the list).
+
+**3. "Something else still refers to it" was not the reason.** `ui::DeleteState` refuses to delete
+the state the machine starts in with `EditError::InUse`, and the status line printed that error's
+generic words. Nothing else refers to it; what stops the delete is that the machine starts there,
+and what the user has to do is name another initial state first. The status line now says that,
+keeping the "not done: " prefix every refusal in this editor carries. The rule stays in the
+command, where it is tested; only the wording of the one refusal a view can explain better moved.
+
+**4. A state whose name is empty could not be edited, and the panel said nothing.** `panel_state_`
+doubled as "which state the panel is loaded for" and "whether it is loaded for one", so every
+commit path read an empty name as "no state" and returned. A state named "" cannot be created here
+(`ui::check_name` refuses it) but `FsmDef` carries one, the codec reads one, and the diagram draws
+and selects one - so a table another tool wrote put the user in front of a panel whose name field
+and both code boxes accepted typing, submitted nothing, said nothing, and went on showing text the
+document did not hold. That is the one rule section 6 states, broken. The two are now separate
+(`panel_has_state_`), and such a state can be renamed - which is the way out of such a table.
+
+### 12.2 What was looked at hard and found sound
+
+- **Every other name the editor holds.** The process model, the selected state and the drag's
+  source state are re-looked-up after every change and each is willing to find nothing; the paths
+  that drop them are exercised by the robustness suite and were re-read against the commands they
+  submit. A `RenameState` that MOVES the selected state's name re-selects the new name after the
+  edit and leaves the panel loaded for the state the user is looking at.
+- **No command from inside `document_changed`.** Every commit path checks `loading_`, which is set
+  for the whole of `rebuild` and of `refresh_panels`, and the fixes above did not add a path that
+  escapes it: the one `refresh_panels` added (a refused transition edit) runs after `submit` has
+  returned, not inside a notification. The counting editor in the gesture suite still sees exactly
+  one notification per edit.
+- **Refused edits.** A refused rename, a refused `default`, a name too long for the format and a
+  refused forced-flag change all put the widget back to the document's value and say so; the check
+  box, which carries its own state the moment it is clicked, is reset from the document rather than
+  from what was wanted. The combo box is not an edit at all - it chooses which machine is shown.
+- **Undo.** Fourteen gestures in one session - add, rename, force, two executives, two drags, a
+  condition, an executive, both reorder buttons, `Start here` and two deletes - undo to a model
+  that compares EQUAL to the one before them, lists in their original order included, because
+  `FsmCommand::revert` puts the previous state table back verbatim. A click, a trembling drag and
+  typing a value back make no entry.
+- **Hostile tables.** A state table that is not a compound, one nested 200 deep, a `fsm_version`
+  this build does not read, two states of one name, an endpoint that is not a state, a machine with
+  no states at all and 8000 transitions out of one state: each is shown rather than refused, none
+  hangs, and none is made unsaveable by an edit. The layout cannot produce a NaN coordinate because
+  it is computed from column indices (section 3, reason 3), and the view clamps before every cast
+  to a pixel.
+- **The geometry decision.** Nothing was added to the on-disk encoding: `fsm_codec.hpp` and
+  `fsm_codec.cpp` are untouched by this editor's commits, so no file written before it reads
+  differently and the bytes of every existing `.nlm` are what they were. That is section 3 kept,
+  not merely argued.
+- **Section 8.5.** The two named symbols are in `netlab-studio`, and the negative control
+  reproduces exactly: a text file is refused by name with exit 2. The symbol COUNT in 8.5 is of the
+  optimised binary; the development build has 359, so that figure is a property of the build and
+  not of the editor.
+
+### 12.3 Known, and not fixed here
+
+- An undo of a condition or executive edit drops the selection (section 5). Telling "put back"
+  from "a different transition now holds this" apart needs `ui::Command` to say what it touched.
+- Clicking the second of two states of one name shows the FIRST one's properties in the panel,
+  including its forced flag, while the diagram draws both as selected. Section 11.5 records that
+  the second cannot be renamed or deleted; it is the same cause - every command addresses a state
+  by name - and the panel is the part of it that is visible.

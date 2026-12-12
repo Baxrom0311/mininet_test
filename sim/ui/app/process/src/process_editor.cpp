@@ -1,6 +1,7 @@
 #include "netlab/ui/process/process_editor.hpp"
 
 #include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
@@ -21,6 +22,7 @@
 #include "netlab/ui/fsm_codec.hpp"
 #include "netlab/ui/fsm_commands.hpp"
 #include "netlab/ui/fsm_layout.hpp"
+#include "netlab/ui/process/label_text.hpp"
 
 namespace netlab::ui::proc {
 namespace {
@@ -33,10 +35,17 @@ namespace {
 // immediately, in dashes, rather than refusing the gesture.
 constexpr const char* kNewCondition = "";
 
+// How many rows of ONE STATE'S evaluation order the panel shows before it shows a window of it
+// instead. See `refresh_panels`: the same number and the same reason as the warning cap below.
+constexpr std::size_t kMaxOrderRows = 200;
+
 // How many warnings the list shows before it starts counting instead. See `refresh_warnings`.
 constexpr std::size_t kMaxWarningRows = 200;
 
-QString named(const std::string& s) { return QStringLiteral("'") + QString::fromStdString(s) + QStringLiteral("'"); }
+// A name from the document, quoted, for a status line or a note. `label_of` and not
+// `QString::fromStdString` because a state name in a state table is a `String` and the format
+// bounds no `String`'s length - only `check_name` does, and that does not apply here.
+QString named(const std::string& s) { return QStringLiteral("'") + label_of(s) + QStringLiteral("'"); }
 
 }  // namespace
 
@@ -256,6 +265,7 @@ void ProcessEditor::rebuild(bool reloaded) {
         // what found this.
         pm_.clear();
         panel_state_.clear();
+        panel_has_state_ = false;
         panel_fingerprint_.clear();
         panel_transition_ = 0;
         diagram_->clear_selection();
@@ -402,10 +412,12 @@ void ProcessEditor::refresh_panels() {
     state_box_->setVisible(is_state);
     trans_box_->setVisible(is_transition);
 
+    if (!is_state) panel_has_state_ = false;
     if (is_state) {
         const ui::FsmStateItem* item = l.state(sel.state);
         const process::StateDef* s =
             item == nullptr ? nullptr : &def.states[item->index];
+        panel_has_state_ = s != nullptr;
         if (s != nullptr) {
             panel_state_ = s->name;
             name_->setText(QString::fromStdString(s->name));
@@ -426,8 +438,8 @@ void ProcessEditor::refresh_panels() {
         const process::TransitionDef& t = def.transitions[sel.transition];
         const ui::FsmTransitionItem& item = l.transitions[sel.transition];
         panel_transition_ = sel.transition;
-        trans_header_->setText(QString::fromStdString(t.from) + QStringLiteral(" \xE2\x86\x92 ") +
-                               QString::fromStdString(t.to));
+        trans_header_->setText(label_of(t.from) + QStringLiteral(" \xE2\x86\x92 ") +
+                               label_of(t.to));
         condition_->show_text(QString::fromStdString(t.condition));
         executive_->show_text(QString::fromStdString(t.executive));
         QString note;
@@ -453,28 +465,69 @@ void ProcessEditor::refresh_panels() {
         condition_note_->setText(note);
 
         // The order list: the state's transitions, numbered the way the engine tries them.
+        //
+        // A WINDOW OF THE ORDER, not the whole of it, when a state has more transitions out of it
+        // than anyone could read. `QListWidget` builds and lays out one widget row per item, and
+        // eight thousand of them - which a state table another tool wrote can hold, and which the
+        // robustness suite already exercises a thousand of - cost 1.6 s of layout in the
+        // development build for a list whose purpose is to show where ONE transition sits. The cap
+        // is the warning list's, for the warning list's reason, and the window is placed so that
+        // the selected transition is always inside it. Every row carries its TRUE position in the
+        // engine's order, so a window narrows the view without ever lying about the program.
         order_->clear();
         const std::vector<std::size_t> order = diagram_->order_of(t.from);
-        for (std::size_t position = 0; position < order.size(); ++position) {
+        std::size_t first = 0;
+        std::size_t rows = order.size();
+        if (order.size() > kMaxOrderRows) {
+            rows = kMaxOrderRows;
+            const auto at = std::find(order.begin(), order.end(), sel.transition);
+            if (at != order.end()) {
+                const auto position = static_cast<std::size_t>(at - order.begin());
+                const std::size_t half = kMaxOrderRows / 2;
+                first = position < half ? 0 : std::min(position - half, order.size() - rows);
+            }
+        }
+        const auto say_rest = [this](std::size_t count, const QString& where) {
+            // No `Qt::UserRole` on this one: it stands for transitions rather than being one, and
+            // `on_order_row` lets go of a row that names none. An unset role reads as zero, which
+            // would have selected transition 0.
+            auto* row = new QListWidgetItem(
+                QStringLiteral("... ") + QString::number(static_cast<qulonglong>(count)) +
+                    QStringLiteral(" more tried ") + where + QStringLiteral(", not shown"),
+                order_);
+            row->setFlags(row->flags() & ~Qt::ItemIsSelectable);
+        };
+        if (first > 0) say_rest(first, QStringLiteral("earlier"));
+        for (std::size_t position = first; position < first + rows; ++position) {
             const std::size_t index = order[position];
             const process::TransitionDef& other = def.transitions[index];
+            // `label_of` on both: a row of a list shows one line, and the condition and the
+            // target state are document strings of unbounded length. One 2 MB condition in this
+            // list cost five seconds to select the transition it belongs to.
             QString text = QString::number(static_cast<qulonglong>(position + 1)) +
                            QStringLiteral(".  ") +
                            (other.condition.empty() ? QStringLiteral("(always)")
-                                                    : QString::fromStdString(other.condition)) +
-                           QStringLiteral("  \xE2\x86\x92  ") + QString::fromStdString(other.to);
+                                                    : label_of(other.condition)) +
+                           QStringLiteral("  \xE2\x86\x92  ") + label_of(other.to);
             if (l.transitions[index].unreachable) text += QStringLiteral("   [dead]");
             auto* row = new QListWidgetItem(text, order_);
             row->setData(Qt::UserRole, static_cast<qulonglong>(index));
             if (index == sel.transition) order_->setCurrentItem(row);
         }
-        // A `default` transition is listed apart, because it has no position in that order.
+        if (first + rows < order.size()) {
+            say_rest(order.size() - first - rows, QStringLiteral("later"));
+        }
+        // A `default` transition is listed apart, because it has no position in that order. The
+        // engine allows one per state and `ui::AddTransition` refuses a second; a table another
+        // tool wrote can hold any number of them, so these are capped as well.
+        std::size_t fallbacks = 0;
         for (std::size_t i = 0; i < def.transitions.size(); ++i) {
             if (def.transitions[i].from != t.from) continue;
             if (l.transitions[i].role != ui::FsmRole::Default) continue;
+            if (fallbacks++ >= kMaxOrderRows && i != sel.transition) continue;
             auto* row = new QListWidgetItem(
                 QStringLiteral("D.  default  \xE2\x86\x92  ") +
-                    QString::fromStdString(def.transitions[i].to) +
+                    label_of(def.transitions[i].to) +
                     QStringLiteral("   (the fallback: no position)"),
                 order_);
             row->setData(Qt::UserRole, static_cast<qulonglong>(i));
@@ -495,7 +548,9 @@ void ProcessEditor::refresh_warnings() {
     const std::size_t shown = std::min<std::size_t>(all.size(), kMaxWarningRows);
     for (std::size_t i = 0; i < shown; ++i) {
         const ui::FsmWarning& w = all[i];
-        auto* row = new QListWidgetItem(QString::fromStdString(w.text), warnings_);
+        // A warning's text has a state name and a condition built into it, so it is as long as
+        // they are.
+        auto* row = new QListWidgetItem(label_of(w.text), warnings_);
         row->setData(Qt::UserRole, QString::fromStdString(w.state));
         row->setData(Qt::UserRole + 1, static_cast<qulonglong>(w.transition));
     }
@@ -531,6 +586,7 @@ void ProcessEditor::refresh_actions() {
 
 bool ProcessEditor::send(CommandPtr command, const QString& done) {
     const EditError e = submit(std::move(command));
+    last_error_ = e;
     if (e == EditError::Ok) {
         say(done);
         return true;
@@ -538,6 +594,31 @@ bool ProcessEditor::send(CommandPtr command, const QString& done) {
     if (e == EditError::NothingToDo) return true;  // nothing is wrong and nothing to say
     say(QStringLiteral("not done: ") + QString::fromLatin1(ui::describe(e)));
     return false;
+}
+
+bool ProcessEditor::send_transition_edit(CommandPtr command, const process::TransitionDef& after,
+                                         const QString& done) {
+    // The fingerprint is the editor's answer to "which transition is the panel loaded for", and
+    // an edit to the transition's own fields changes it. It has to be the POST-edit one by the
+    // time the notification arrives, which is inside `submit`.
+    const std::string was = panel_fingerprint_;
+    panel_fingerprint_ = fingerprint(after);
+    if (send(std::move(command), done)) return true;
+    // Refused: the document is exactly as it was, so the panel is loaded for what it was loaded
+    // for, and the widget goes back to the document's value.
+    panel_fingerprint_ = was;
+    refresh_panels();
+    return false;
+}
+
+void ProcessEditor::commit_focused_field() {
+    if (loading_) return;
+    QWidget* w = QApplication::focusWidget();
+    if (w == nullptr) return;
+    if (w != name_ && w != enter_ && w != exit_ && w != condition_ && w != executive_) return;
+    // The same route a click on a button takes: losing the focus is what a field's commit means,
+    // and the commit slots are the ones that decide whether the text is an edit at all.
+    w->clearFocus();
 }
 
 std::string ProcessEditor::free_state_name() const {
@@ -550,6 +631,7 @@ std::string ProcessEditor::free_state_name() const {
 }
 
 void ProcessEditor::on_add_state() {
+    commit_focused_field();
     if (current() == nullptr || !banner_->text().isEmpty()) return;
     const std::string name = free_state_name();
     // A new state is UNFORCED: it blocks, which is the state a user can reason about and the one
@@ -563,10 +645,26 @@ void ProcessEditor::on_add_state() {
 }
 
 void ProcessEditor::on_delete() {
+    commit_focused_field();  // and THEN read the selection: a commit can move it
     const DiagramSelection sel = diagram_->selection();
     if (sel.kind == DiagramSelection::Kind::State) {
-        send(std::make_unique<ui::DeleteState>(pm_, sel.state),
-             QStringLiteral("deleted state ") + named(sel.state));
+        const bool was_initial = diagram_->layout().initial == sel.state;
+        if (!send(std::make_unique<ui::DeleteState>(pm_, sel.state),
+                  QStringLiteral("deleted state ") + named(sel.state)) &&
+            last_error_ == EditError::InUse && was_initial) {
+            // `EditError::InUse` has exactly one cause for a state, and its generic words -
+            // "something else still refers to it" - are not it and give the user nothing to act
+            // on. Nothing refers to it: it is where the machine STARTS, and `ui::DeleteState`
+            // will not choose a new starting state on the user's behalf. So say what it is and
+            // what to do. The rule itself stays in the command, where it is tested; this is only
+            // the one refusal the view can explain better than a table of error names can.
+            // The "not done: " prefix is every refusal's prefix in this editor, so it stays;
+            // what follows it is the reason rather than the error's name.
+            say(QStringLiteral("not done: ") + named(sel.state) +
+                QStringLiteral(" is where the machine starts, so it cannot be deleted while "
+                               "other states remain: select another state and press 'Start "
+                               "here' first"));
+        }
         return;
     }
     if (sel.kind == DiagramSelection::Kind::Transition) {
@@ -579,6 +677,7 @@ void ProcessEditor::on_delete() {
 }
 
 void ProcessEditor::on_toggle_forced() {
+    commit_focused_field();
     const DiagramSelection sel = diagram_->selection();
     if (sel.kind != DiagramSelection::Kind::State) return;
     const ui::FsmStateItem* item = diagram_->layout().state(sel.state);
@@ -594,6 +693,7 @@ void ProcessEditor::on_toggle_forced() {
 }
 
 void ProcessEditor::on_start_here() {
+    commit_focused_field();
     const DiagramSelection sel = diagram_->selection();
     if (sel.kind != DiagramSelection::Kind::State) return;
     send(std::make_unique<ui::SetInitialState>(pm_, sel.state),
@@ -601,6 +701,7 @@ void ProcessEditor::on_start_here() {
 }
 
 void ProcessEditor::on_move_earlier() {
+    commit_focused_field();
     const DiagramSelection sel = diagram_->selection();
     if (sel.kind != DiagramSelection::Kind::Transition) return;
     const auto to = ui::reorder_within_state(diagram_->machine(), sel.transition, -1);
@@ -615,6 +716,7 @@ void ProcessEditor::on_move_earlier() {
 }
 
 void ProcessEditor::on_move_later() {
+    commit_focused_field();
     const DiagramSelection sel = diagram_->selection();
     if (sel.kind != DiagramSelection::Kind::Transition) return;
     const auto to = ui::reorder_within_state(diagram_->machine(), sel.transition, +1);
@@ -648,7 +750,7 @@ void ProcessEditor::on_state_activated(const QString& name) {
 void ProcessEditor::on_name_committed() {
     if (loading_) return;
     const DiagramSelection sel = diagram_->selection();
-    if (sel.kind != DiagramSelection::Kind::State || panel_state_.empty()) return;
+    if (sel.kind != DiagramSelection::Kind::State || !panel_has_state_) return;
     const std::string want = name_->text().toStdString();
     if (want == panel_state_) return;  // not an edit
     if (send(std::make_unique<ui::RenameState>(pm_, panel_state_, want),
@@ -662,7 +764,7 @@ void ProcessEditor::on_name_committed() {
 
 void ProcessEditor::on_enter_committed() {
     if (loading_) return;
-    if (panel_state_.empty()) return;
+    if (!panel_has_state_) return;
     const std::string want = enter_->toPlainText().toStdString();
     if (!send(std::make_unique<ui::SetStateEnterExec>(pm_, panel_state_, want),
               QStringLiteral("enter executive of ") + named(panel_state_) +
@@ -673,7 +775,7 @@ void ProcessEditor::on_enter_committed() {
 
 void ProcessEditor::on_exit_committed() {
     if (loading_) return;
-    if (panel_state_.empty()) return;
+    if (!panel_has_state_) return;
     const std::string want = exit_->toPlainText().toStdString();
     if (!send(std::make_unique<ui::SetStateExitExec>(pm_, panel_state_, want),
               QStringLiteral("exit executive of ") + named(panel_state_) +
@@ -688,10 +790,10 @@ void ProcessEditor::on_condition_committed() {
     if (panel_transition_ >= def.transitions.size()) return;
     const std::string want = condition_->toPlainText().toStdString();
     if (want == def.transitions[panel_transition_].condition) return;  // not an edit
-    if (!send(std::make_unique<ui::SetTransitionCondition>(pm_, panel_transition_, want),
-              QStringLiteral("condition set"))) {
-        refresh_panels();
-    }
+    process::TransitionDef after = def.transitions[panel_transition_];
+    after.condition = want;
+    send_transition_edit(std::make_unique<ui::SetTransitionCondition>(pm_, panel_transition_, want),
+                         after, QStringLiteral("condition set"));
 }
 
 void ProcessEditor::on_executive_committed() {
@@ -700,16 +802,21 @@ void ProcessEditor::on_executive_committed() {
     if (panel_transition_ >= def.transitions.size()) return;
     const std::string want = executive_->toPlainText().toStdString();
     if (want == def.transitions[panel_transition_].executive) return;
-    if (!send(std::make_unique<ui::SetTransitionExecutive>(pm_, panel_transition_, want),
-              QStringLiteral("executive set"))) {
-        refresh_panels();
-    }
+    process::TransitionDef after = def.transitions[panel_transition_];
+    after.executive = want;
+    send_transition_edit(std::make_unique<ui::SetTransitionExecutive>(pm_, panel_transition_, want),
+                         after, QStringLiteral("executive set"));
 }
 
 void ProcessEditor::on_order_row(int row) {
     QListWidgetItem* item = order_->item(row);
     if (item == nullptr) return;
-    diagram_->select_transition(static_cast<std::size_t>(item->data(Qt::UserRole).toULongLong()));
+    // A row that stands for the transitions the window leaves out names none, and an unset
+    // `Qt::UserRole` reads as zero: selecting transition 0 for it would be the list moving the
+    // user somewhere they did not ask to go.
+    const QVariant which = item->data(Qt::UserRole);
+    if (!which.isValid()) return;
+    diagram_->select_transition(static_cast<std::size_t>(which.toULongLong()));
 }
 
 void ProcessEditor::on_warning_row(int row) {
