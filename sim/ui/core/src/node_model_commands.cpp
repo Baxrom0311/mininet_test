@@ -334,6 +334,39 @@ void SetModuleAttr::revert(Model& m) {
     }
 }
 
+// --- ClearModuleAttr ---------------------------------------------------------------------
+
+ClearModuleAttr::ClearModuleAttr(std::string node_model, std::string module, std::string attr)
+    : nm_(std::move(node_model)), module_(std::move(module)), attr_(std::move(attr)) {}
+
+std::string ClearModuleAttr::describe() const { return "clear " + attr_ + " on " + module_; }
+
+EditError ClearModuleAttr::apply(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    model::Module* mod = find_by_name(nm->modules, module_);
+    if (mod == nullptr) return EditError::NoSuchObject;
+    auto it = std::find_if(mod->attrs.begin(), mod->attrs.end(),
+                           [&](const model::NamedValue& nv) { return nv.name == attr_; });
+    if (it == mod->attrs.end()) return EditError::NothingToDo;
+    index_ = static_cast<std::size_t>(it - mod->attrs.begin());
+    old_value_ = it->value;
+    mod->attrs.erase(it);
+    return EditError::Ok;
+}
+
+void ClearModuleAttr::revert(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return;
+    model::Module* mod = find_by_name(nm->modules, module_);
+    if (mod == nullptr || index_ > mod->attrs.size()) return;
+    // Back at the index it came from: `.nlm` sorts a module's attributes when it writes them,
+    // but `model::Model::operator==` compares the lists as they stand, and an apply-revert test
+    // that compared equal only after a save would be testing the writer.
+    mod->attrs.insert(mod->attrs.begin() + static_cast<std::ptrdiff_t>(index_),
+                      model::NamedValue{attr_, old_value_});
+}
+
 // --- Connect / Disconnect ----------------------------------------------------------------
 
 Connect::Connect(std::string node_model, model::Connection conn)
