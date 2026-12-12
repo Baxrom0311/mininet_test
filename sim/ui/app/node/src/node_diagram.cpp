@@ -122,9 +122,25 @@ void NodeDiagram::zoom_to_fit() {
     const int vw = viewport()->width();
     const int vh = viewport()->height();
     if (w <= 0.0 || h <= 0.0 || vw <= 0 || vh <= 0) return;
-    set_scale(std::min(static_cast<double>(vw) / w, static_cast<double>(vh) / h));
+    const double wanted = std::min(static_cast<double>(vw) / w, static_cast<double>(vh) / h);
+    set_scale(wanted);
     horizontalScrollBar()->setValue(horizontalScrollBar()->minimum());
     verticalScrollBar()->setValue(verticalScrollBar()->minimum());
+    // AND SAY SO WHEN IT DID NOT FIT. The bands are one row of boxes per kind, so the diagram is
+    // 166 layout units wider per module, and a node model of thirty modules already needs a
+    // scale below `kMinScale` in a pane this size - a node model of two thousand needs 0.0036,
+    // at which a box is half a pixel. The view clamps, which is right; saying nothing about it
+    // is not, because the command is called "Zoom to fit" and the user is then looking at the
+    // left-hand end of something with no sign that there is a right-hand end. The measurement
+    // and the test that used to assert a click 4141 pixels outside a 546-pixel viewport are in
+    // `sim/docs/ui-node.md` 7.4.
+    if (wanted < kMinScale) {
+        Q_EMIT status_message(
+            QStringLiteral("This node model is too wide to fit: showing it at the smallest zoom "
+                           "(1:%1). Scroll to see the rest of the %2 modules.")
+                .arg(QString::number(1.0 / kMinScale, 'f', 0))
+                .arg(layout_.modules.size()));
+    }
 }
 
 QPointF NodeDiagram::to_pixel(ui::Point p) const {
@@ -260,6 +276,8 @@ void NodeDiagram::wheelEvent(QWheelEvent* event) {
 
 void NodeDiagram::paintEvent(QPaintEvent* event) {
     QPainter p(viewport());
+    boxes_painted_ = 0;
+    wires_painted_ = 0;
     p.fillRect(event->rect(), palette().color(QPalette::Base));
     if (layout_.missing) {
         p.setPen(palette().color(QPalette::PlaceholderText));
@@ -310,8 +328,38 @@ void NodeDiagram::paint_bands(QPainter& p) {
 
 void NodeDiagram::paint_wires(QPainter& p) {
     const QColor text = palette().color(QPalette::Text);
+    // Only what the viewport can show. The bands are left-aligned and every module gets a column
+    // of its own, so a node model of 2000 modules is 332 014 layout units wide and this pane
+    // shows FOUR of them at the zoom the editor opens at: painting the other 1996 boxes and the
+    // 4000 wires between them costs the whole repaint and puts not one pixel on screen. This is
+    // the project canvas's own rule (`canvas_view.cpp` tests every link and every node box
+    // against the viewport) and the field stack's; it was missing here, and
+    // `sim/docs/ui-node.md` 7.4 has what it cost.
+    const QRectF vp(viewport()->rect());
+    // The widest character of the font, so that the room a label needs to the right of the
+    // midpoint can be bounded without MEASURING it: a statistic wire's label is two statistic
+    // names and may be hundreds of characters, and `QFontMetrics::horizontalAdvance` per wire
+    // is the per-object text measurement this culling exists to avoid.
+    const QFontMetrics wire_fm(p.font());
+    const double char_width = wire_fm.maxWidth();
+    // The label's baseline is three pixels above `via`, so it reaches a whole line height above
+    // it; the arrow head reaches eight pixels back from `b`.
+    const double label_rise = wire_fm.height() + 12.0;
     for (const ui::WireRoute& w : layout_.wires) {
         if (!w.resolved) continue;  // nothing to draw it between; it is in the table instead
+        {
+            // The bounding box of the whole polyline a->via->b, grown by the widest pen, the
+            // arrow head and the label beside the midpoint. A wire whose box misses the
+            // viewport cannot have drawn anything in it.
+            const QPointF pa = to_pixel(w.a);
+            const QPointF pv = to_pixel(w.via);
+            const QPointF pb = to_pixel(w.b);
+            const QRectF span = QRectF(pa, pb).normalized().united(QRectF(pv, pv));
+            const double label_room =
+                12.0 + char_width * static_cast<double>(w.label.size());
+            if (!span.adjusted(-12.0, -label_rise, label_room, 12.0).intersects(vp)) continue;
+        }
+        ++wires_painted_;
         const bool selected = pick_.kind == PickKind::Wire && pick_.name == w.name;
         QColor ink = w.kind == model::ConnKind::Stream ? text : QColor(0x9a, 0x5c, 0x00);
         if (selected) ink = palette().color(QPalette::Highlight);
@@ -360,10 +408,15 @@ void NodeDiagram::paint_wires(QPainter& p) {
 
 void NodeDiagram::paint_boxes(QPainter& p) {
     const QFontMetrics fm(p.font());
+    const QRectF vp(viewport()->rect());
     for (const ui::ModuleBox& b : layout_.modules) {
         const QPointF tl = to_pixel(ui::Point{b.box.x0, b.box.y0});
         const QPointF br = to_pixel(ui::Point{b.box.x1, b.box.y1});
         const QRectF r(tl, br);
+        // Off screen: nothing to paint, and - which is the expensive half - no text to elide.
+        // `QFontMetrics::elidedText` is two measurements of a string per box.
+        if (!r.adjusted(-2.0, -2.0, 2.0, 2.0).intersects(vp)) continue;
+        ++boxes_painted_;
         const bool selected = pick_.kind == PickKind::Module && pick_.name == b.name;
         const bool connecting = !connect_from_.empty() && connect_from_ == b.name;
         QColor fill = box_colour(b.kind, palette());

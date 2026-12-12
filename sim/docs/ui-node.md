@@ -418,6 +418,22 @@ holds anyway:
 | TSAN | **not applicable**: this library starts no thread, and the one timer-free gesture state it has is on the GUI thread |
 | the whole `ctest` suite | **not** re-run from this branch; the two long validation gates take about forty minutes between them and nothing here touches a module they cover. What was run is the four UI suites above |
 
+The cost review (7.4) re-ran every UI suite after its fixes, two of which are in `sim/ui/core` and
+so are depended on by every editor:
+
+| | |
+|---|---|
+| GCC 15.2, development build | all five of `netlab_ui_core_tests`, `netlab_ui_frame_tests`, `netlab_ui_canvas_tests`, `netlab_ui_run_tests`, `netlab_ui_node_tests` pass (`ctest -R netlab_ui_`, 114 s) |
+| GCC 15.2, `-O2`, `-DNETLAB_SANITIZE=OFF` | the same five pass (29 s) |
+| Clang 21.1, development build | `netlab_ui_core_tests` (7061 assertions) and `netlab_ui_node_tests` (1169) pass |
+| `netlab_ui_node_tests "[review-cost]"` run four times consecutively in each of the two GCC builds | no failure; the three growth factors it asserts on stay inside a factor of two of each other across runs |
+
+The flakiness that was found and fixed was one of the review's own tests, not the piece's: the
+ratio of two separately-measured medians (`layout_of_packet_format` against `format_widths`)
+wandered across its bound once in three runs, because this machine's load moves between one median
+and the next. The two measurements are now interleaved and the ratio taken per round
+(`med_ratio`), which holds it at ×1.25 – ×1.28.
+
 ### 7.2 What one interaction costs, and where the cost was
 
 `tests/test_cost.cpp` prints every figure it measures, so the numbers below can be reproduced by
@@ -506,7 +522,197 @@ while it carried other agents.
 under Clang 21.1 (development). Most of it is the cost suite building about a
 dozen node models and format graphs of a thousand objects each. The ctest timeout is 300 s, far
 above all three, and the four UI suites together run in 44 s on this machine while it carried
-other agents.
+other agents. The cost review's own suite (7.4) takes the whole binary to **35.4 s** in the
+development build and **11.6 s** optimised: it builds a 20 000-format graph three times and a
+4000-node project twice, which is the price of asking the question at a size where the answer is
+visible. The 300 s ctest timeout is still eight times the development figure and was left alone.
+All five UI suites together run in **114 s** development / **29 s** optimised.
+
+### 7.4 What the cost review found
+
+A second pass over this piece asked one question — *what does this cost on a REAL document, and
+what does it do when something goes wrong* — and did not read the code for an answer: it built the
+documents that hurt and measured. `tests/test_review_cost.cpp` is what it left behind, and it
+exists because **7.2's suite grows the dimensions its author expected to matter**. Each of the
+five defects below was invisible to it, and in every case for the same reason: the wrong dimension
+was growing.
+
+| what 7.2 grows | what it therefore cannot see |
+|---|---|
+| modules, with `connections == modules - 1` | a cost per connection, as against a cost per module |
+| a repaint at the **zoom-to-fit** scale, the one state in which every box really is on screen | a view that paints what the viewport cannot show |
+| the document, between notifications | what a **selection change** costs |
+| a node model with no project around it | a refusal that walks the links against the nodes |
+
+#### The five defects
+
+**1. The diagram painted every box and every wire, however far off screen they were.** The bands
+are left-aligned with a column per module, so a node model of 2000 modules is 332 014 layout units
+wide and the window shows about four of them at the zoom the editor opens at. The other 1996 boxes
+were drawn anyway, each costing two `QFontMetrics::elidedText` measurements, and all 4000 wires
+with their labels. The project canvas tests every node box and every link against the viewport
+(`canvas_view.cpp`) and so does the field stack in this very directory — this one did not. A
+repaint is what a drag step, a scroll step and a selection change each are, so the cost was paid on
+every mouse move. Fixed by the same rect test the canvas uses, in `paint_boxes` and `paint_wires`.
+`NodeDiagram::boxes_painted()` / `wires_painted()` report what the last repaint really drew, so
+the fix is held by a **count** rather than by a timing.
+
+**2. A selection change rewrote the whole connection table.** `refresh_connections` filled every
+cell and then moved the highlight, and `on_pick_changed` called it — so clicking a module on a node
+model with 4000 connections wrote 20 000 cells, not one of which had changed. A connection's row
+can only change when the document changes, and a pick is not a document change. Split into
+`refresh_connections` (the cells, on a notification) and `follow_pick_in_connections` (the
+highlight, on a pick). The test for it is deterministic rather than timed: it writes `TAMPERED`
+into a cell behind the editor's back, changes the pick, and checks the text survived.
+
+**3. `NodeEditor::why_kind_refused` was quadratic in the whole project.** To say *which* link is in
+the way it walked `Model::links` and, for every link naming the module, scanned `Model::nodes` from
+the beginning — and it does not return early when that node runs a different node model, which is
+the ordinary case as soon as a module name is shared between two node models (`project()` itself
+shares `mac`). `ui::SetModuleKind` asks the same question and was given a `detail::ByName<Node>`
+for it by wave 6a's robustness review, which measured 17.8 ms on 2000 nodes and 4000 links; this
+explanation of its refusal re-created the scan the command no longer had, so **the refusal was the
+expensive half of the refusal**. One keystroke in the Kind combo box on a project of 4000 nodes and
+8000 links cost **4.04 seconds** in the development build and 47.5 ms optimised. Fixed with a
+lookup-only `unordered_map` built once (never iterated, so it orders nothing; `emplace` keeps the
+first of a repeated name, which is the one `find_by_name` and `ByName` both reach).
+
+**4. `layout_of_packet_format` walked the format graph twice, and built the by-name index of
+every format in the document even when nothing needed resolving.** `out.total` was a separate
+`format_width(m, name)` beside the shared `format_widths(m)` — the same walk over the same graph,
+with an index of its own. And `format_width` built that index unconditionally, although the walk
+consults it *only* to resolve a field of type `Packet`: most headers carry no sub-format at all, so
+most calls were paying a `stable_sort` of the whole document for an answer that is the sum of one
+header's own fields. The total now comes out of the shared walk, and the index in `walk_from` is
+built on first use. The width rule is still spelt exactly once.
+
+**5. `Zoom to fit` did not fit, and said nothing — and the piece's own test asserted a click no
+mouse can make.** Fitting 200 modules in this pane needs a scale of 0.016 and `kMinScale` is
+0.125, so the view clamps. It is right to clamp (at 0.0036 a box is half a pixel) and wrong to
+stay silent: the command is called "Zoom to fit" and the user is then looking at the left-hand end
+of something with no sign that there is a right-hand end. It now emits a `status_message` naming
+the clamp and the module count. The test `a node model wider than the window is navigable and
+still hit-tests` **passed while asserting that a click at pixel (4141, 6) of a 546-pixel-wide
+viewport lands on `q199`** — true of the arithmetic, impossible for a mouse. It now asserts that
+the module is off screen, that the status says so, and that scrolling to it makes the click real.
+
+#### The figures, in pairs
+
+Development build = GCC 15.2, unoptimised, ASan+UBSan. Optimised = GCC 15.2, `-O2`,
+`-DNETLAB_SANITIZE=OFF`. Every figure is a median of several rounds of a run on this machine while
+it carried other agents; where the after-column was measured three times, the spread is given,
+because the load on this machine moves a figure by a factor of two and pretending otherwise would
+be worse than saying so.
+
+**One interaction on a node model of 2000 modules and 4000 connections:**
+
+| | dev before | dev after | `-O2` before | `-O2` after |
+|---|---|---|---|---|
+| one repaint, at the zoom the editor opens at | 100.3 ms | **2.3 – 4.5 ms** | 40.4 ms | **0.40 ms** |
+| one step of a connect drag | 132.4 ms | **1.8 – 3.0 ms** | 41.2 ms | **0.38 ms** |
+| one scroll step | 151.9 ms | **2.3 – 3.5 ms** | 51.7 ms | **0.45 ms** |
+| one click (hit test, repick, repaint, the frame's inspector) | 179.0 ms | **12.2 – 19.4 ms** | 67.6 ms | **3.54 ms** |
+| one notification of one edit | 107.2 ms | 124 – 153 ms | 4.30 ms | 3.42 ms |
+| adding a module end to end | 537.3 ms | 104 – 183 ms | 116.5 ms | **16.3 ms** |
+| `File > Open` of it as a packed 451 KiB `.nlm` | — | 386 ms | — | — |
+
+That last row is also the clearest illustration of how much this machine's load matters: the same
+open measured **2320 ms** on a run taken while a Clang build of the whole tree was going on beside
+it. Every number in this section carries that uncertainty; the growth factors and the painted-object
+counts do not, which is why the assertions are written against those.
+
+The notification is the row that did **not** move, and it is listed so that nobody reads the
+others as a general speed-up: `document_changed(Edited)` runs the same code before and after, the
+two columns differ only by what else this machine was doing, and the remaining cost is the layout
+itself — 110 ms of a 146 ms notification measured separately, which is 6000 `std::string`s for the
+boxes and the wire labels. Reducing it needs the layout to stop allocating a name per object, which
+is a change to `ui::NodeLayout`'s public shape and is left open (section 10, item 11).
+
+**What the last repaint really drew** — a count, so it is the same in both builds:
+
+| | before | after |
+|---|---|---|
+| 2000 modules / 4000 wires, at scale 1.0 | 2000 boxes, 4000 wires | **4 boxes, 8 wires** |
+| the same, zoomed to fit (clamped at 1/8) | 2000 boxes, 4000 wires | **27 boxes, 54 wires** |
+| 3 modules, zoomed to fit (scale 1.07, no clamp) | 3 boxes, 3 wires | **3 boxes, 3 wires** |
+
+The last row is the control: on a node model that fits, every box is still drawn. The rule is
+"what the viewport can show", not a budget.
+
+**One selection change, 40 modules, against the number of CONNECTIONS** (no repaint in the
+timing — a repaint has its own row above):
+
+| | dev before | dev after | `-O2` before | `-O2` after |
+|---|---|---|---|---|
+| 500 connections | 4.73 ms | 1.1 – 2.2 ms | 0.41 ms | 0.15 ms |
+| 8000 connections | **64.30 ms** | **0.8 – 2.1 ms** | 3.60 ms | **0.16 ms** |
+| growth over a sixteen-fold range | ×13.6 | **×0.5 – 1.6** | ×8.8 | **×1.10** |
+
+**One refused kind change, with a project around the node model:**
+
+| | dev before | dev after | `-O2` before | `-O2` after |
+|---|---|---|---|---|
+| 250 nodes, 500 links | 17.0 ms | 3.2 – 5.5 ms | 0.60 ms | 0.14 ms |
+| 4000 nodes, 8000 links | **4035.4 ms** | **56.9 – 95.8 ms** | 47.5 ms | **1.93 ms** |
+| growth over a sixteen-fold range | **×237.7** | ×10 – 30 | ×79.2 | ×13.9 |
+
+Quadratic over a sixteen-fold range of both lists is about 250 and linear is about 16. The before
+column is the first; the after column is the second.
+
+**The packet format layout, on a document holding a chain of 20 000 formats**, with
+`ui::format_widths` of the same document in the same run as the unit — which is what the test
+asserts against, so that a busy machine moves both numbers together:
+
+| | dev before | dev after | `-O2` before | `-O2` after |
+|---|---|---|---|---|
+| `format_widths` — one walk, the reference | 209.9 ms | 111 – 220 ms | 2.70 ms | 3.30 ms |
+| layout of the top, which carries | 572.4 ms (×2.7) | 140 – 261 ms (**×1.2**) | 7.83 ms (×2.9) | 5.93 ms (**×1.8**) |
+| layout of a LEAF, which carries nothing | **55.9 ms** | **0.27 – 0.52 ms** | 0.57 ms | **0.01 ms** |
+
+#### What was measured and found sound
+
+These are not absences of evidence; each is a measurement that is in the suite.
+
+- **The size of the model SCHEMA.** This is the dimension the frame's own attribute sheet was
+  quadratic in, and the one its cost test could not see because it grew the wrong thing. A node
+  model with **8000 `model::AttrDef`s** costs this editor the same notification as one with none
+  (7.35 ms against 7.15 ms): a module's attributes have no schema, so this editor never reads
+  `NodeModel::attributes`. Held by a test that grows it.
+- **The SELECTION.** There is no multi-select here: the pick is one module or one wire, so there is
+  no selection dimension to be quadratic in. The canvas's select-all-and-delete at 337 s has no
+  analogue.
+- **Recursion.** A chain of 20 000 formats, and a cyclic one, are a loop and not a stack:
+  `walk_from` and `contains_format` are both iterative and both memoised. A chain 20 000 deep
+  notifies in 263 ms development / 7.0 ms optimised and reports 8 bits, which is the right answer.
+- **Memory.** A hundred sessions of add-a-module, undo, redo and `File > Open`, after a twenty-
+  session warm-up so that the allocator reaching its working set is not reported as a leak:
+  **+0 kB** of RSS in the optimised build. In the development build the figure is dominated by
+  ASan's own pools and comes out negative as often as positive (−582 kB to +256 kB per session
+  across runs); the optimised figure is the one to believe. Nothing is held: no cell widgets, no
+  per-object widgets, and the document's own history is budgeted. The run editor's 2.57 GB and
+  80 000 combo boxes have no counterpart here.
+- **A gesture in flight while the document is replaced under it.** Press on a module, move, then
+  `File > Open`: the drag ends rather than dangling, because `document_reloaded` clears the name
+  the gesture was holding and the release finds nothing to do. No command is submitted.
+- **Keys the widgets do not handle.** Return, Escape, Space, Backspace and `Delete`, sent as real
+  `QKeyEvent`s to the diagram, to both tables and to every text field of both editors, change
+  nothing and reach nothing. Neither editor registers a single keyboard **shortcut** — `grep -c
+  setShortcut sim/ui/app/node` is 0 — so the run dialog's defect, Return in a text field saving
+  the document and starting a simulation, has no analogue here: there is no action for a key to
+  reach. What is NOT settled, and is stated here rather than implied: a `QKeyEvent` delivered with
+  `QApplication::sendEvent` does not pass through Qt's shortcut map, so these measurements say
+  nothing about whether `Delete` pressed with the Node tab current reaches `canvas.delete` or
+  `outline.delete`, which both carry `QKeySequence::Delete`
+  (`canvas_editor.cpp` and `frame/src/outline.cpp`). Two actions in one window with one shortcut
+  is an ambiguous overload that Qt resolves by firing neither, so the canvas's own `Delete`
+  may well not work either; settling it needs a key event through the platform layer, which needs
+  `Qt6::GuiPrivate`, and adding a Qt module is a dependency decision and not a test's to make
+  (the same reason `tests/qt_events.hpp` gives for not using Qt Test). It is the frame's and the
+  canvas's question; item 12 below is what it costs this piece.
+- **An unbounded table.** The connection table and the attribute table have no row limit, which is
+  honest — a connection the user cannot see is one they cannot delete — and both are linear:
+  a module with 4000 attributes notifies in 7.2 ms against 2.1 ms for 500 (×3.4 over an eightfold
+  range), and 16 000 attributes in 25.6 ms. Measured, not assumed.
 
 ## 8. Proof that it runs inside `netlab-studio`
 
@@ -515,7 +721,7 @@ and the run editor are, so the binary contains both editors:
 
 ```
 $ nm -C ui/app/frame/netlab-studio | grep -c 'netlab::ui::node::'
-470
+471
 $ strings -el ui/app/frame/netlab-studio | grep -cE '^(node|packet)\.[a-z_]+$'
 50
 ```
@@ -543,6 +749,24 @@ exit=2
 The same refusal, through the window's own `File > Open` rather than the command line, is asserted
 in `test_robustness.cpp` ("a file that is not a model is refused by name"), including that the
 message names the file and that the open document is untouched.
+
+**And the hostile one**, re-run after the cost review's fixes (`nm` now counts 471 symbols). This
+is the 2000-module, 4000-connection node model the review measured on, written as a real packed
+`.nlm` by `test_review_cost.cpp` — `ui::Document::save_as` refuses an invalid model, so the fact
+that it exists is also the statement that the product can carry it:
+
+```
+$ ls -l /home/user/.cache/buildtmp/netlab-ui-node-hostile.nlm
+-rw-rw-r-- 1 user user 461852 ... netlab-ui-node-hostile.nlm
+$ QT_QPA_PLATFORM=offscreen timeout 15 ./ui/app/frame/netlab-studio \
+      /home/user/.cache/buildtmp/netlab-ui-node-hostile.nlm
+This plugin does not support propagateSizeHints()
+exit=124
+```
+
+Again exit 124 with the platform plugin's own line and nothing else: 451 KiB of node model opens,
+lays out and paints with no diagnostic. The same open through `File > Open`, with every editor
+rebuilt, is 386 ms in the development build and is asserted in `test_review_cost.cpp`.
 
 ## 9. Clean room
 
@@ -591,3 +815,26 @@ from anybody's layout file.
    being offered the next free one.
 10. **Only the four scalar value kinds can be typed into a module attribute.** Enum, list and
     compound values already in a document are shown read-only (4.6).
+11. **A notification still allocates a `std::string` per object of the layout.** 110 ms of a
+    146 ms notification on a node model of 2000 modules and 4000 connections is
+    `layout_of_node_model` building 6000 strings — the box names, the wire names and the wire
+    labels — plus two `std::map`s keyed on the lane. The cost is linear and it is the largest
+    single thing left (7.4). Removing it means `ui::ModuleBox` and `ui::WireRoute` holding
+    `std::string_view`s into the model, or an index rather than a name, which changes a public
+    struct of `sim/ui/core` and the lifetime rule that goes with it ("hold names, never indices"),
+    so it is a decision and not a tidy-up. A cheaper half-measure that is also open: skip
+    `diagram_->rebuild()` and the connection table's refill on a notification that did not touch
+    this node model, which needs a comparison of the node model against a cached copy or a
+    version stamp on `ui::Document` — the same stamp item 7 asks for.
+12. **Neither editor has a keyboard shortcut**, which is why no key reaches anything it should
+    not (7.4). Giving `Delete module` or `Disconnect` the obvious `QKeySequence::Delete` would put
+    a THIRD action with that shortcut in the window — `canvas.delete` and `outline.delete` both
+    already have it — and Qt resolves an ambiguous shortcut by firing none of them. Shortcuts for
+    this piece therefore wait on the frame giving an editor's actions a
+    `Qt::WidgetWithChildrenShortcut` context, or on the frame removing a non-current editor's
+    actions rather than only hiding its menu. That is a frame decision; it is recorded here
+    because this editor is the one that notices.
+13. **`Zoom to fit` clamps at 1:8 and now says so, but there is no way to get to a module by
+    name.** On a node model a generator wrote, "scroll to see the rest of the 2000 modules" is
+    true and not much help. A `Find module` that scrolls the diagram to a name — the view already
+    has `pixel_of_module` — is the missing half and is a few lines in this directory.

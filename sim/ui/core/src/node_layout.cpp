@@ -282,8 +282,6 @@ FormatLayout layout_of_packet_format(const Model& m, const std::string& packet_f
         out.missing = true;
         return out;
     }
-    out.total = format_width(m, packet_format);
-
     // Every format's width, worked out once for the whole document rather than once per field:
     // `format_width` walks the format graph, so a header of 500 carried formats would walk it
     // 500 times.
@@ -305,6 +303,16 @@ FormatLayout layout_of_packet_format(const Model& m, const std::string& packet_f
     if (carries) {
         all = format_widths(m);
         index.emplace(m.packet_formats);
+        // This format's own width comes OUT of that walk. It used to be a separate
+        // `format_width(m, packet_format)` above, which is the same walk over the same graph a
+        // second time, with its own index: on a document holding a chain of 20000 formats it was
+        // 153 ms of the layout's 282 (`sim/docs/ui-node.md` 7.4). One walk, one answer - and the
+        // rule is still spelt once, in `walk_from`.
+        out.total = all[index->index_of(packet_format)];
+    } else {
+        // Nothing to resolve, so the walk is this header's own fields and `format_width` does
+        // not build an index for it at all.
+        out.total = format_width(m, packet_format);
     }
 
     out.fields.reserve(pf->fields.size());

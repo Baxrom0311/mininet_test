@@ -10,6 +10,7 @@
 #include <QImage>
 #include <QLineEdit>
 #include <QPainter>
+#include <QScrollBar>
 #include <QTableWidget>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdio>
@@ -217,12 +218,29 @@ TEST_CASE("a node model wider than the window is navigable and still hit-tests",
     CHECK(f.diagram()->layout().modules.size() == 200);
     f.node()->action_zoom_fit()->trigger();
     pump();
-    // At the fitted zoom every box is on screen, and a click on one of the last ones still
-    // lands on it: the hit radii are in layout units divided by the scale.
+    // NOT at the fitted zoom, and this assertion used to say otherwise. 200 modules are 33 214
+    // layout units wide; fitting them in this pane needs a scale of 0.016 and `kMinScale` is
+    // 0.125, so `zoom_to_fit` clamps and `q199` sits 4141 pixels to the right of a 546-pixel
+    // viewport. The click below still "worked", because the arithmetic that turns a pixel into
+    // a layout point does not care whether the pixel is on screen - so the test passed while
+    // asserting a gesture no mouse can make (the cost review's item 5, sim/docs/ui-node.md 7.4).
+    CHECK(f.diagram()->scale() == netlab::ui::node::NodeDiagram::kMinScale);
+    CHECK(f.node()->status_text().contains(QStringLiteral("too wide to fit")));
+    CHECK_FALSE(f.diagram()->viewport()->rect().contains(f.pixel_of("q199")));
+    // What a user CAN do is scroll to it, and then the hit test lands on it: the hit radii are
+    // in layout units divided by the scale, so the target is the same size on screen at every
+    // zoom.
+    f.diagram()->horizontalScrollBar()->setValue(f.diagram()->horizontalScrollBar()->maximum());
+    pump();
     const QPoint at = f.pixel_of("q199");
+    REQUIRE(f.diagram()->viewport()->rect().contains(at));
     click_point(f.diagram()->viewport(), at);
     CHECK(f.diagram()->pick().name == "q199");
     paint_once(f.diagram()->viewport());
+    // And the 170-odd boxes that are now off to the left are not painted at all: at this scale
+    // the viewport is 4368 layout units wide, which is twenty-seven boxes of 166.
+    CHECK(f.diagram()->boxes_painted() < 40);
+    CHECK(f.diagram()->boxes_painted() > 0);
 }
 
 TEST_CASE("a hundred rounds of edit, undo and redo leave the model where it started",
