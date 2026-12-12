@@ -79,13 +79,19 @@ struct ShortRun {
         return n;
     }
 
+    // The SAMPLES of a statistic, which is not every row of its series: an object-attached
+    // statistic opens with one row at t = 0 carrying no value, exactly as the reference's own
+    // export does, and that row is not a sample on either side (`reduce` drops it too - see
+    // netlab/results/series_bounds.hpp and sim/docs/validation.md section 22).
     std::vector<Sample> samples(const std::string& owner, const std::string& name) const {
         auto reader = results::RunReader::open(dir);
         REQUIRE(reader.has_value());
         auto v = reader->open_vector(owner, name);
         REQUIRE(v.has_value());
         std::vector<Sample> out;
-        v->for_each([&](std::int64_t t_ps, double value) { out.push_back(Sample{SimTime::from_ps(t_ps), value}); });
+        v->for_each([&](std::int64_t t_ps, double value) {
+            if (!std::isnan(value)) out.push_back(Sample{SimTime::from_ps(t_ps), value});
+        });
         return out;
     }
 };
@@ -390,15 +396,21 @@ TEST_CASE("the chain delivers every datagram with the delay and the hop count th
     SECTION("nothing is dropped anywhere in the chain") {
         auto reader = results::RunReader::open(run.dir);
         REQUIRE(reader.has_value());
-        // A never-written statistic is absent from the run directory, which is the result we want:
-        // if any node had dropped a datagram, `IP.Traffic Dropped (packets/sec)` would be there
-        // with a non-zero sample.
+        // A never-written statistic is a series of exactly its opening row, which carries no value:
+        // if any node had dropped a datagram, `IP.Traffic Dropped (packets/sec)` would hold a real
+        // sample as well.
         for (const char* node : {"h1", "r1", "r2", "r3", "h2"}) {
             auto v = reader->open_vector(std::string(node) + ".ip", "IP.Traffic Dropped (packets/sec)");
             if (!v) continue;
             double sum = 0;
-            v->for_each([&](std::int64_t, double value) { sum += value; });
+            std::size_t real = 0;
+            v->for_each([&](std::int64_t, double value) {
+                if (std::isnan(value)) return;
+                ++real;
+                sum += value;
+            });
             INFO(node);
+            CHECK(real == 0);
             CHECK(sum == 0.0);
         }
     }
@@ -428,11 +440,16 @@ TEST_CASE("the chain delivers every datagram with the delay and the hop count th
         REQUIRE(reader.has_value());
         for (const char* node : {"r1", "r2", "r3", "h2"}) {
             INFO(node);
-            // A generator with no destination configured writes no `Traffic Sent` sample at all,
-            // so the statistic never reaches the run directory.
-            CHECK_FALSE(
-                reader->open_vector(std::string(node) + ".traf_gen", "IP Traffic Generator.Traffic Sent (bits/sec)")
-                    .has_value());
+            // A generator with no destination configured writes no `Traffic Sent` sample at all, so
+            // the statistic reaches the run directory as its opening row and nothing else - which
+            // is exactly the shape the reference produces for a registered-but-never-written
+            // statistic, measured on three of its own vectors.
+            auto v = reader->open_vector(std::string(node) + ".traf_gen",
+                                         "IP Traffic Generator.Traffic Sent (bits/sec)");
+            REQUIRE(v.has_value());
+            CHECK(v->size() == 1);
+            CHECK(v->at(0).first == 0);
+            CHECK(std::isnan(v->at(0).second));
         }
     }
 }

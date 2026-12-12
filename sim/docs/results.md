@@ -1,8 +1,43 @@
 # results module
 
 Statistics collection and result storage (`netlab_results`, namespace `netlab::results`).
-Headers: `netlab/results/{common,format,stats,ci,writer,reader,mapped_file,aggregate}.hpp`.
+Headers: `netlab/results/{common,format,stats,ci,writer,reader,mapped_file,aggregate,series_bounds}.hpp`.
 CLI: `results_dump`.
+
+## What a series writes at the start and the end of a run (`series_bounds.hpp`)
+
+A statistic's *series* is not only its samples. **MEASURED** on the reference install
+(`sim/docs/validation.md` section 22): every statistic attached to an object - a module's own
+local statistic, or a link or channel statistic the kernel maintains - opens with **exactly one row
+at the run's start instant**, carrying the value the statistic has there or *no value* when it has
+none; a **global** statistic opens with nothing. Neither row is a sample.
+
+`SeriesBounds` is that rule, and it is carried by the **registration** rather than by the writer,
+so a module cannot get it wrong by forgetting it:
+
+| factory | meaning | where it is used |
+|---|---|---|
+| `SeriesBounds::attached_undefined()` | object-attached, no value before anything has happened | every statistic a model writes (`op_stat_reg` local/object, `ModuleSetup::stat`) |
+| `SeriesBounds::attached_value(v)` | object-attached, defined and idle at the start | kernel link/channel levels and rates (`kernel_series_bounds`) |
+| `SeriesBounds::global()` | attached to no object: no opening row | `op_stat_reg` with `OPC_STAT_GLOBAL` |
+
+`kNoValue` is a quiet NaN - "the statistic has no value at this instant", which the reference's own
+converter prints as the word `Undefined`. A reader must not treat it as a sample: `validate::reduce`
+drops every no-value row before it reduces anything (on both sides, so the same arithmetic runs
+over the same rows), and `SeriesPlot` already skipped non-finite values before this existed. An
+*infinity* is not a no-value row: it is a value, a wrong one, and it is reduced so that it reaches
+`validate::summarize`, which refuses a non-finite per-seed number by name rather than quietly
+dropping it.
+
+`VectorSummary` counts no-value rows in its own `no_value` field and reduces only the rows that
+carry a value, so a registered-but-never-written statistic reads `count=1 no_value=1` with zeros
+rather than a row of NaNs; `results_dump` prints `n=1 (1 without a value)` for it.
+
+`write_series(recorder, bounds, run_start, run_end, emit_samples)` is the one place either
+statistic system writes a bound row. `bounds.closing`, a row at the run's **end** instant, exists
+and is tested but is **off everywhere**: no measurement settles one for any statistic, and the one
+model that does write at that instant (the non-coax Ethernet MAC's two rate groups, issue E-V8 in
+`sim/docs/ethernet.md`) writes it from its own model code, per rate group rather than per module.
 
 ## Probe / accumulator API (`stats.hpp`, `ci.hpp`)
 

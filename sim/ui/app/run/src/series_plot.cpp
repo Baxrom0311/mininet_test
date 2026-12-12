@@ -11,6 +11,7 @@
 #include <cmath>
 #include <utility>
 
+#include "netlab/results/series_bounds.hpp"
 #include "netlab/validate/report.hpp"
 
 namespace netlab::ui::run {
@@ -50,6 +51,7 @@ void SeriesPlot::rebuild_buckets() {
     built_for_columns_ = 0;
     built_for_size_ = samples_ == nullptr ? 0 : samples_->size();
     non_finite_ = 0;
+    no_value_ = 0;
     have_range_ = false;
     if (samples_ == nullptr || samples_->empty()) return;
 
@@ -60,8 +62,11 @@ void SeriesPlot::rebuild_buckets() {
         if (!std::isfinite(s.value)) {
             // A model that wrote a NaN into a statistic is a thing a user has to be told; a NaN
             // turned into a pixel coordinate is undefined behaviour in the widget, so it is
-            // counted here and drawn nowhere.
+            // counted here and drawn nowhere. The series' own opening row carries no value by
+            // design and is counted apart, so the user is not told their run wrote a NaN when all
+            // it did was open a statistic that had no value yet.
             ++non_finite_;
+            if (results::is_no_value(s.value)) ++no_value_;
             continue;
         }
         if (!have_range_) {
@@ -135,12 +140,20 @@ void SeriesPlot::project(int columns) {
 
 QString SeriesPlot::description() const {
     if (samples_ == nullptr || samples_->empty()) return QStringLiteral("no series");
-    if (!have_range_) return QStringLiteral("no finite sample to draw");
+    if (!have_range_) {
+        // Every row carries no value: the series was registered and never written, which is a
+        // statistic's legitimate state and not a damaged file (results/series_bounds.hpp).
+        if (no_value_ == non_finite_) return QStringLiteral("no sample: every row carries no value");
+        return QStringLiteral("no finite sample to draw");
+    }
     QString out = label_.isEmpty() ? QString() : label_ + QStringLiteral(": ");
     out += QStringLiteral("value %1 .. %2 over t %3 .. %4 s")
                .arg(num(v_lo_), num(v_hi_), num(t_lo_s_), num(t_hi_s_));
-    if (non_finite_ != 0) {
-        out += QStringLiteral(", %1 sample(s) not finite and not drawn").arg(non_finite_);
+    if (const std::size_t broken = non_finite_ - no_value_; broken != 0) {
+        out += QStringLiteral(", %1 sample(s) not finite and not drawn").arg(broken);
+    }
+    if (no_value_ != 0) {
+        out += QStringLiteral(", %1 row(s) carry no value").arg(no_value_);
     }
     return out;
 }

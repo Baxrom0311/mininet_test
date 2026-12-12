@@ -5,6 +5,8 @@
 #include <cmath>
 #include <string>
 
+#include "netlab/results/series_bounds.hpp"
+
 namespace netlab::validate {
 namespace {
 
@@ -56,8 +58,28 @@ Result<Reduction> reduction_from_string(std::string_view s) {
     return fail(Errc::InvalidArgument, "unknown reduction '" + std::string(s) + "'");
 }
 
-Result<double> reduce(Reduction r, const std::vector<Sample>& samples, const Window& w) {
+Result<double> reduce(Reduction r, const std::vector<Sample>& all_rows, const Window& w) {
     if (w.end < w.start) return fail(Errc::InvalidArgument, "measurement window ends before it starts");
+    // A row that carries no value is not a sample, on either side. The reference's converter
+    // prints the word `Undefined` for one and `parse_export` counts those rows without reducing
+    // them; ours writes a quiet NaN (results/series_bounds.hpp), which is what the opening row of
+    // an object-attached statistic with no value at the run's start is made of. Dropping them here
+    // rather than in each reduction is what keeps the two sides reduced by the same arithmetic -
+    // and it matters beyond `count`: a NaN sitting just before the window would otherwise become
+    // the starting LEVEL of a time average and poison the whole integral.
+    //
+    // Only a NaN is dropped, not every non-finite value. An infinity is a value - a wrong one - and
+    // dropping it here would hide it: carried through, it reaches `summarize`, which refuses a
+    // non-finite per-seed number by name. A silent 0 instead of a loud error is the worse failure.
+    std::vector<Sample> defined;
+    const bool any_undefined = std::any_of(all_rows.begin(), all_rows.end(),
+                                           [](const Sample& s) { return results::is_no_value(s.value); });
+    if (any_undefined) {
+        defined.reserve(all_rows.size());
+        for (const Sample& s : all_rows)
+            if (!results::is_no_value(s.value)) defined.push_back(s);
+    }
+    const std::vector<Sample>& samples = any_undefined ? defined : all_rows;
     const double len = w.length_s();
     const bool needs_time = r == Reduction::SumPerTime || r == Reduction::CountPerTime || r == Reduction::TimeAverage;
     if (needs_time && !(len > 0))

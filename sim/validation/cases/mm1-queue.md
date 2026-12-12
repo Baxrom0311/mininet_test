@@ -255,6 +255,13 @@ vector, while the last-value column is filled. So a first draw cannot be read fr
 at all; it has to come from the series, which is one conversion with one pattern - the same shape
 the real capture uses.
 
+That observation got its explanation on 2026-12-12 (`sim/docs/validation.md` section 22): the
+first value of an object-attached statistic's vector reads `Undefined` because the vector's FIRST
+ROW is the opening row every such statistic carries at `t = 0`, not because the converter cannot
+read a first value. The three hundred mm1-queue vectors in the scan behind that section are all
+attached and all open that way, and our own vectors now do too - one row at `t = 0` carrying no
+value, below this case's 200 s warm-up and so outside every window it compares.
+
 ## The reference scenario, and how to rebuild it
 
 The generator is `nlmm1.em.c`, outside this repository with the rest of the reference tooling

@@ -56,10 +56,17 @@ public:
     // moves, is cleared or goes away. The label is what the plot writes above itself.
     void set_series(const std::vector<validate::Sample>* samples, QString label = {});
 
-    // How many of the loaded samples could not be drawn because their value is not finite. A
+    // How many of the loaded rows could not be drawn because their value is not finite. A
     // statistic whose model wrote a NaN is a statistic a user needs to be told about, and a NaN
     // reaching a pixel coordinate is undefined behaviour rather than a wrong picture.
+    //
+    // `no_value` is the part of that which is EXPECTED: an object-attached statistic opens its
+    // series with one row at the run's start carrying no value when it has none there, which is
+    // the reference's `Undefined` and is not a sample (netlab/results/series_bounds.hpp). Those
+    // rows are counted here and worded differently, because telling a user that every statistic in
+    // their run wrote a NaN would be telling them something false.
     std::size_t non_finite() const { return non_finite_; }
+    std::size_t no_value() const { return no_value_; }
     // What the widget would say if it were read instead of looked at: the label, the value range
     // and the time range, or why there is nothing to draw. The headless tests read this.
     QString description() const;
@@ -86,6 +93,7 @@ private:
     std::size_t built_for_size_ = 0;  // samples_->size() the envelope was built from
     int built_for_columns_ = 0;
     std::size_t non_finite_ = 0;
+    std::size_t no_value_ = 0;
     double v_lo_ = 0, v_hi_ = 0;
     double t_lo_s_ = 0, t_hi_s_ = 0;
     bool have_range_ = false;
