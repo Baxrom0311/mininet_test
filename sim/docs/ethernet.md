@@ -1046,6 +1046,20 @@ and nothing about the magnitude. Two of its findings are worth repeating in this
   correcting a reference file by hand is worse than recording the bias; it is recorded in section 5
   of the case notes and it now matters enough to say out loud.
 
+  **Half of it is corrected now (2026-12-12), by a re-capture and not by hand.** The two causes
+  are separable and only one of them is decidable from the file: a row whose `Max Time` reaches the
+  run's duration has counted the converter's terminator, which `opnet_export.cpp` now subtracts
+  when the staging file declares the run's `-duration`. The twenty runs were re-captured so that
+  their staging files do (the numbers come back bit-identical, so it is a re-export and not a new
+  experiment), and the two reference collision counts are now **220.75 and 3752.75** - one lower
+  each, exactly the terminator. What remains is the second cause, the one pre-window collision
+  sample the converter's lower clip keeps, worth another 1 per seed and not removable from a
+  summary export at all: on seed 1 the file now holds 195 where 194 is the true count inside
+  [5, 30) s. So the estimate above was right in total and is now right in halves. The four
+  bit-counting sums in the file are exact after the correction - 11 824 000 bits for seed 1, the
+  value the audit summed by hand from the raw series - because their pre-window sample happens to
+  be a zero. The verdicts and the bands did not move; see section 12 of the case notes.
+
 #### Independent reading: the same medium with nothing deferring on it (2026-12-10)
 
 `aloha-bus-collisions` is the case that bounds this issue, and it bounds it tightly: **the shortfall

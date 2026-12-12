@@ -638,6 +638,20 @@ of text per seed for numbers the summary gives as one row each. Two consequences
   exactly, because its window ends before the vector does. **Open item**: a `sum` reduction wants
   the series route, or a window that stops short of the run's end.
 
+  **CLOSED for the marker, 2026-12-11/12, and the "cannot say" above was wrong.** The two exports
+  compared in that sentence are exactly what makes it decidable: a row whose `Max Time` *equals*
+  the run's `-duration` has counted the marker, a row whose `Max Time` stops short has not.
+  `header_value()` now subtracts it on that test, which needs the run's `-duration` - so
+  `nl_stage_header` records it as `#@duration` and a staging file written before that record falls
+  back to the old arithmetic rather than guessing. `eth-coax-collisions` was re-captured for the
+  record (its case notes, section 12): the correction moved exactly its six `sum` keys, by one mean
+  sample each, no `mean` key by anything, and no verdict. Verified against the series of the same
+  run on all ten keys, where `Sample Mean x (# elements - 1)` is the sum of the rows the clip kept,
+  exactly. What stays open is the **other** bias of these two, the pre-window sample the lower clip
+  keeps: its value is inside every number and nothing in a summary export can take it out. Section
+  21 has the measurement, including the detail that the clip keeps exactly one row at the `Min
+  Time` instant even when several share it.
+
 And one trap that cost half an hour: **`op_cvov -m <name>` can export nothing at all, silently.**
 The same result container copied under four names converted for `NLCOL-load2-s1` and for
 `NLCOLt1`, and produced no file, no message and exit status 0 for `NLCOL-t1` and `NLCOL-tt`. The

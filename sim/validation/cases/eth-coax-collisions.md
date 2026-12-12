@@ -694,3 +694,136 @@ testing, and each is a measurement rather than a guess:
 reason: it separates (1) from (2). Both sides register it, our deference process writes it, and
 section 10.7 asked for it before any of this was fixed. Adding it is the next piece of work on this
 case, and it would turn the residual from a ranked list into a measurement.
+
+## 12. The re-capture of 2026-12-12, and what the terminator correction moved
+
+Section 5 left the element-count defect **uncorrected on purpose**: a summary row cannot say
+whether its count includes the converter's end-of-vector marker, so the honest options were to
+re-capture with the series route or to end the converter's window before the vector does.
+
+A third one turned out to exist and is what `sim/modules/validate/src/opnet_export.cpp` now does:
+the marker's instant is always the vector's last grid point, so a row whose `Max Time` equals the
+run's `-duration` has counted the marker and a row whose `Max Time` stops short has not. It is
+decidable from the file - as long as the file says what the run's duration was. The 2026-12-10
+staging of this case predates the `#@duration` record that `nl_stage_header` now writes, so the
+correction could not reach it, and adding the record to those files by hand would have been
+inventing provenance. The twenty runs were therefore re-captured.
+
+**The re-capture.** `~/netlab-oracles/opnet/ema/capture-eth-coax-collisions-2.sh`, one VM batch,
+into a fresh staging directory (`refroot/eth-coax-collisions/staging-2026-12-12`, the 2026-12-10
+staging untouched beside it). Same scenario, same twenty seeds - checked line by line against
+`c.seeds` in `case_eth_coax_collisions.cpp` on the day - same `-duration 30`, same window clip,
+same converter format. Two seeds (1 and 4001) were ALSO exported as the unclipped raw series into
+`staging-2026-12-12-series`, so the two forms can be reconciled instead of trusted. The whole set
+took about two minutes of VM time.
+
+**The runs are the same runs.** Every column of every statistic of seed 1 comes back identical to
+the 2026-12-10 capture to all 17 printed digits, which is the determinism check that makes the
+re-capture a re-export rather than a new experiment.
+
+**The correction verified rather than assumed**, by reconciling seed 1's summary against its own
+series, all ten keys (`~/netlab-oracles/opnet/ema/col2-reconcile.py`):
+
+* `Max Time` is exactly 30 on all ten, and the series carries **no row at all at t = 30** besides
+  the terminator - the coax MAC has no end-of-run flush, which is a separate measurement
+  (`sim/docs/ethernet.md`) and is what makes `Max Time == duration` a test for the marker and not
+  for a real last sample;
+* `# elements - 1` equals the number of rows the clip really kept, on all ten;
+* `Sample Mean x (# elements - 1)` equals the sum of those rows **exactly**, on all ten.
+
+**What it moved.** Exactly the six `sum` reductions, by one mean sample each, downwards:
+
+| key | before | after | change |
+|---|---|---|---|
+| `a2.mac Ethcoax.Collision Count sum` | 221.75 | 220.75 | -1 collision |
+| `b2.mac Ethcoax.Collision Count sum` | 3753.75 | 3752.75 | -1 collision |
+| `a2.mac Ethcoax.Load (bits/sec) sum` | 11 963 998.798608275 | **11 960 000** | -0.0334 % |
+| `a2.mac Ethcoax.Traffic Received (bits/sec) sum` | 11 971 198.662327327 | **11 967 200** | -0.0334 % |
+| `b2.mac Ethcoax.Load (bits/sec) sum` | 27 731 199.621502258 | **27 727 200** | -0.0144 % |
+| `b2.mac Ethcoax.Traffic Received (bits/sec) sum` | 27 887 599.426108472 | **27 883 600** | -0.0143 % |
+
+The four `mean` reductions (the two frame delays and the two attempts-per-frame) are unchanged to
+the last digit, which is the expected result: the converter's mean column is the mean of the real
+samples and the marker was never in it.
+
+The four bit-counting numbers are now **exact multiples of 8000**, which they have to be - an
+impulse series of 8000-bit payloads cannot sum to anything else - and were not before:
+11 960 000 / 8000 = 1495.0 frames per seed on average. For seed 1 alone the new number is
+11 824 000, which is the value section 10.4's audit summed **by hand** from the 2957 raw values.
+So the file now holds what the hand count holds.
+
+**What the re-capture did NOT fix, and it is the other half of section 5's first bullet.** The
+converter's lower clip keeps exactly **one** row at the instant it reports as `Min Time`, and that
+instant is the last sample at or before the bound - so one pre-window sample is still inside every
+number. Its contribution is its own value: 0 for the loads of seed 1 (which is why their sums are
+now exact), and **1** for a collision count, so seed 1's `a2.mac` collision sum is 195 where the
+true count over [5, 30) s is 194. That residual is bounded by one sample per statistic per seed,
+it is the smaller half of the two biases section 5 measured, and nothing in a summary export can
+remove it. Re-capturing this case as a series would.
+
+Also measured in passing, and worth having written down because a recount that does not know it
+comes out one row high: where several rows share the `Min Time` instant - the impulse pair of a
+rate statistic - the clip keeps only one of them. That is why a naive "every series row between
+`Min Time` and `Max Time`" recount reconciles on eight of the ten keys and is one high on the two
+`Traffic Received (bits/sec)` keys, whose boundary instant carries a pair.
+
+**No band, no verdict and no tolerance was touched by this re-capture**, and none of the six
+changes is close to its band - the largest is 0.033 % against 2.696 % and the collision counts move
+by 0.45 % and 0.027 % against 7.631 % and 3.249 %. Section 8's verdict line is reproduced before
+and after in the commit that carries this.
+
+### 12.1 The two export routes, through the repository's own parser
+
+The two seeds captured in both modes were also both put through `netlab-validate parse-export
+--case eth-coax-collisions`, which reduces a series over the case's own half-open window
+[5, 30) s and a summary through `header_value()`. Comparing the two files, seed by seed:
+
+| key | summary route | series route | difference |
+|---|---|---|---|
+| `a2.mac Ethcoax.Load (bits/sec) sum` (seeds 1, 4001) | 11 824 000 / 11 784 000 | **identical** | 0 |
+| `a2.mac Ethcoax.Traffic Received (bits/sec) sum` | identical | **identical** | 0 |
+| `b2.mac Ethcoax.Load (bits/sec) sum` | identical | **identical** | 0 |
+| `b2.mac Ethcoax.Traffic Received (bits/sec) sum` | identical | **identical** | 0 |
+| `a2.mac Ethcoax.Collision Count sum` | 195 / 197 | 194 / 196 | **+1 each** |
+| `b2.mac Ethcoax.Collision Count sum` | 3765 / 3920 | 3764 / 3919 | **+1 each** |
+| the four `mean` keys | - | - | 5th-6th digit |
+
+So after the terminator correction the four bit-counting sums agree **exactly** between a clipped
+summary export and the raw series reduced over the measurement window - which is the cleanest
+statement of the correction being right, because the two routes share no arithmetic. The collision
+counts differ by exactly the one pre-window sample the lower clip keeps, which the half-open
+window of the series route excludes, and the means by that same one sample out of a few thousand.
+That residual is the only part of section 5's two biases left, and a summary export cannot remove
+it.
+
+### 12.2 `netlab-validate run eth-coax-collisions`, before and after
+
+Same build (the development build: unoptimised, ASan + UBSan; an interface build is about thirty
+times faster and the numbers would be identical because the simulator is deterministic in its
+seed), same twenty runs of ours, only the reference file changed.
+
+    before:  summary: 6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error   verdict: INCONCLUSIVE
+    after:   summary: 6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error   verdict: INCONCLUSIVE
+
+Per key, the relative difference our side shows against theirs:
+
+| key | before | after |
+|---|---|---|
+| `a2.mac Ethcoax.Load (bits/sec) sum` | -0.257 % pass | **-0.224 % pass** |
+| `a2.mac Ethcoax.Traffic Received (bits/sec) sum` | +0.281 % pass | **+0.314 % pass** |
+| `a2.mac Ethcoax.Collision Count sum` | -2.052 % inconclusive | **-1.608 % inconclusive** |
+| `a2.mac Ethcoax.Transmission Attempts mean` | -0.111 % pass | -0.111 % pass |
+| `a2.mac Ethcoax.Delay (sec) mean` | +0.317 % pass | +0.317 % pass |
+| `b2.mac Ethcoax.Load (bits/sec) sum` | +0.101 % pass | **+0.115 % pass** |
+| `b2.mac Ethcoax.Traffic Received (bits/sec) sum` | +0.247 % pass | **+0.261 % pass** |
+| `b2.mac Ethcoax.Collision Count sum` | -1.898 % inconclusive | **-1.872 % inconclusive** |
+| `b2.mac Ethcoax.Transmission Attempts mean` | -1.012 % inconclusive | -1.012 % inconclusive |
+| `b2.mac Ethcoax.Delay (sec) mean` | -10.334 % inconclusive | -10.334 % inconclusive |
+
+Nothing changed verdict, nothing came near its band, and the four `mean` keys did not move at all.
+The largest move is the light segment's collision count, 0.44 percentage points of a 7.631 % band,
+and it moves in the direction section 10.4 predicted it would: our collision counts are closer to
+the reference's than the uncorrected file said. `netlab_validate_tests` passes whole (140 cases,
+24 753 assertions), including the band-sizing check in
+`test_case_eth_coax_collisions.cpp`, which is computed from the captured spread and therefore sees
+the new numbers.
