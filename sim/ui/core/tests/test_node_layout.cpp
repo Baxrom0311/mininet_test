@@ -491,3 +491,48 @@ TEST_CASE("the kind, type and connection-kind names have one spelling", "[node_l
         CHECK(std::string(ui::describe_band(b)).size() > 0);
     }
 }
+
+// --- the ruler and the boxes have to come from ONE answer -----------------------------------
+
+TEST_CASE("format_widths and format_width agree on a cycle whose members have widths of their own",
+          "[format_layout]") {
+    // The two functions share one walk and one memo, and each seeds that memo in a different
+    // order: `format_width` starts at the format asked for, `format_widths` at the first format
+    // of the document. Inside a CYCLE that order decides which member accumulates the other's
+    // bits, so the two answers can differ - for a document the validator refuses and an editor
+    // holds between the two commands that make and break it.
+    model::Model m;
+    m.name = "formats";
+    // `b` is first in the document; `a` is the one the editor has open.
+    m.packet_formats.push_back(format_of("b", {int_field("bh", 16), packet_field("to_a", "a")}));
+    m.packet_formats.push_back(format_of("a", {int_field("ah", 8), packet_field("to_b", "b")}));
+    const std::vector<ui::FormatWidth> all = ui::format_widths(m);
+    REQUIRE(all.size() == 2);
+    CHECK(all[0] == ui::format_width(m, "b"));
+    CHECK(all[1] == ui::format_width(m, "a"));
+}
+
+TEST_CASE("a cyclic stack's ruler does not contradict the boxes drawn under it",
+          "[format_layout]") {
+    // The ruler is `FormatLayout::total` and each box's number is `FieldBox::bits`: two numbers
+    // on one screen. A view that took them from two different walks could say that the whole
+    // format is narrower than the single field inside it.
+    model::Model m;
+    m.name = "formats";
+    m.packet_formats.push_back(format_of("b", {int_field("bh", 16), packet_field("to_a", "a")}));
+    m.packet_formats.push_back(format_of("a", {int_field("ah", 8), packet_field("to_b", "b")}));
+    const ui::FormatLayout l = ui::layout_of_packet_format(m, "a");
+    REQUIRE(l.fields.size() == 2);
+    CHECK(l.total.cyclic);
+    CHECK(l.total == ui::format_width(m, "a"));
+    // And the answer does not depend on which of the two the editor has open, which is the
+    // thing a user could otherwise see: open `a` and `b` is 24 bits, open `b` and `a` is 8.
+    const ui::FormatLayout other = ui::layout_of_packet_format(m, "b");
+    CHECK(other.total == ui::format_width(m, "b"));
+    CHECK(l.fields[1].bits == other.total.bits);   // `a`'s view of `b`
+    CHECK(other.fields[1].bits == l.total.bits);   // `b`'s view of `a`
+    // A format with no finite size reports no width at all rather than the partial sum the walk
+    // happened to reach, and the field that closes the cycle is marked so the view can say it.
+    CHECK(l.total.bits == 0);
+    CHECK(l.fields[1].cyclic);
+}

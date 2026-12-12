@@ -40,6 +40,7 @@ add_executable(netlab_ui_node_tests
   tests/test_node_editor.cpp
   tests/test_packet_editor.cpp
   tests/test_robustness.cpp
+  tests/test_fidelity.cpp
   tests/test_cost.cpp
   tests/node_fixture.hpp
   tests/qt_events.hpp)

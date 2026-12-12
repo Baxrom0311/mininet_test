@@ -295,6 +295,19 @@ void walk_from(const Model& m, const detail::ByName<model::PacketFormat>& index,
         const std::size_t i = stack.back().format;
         const model::PacketFormat& pf = m.packet_formats[i];
         if (stack.back().field >= pf.fields.size()) {
+            // A format that reaches a cycle has NO FINITE SIZE, and that is the answer reported
+            // rather than the partial sum the walk happened to accumulate. The partial sum is
+            // not a property of the document: it is a property of where the walk STARTED. In
+            // `a` carries `b` carries `a`, a walk rooted at `a` adds b's own bits to a's and a
+            // walk rooted at `b` does the opposite, so `format_width(m, "a")` and
+            // `format_widths(m)[a]` - which seeds the same memo from the first format of the
+            // document - would disagree, and the ruler in the field editor would contradict the
+            // boxes drawn under it. `cyclic` itself is order-independent (it means "reaches a
+            // cycle", a property of the graph), so zeroing on it is too.
+            if (width[i].cyclic) {
+                width[i].bits = 0;
+                width[i].variable = false;
+            }
             mark[i] = Mark::Done;
             stack.pop_back();
             continue;

@@ -282,8 +282,6 @@ FormatLayout layout_of_packet_format(const Model& m, const std::string& packet_f
         out.missing = true;
         return out;
     }
-    out.total = format_width(m, packet_format);
-
     // Every format's width, worked out once for the whole document rather than once per field:
     // `format_width` walks the format graph, so a header of 500 carried formats would walk it
     // 500 times.
@@ -305,6 +303,15 @@ FormatLayout layout_of_packet_format(const Model& m, const std::string& packet_f
     if (carries) {
         all = format_widths(m);
         index.emplace(m.packet_formats);
+        // The RULER comes out of the same pass as the boxes. Two calls would be two walks, and
+        // two walks of a format graph that has a cycle in it are two answers - the one on the
+        // ruler and the ones in the boxes - which is a diagram contradicting itself. One pass
+        // is also one pass cheaper.
+        out.total = all[index->index_of(packet_format)];
+    } else {
+        // No `Packet` field, so nothing is carried and no graph is walked: the width is the sum
+        // of this format's own fields, which `format_width` does without touching anything else.
+        out.total = format_width(m, packet_format);
     }
 
     out.fields.reserve(pf->fields.size());
