@@ -1011,8 +1011,10 @@ numeric column - element count included - **empty**, which is one of the three "
 never written" shapes `build_reference` refuses by name (section 12); and the series export of the
 same vector holds `Number of values 2`, which is one `Undefined` row at t = 0 and the `Vector end`
 terminator, i.e. **zero samples**. The series is the stronger evidence and is why it was worth
-exporting both. On our side the run directory holds no vector for it at all, so a comparison would
-be a confident `0` against an `error`. The reason is structural and the same on both sides: a frame
+exporting both. On our side the run directory held no vector for it at all until 2026-12-12 and now
+holds exactly the same one row with no value (section 22); the statistic is still not comparable,
+because no reduction turns a no-value row into a sample and `build_reference` still refuses their
+empty summary by name. The reason it is never written is structural and the same on both sides: a frame
 is counted as filtered when its ingress port is Blocking, Learning, Listening or Disabled, or when
 a VLAN ingress/egress rule rejects it, and a frame destined for the LAN it arrived from is
 destroyed *without* being counted; with one station per port, every destination learned, every port
@@ -2936,9 +2938,11 @@ comparison is being written is what this harness exists to prevent.
   10000, in-window `count` 18000 against 9000, `mean` 500 against 1000). `sum` and `sum/time`
   agreed exactly either way, which is why those are what the case compares - and the fix leaves
   the case at 7 pass, which is the result that confirms it rather than a weak one. The series is
-  now 20000 rows of the reference's shape; the two rows still missing are a `t = 0` sample and an
-  end-of-run terminator, which are the E-V8 family and are excluded by every window this harness
-  uses. The same link's `utilization` always had their shape in our code, so the defect was an
+  now 20000 rows of the reference's shape; the two rows then still missing were a `t = 0` sample and
+  an end-of-run terminator, which are the E-V8 family and are excluded by every window this harness
+  uses. **The `t = 0` row landed on 2026-12-12** (section 22), which takes the series to 20001 of
+  their 20002; the remaining row is the converter's terminator and is not a sample at all, so
+  nothing further is missing here. The same link's `utilization` always had their shape in our code, so the defect was an
   internal inconsistency as much as a disagreement.
 * **N-V2**: `point-to-point.queuing delay (sec)` is the waiting time for us (0 at this load) and
   the waiting time plus the service time for them (exactly 1 ms, the transmission time of a
@@ -3491,3 +3495,234 @@ all ten of its keys:
   the impulse pair of a rate statistic - the other rows of the pair are dropped. That is why a
   naive "every series row with `Min Time <= t <= Max Time`" recount comes out one row high on the
   two `Traffic Received (bits/sec)` keys and right on the other eight.
+
+---
+
+## 22. What every statistic writes at the start of a run: the E-V8 family, implemented (2026-12-12)
+
+(Section 21 is the measuring pass this section implements: it was written up by a branch running
+beside this one and landed first, so the two sections are the measurement and then the
+implementation, in that order.)
+
+The E-V8 family is the set of differences between the two sides' series that are not about the
+model at all: what a statistic's vector carries at the very **start** and the very **end** of a run,
+outside the half-open measurement window `[warmup, duration)` that section 1 defines and that
+therefore excludes both instants. Issue **E-V8** in `sim/docs/ethernet.md` named the end-of-run half
+in 2026-12-10 and fixed it; **N-V1** in `sim/docs/netmodel.md` named the start-of-run half and
+deliberately did not fix it, because fixing it from one capture would have been a guess at a rule.
+This section is the rule, measured, and the implementation it got.
+
+### The rule
+
+> Every statistic attached to an **object** - a module's own local statistic, or a link or channel
+> statistic the kernel maintains - opens its vector with **exactly one row at `t = 0`**, carrying
+> the value the statistic has at that instant, or the word `Undefined` when it has none. A
+> **global** statistic's vector has **no** opening row. Rows at `t = duration` are not part of this
+> rule: they appear only where the owning model writes at that instant.
+
+Two corollaries, both measured:
+
+* the opening row is written whether or not the writer ever writes again, so a statistic that is
+  registered and never written is a vector of exactly that row (plus the converter's `Vector end`
+  terminator on the reference side, which we do not have);
+* neither the opening row nor the terminator is a sample, so a reference vector of `n` real samples
+  declares `n + 2` elements for an object-attached statistic and `n + 1` for a global one.
+
+The opening row's value is decided by **whether the statistic has a value with nothing having
+happened yet**, not by who owns it. An idle link has a defined throughput and a defined utilization
+(both 0) and no defined queuing delay (`Undefined`), and all three were measured on the same link
+channel in the same run. That is the part of the rule that was got wrong first and corrected by a
+written prediction failing: the prediction that `point-to-point.queuing delay (sec)` would open
+with 0 "because it is a kernel statistic" was recorded, dated and then falsified.
+
+### The evidence, and a second measurement made for this section
+
+The measuring pass is written up in the predictions file kept with the reference tooling outside
+this repository (`ev8-predictions-2026-12-12.md`): 18 vectors tabulated, one axis moved at a time,
+five predictions held, two untestable, one wrong. Its decisive control is
+`Traffic Sink.End-to-End Delay (seconds)` collected **locally and globally in one run** of
+`NLPTP-link1` seed 1415 - same model, same module, same converter invocation - which is 10002
+elements opening `0 Undefined` against 10001 opening with the first real sample.
+
+Before implementing it, the rule was checked **again, independently and over every series export
+this project has ever staged**, which costs no VM call at all: 840 vectors across eight cases
+(`eth-coax-bus-csmacd`, `eth-switched-lan`, `ip-forward-chain`, `mm1-queue`,
+`ptp-link-throughput-delay`, `rip-convergence`, `tcp-transfer`, `udp-app-throughput`), every one of
+them a `-vector_data` export with its declared `Number of values`:
+
+| | vectors | open with a row at `t = 0` | opening value |
+|---|---|---|---|
+| attached to an object | 740 | **740** | 710 `Undefined`, 30 the number `0` |
+| global | 100 | **0** | - |
+
+and in all 840, `Number of values` equals opening row + samples + `Undefined` buckets + terminator,
+with nothing left over. The 30 that open with `0` rather than `Undefined` are exactly the kernel
+link-channel statistics: `net.l1 [0].point-to-point.throughput (bits/sec) -->`,
+`...throughput (packets/sec) -->` and `...utilization -->` over the ten seeds of
+`ptp-link-throughput-delay`. Everything else in the scan - counters, rates, levels and per-packet
+values alike, from `Ethernet.Load (bits/sec)` to `TCP Connection.Congestion Window Size (bytes)` -
+is a statistic a model writes, and every one of them opens `Undefined`. Not one vector contradicts
+the rule or the element arithmetic. The scan is a few lines of Python over
+`~/netlab-oracles/opnet/ema/refroot/*/staging/*.txt`
+(`~/netlab-oracles/opnet/ema/ev8-scan-staged-vectors.py`, with its output beside it as
+`ev8-scan-2026-12-12.txt`); it is not in this repository, because neither is the staging tree it
+reads.
+
+### What was implemented, and where the rule lives
+
+`netlab::results::SeriesBounds` (`sim/modules/results/include/netlab/results/series_bounds.hpp`)
+carries the rule, and `write_series` is the one place either statistic system in this tree writes a
+bound row. The rule is attached to the **registration**, not to the writer, so a module that
+registers a statistic cannot get it wrong by forgetting it in its model code:
+
+| registration | bounds | opening row |
+|---|---|---|
+| `op_stat_reg` / `op_stat_obj_reg`, `OPC_STAT_LOCAL` | `attached_undefined()` | `t = 0`, no value |
+| `op_stat_reg`, `OPC_STAT_GLOBAL` | `global()` | none |
+| `netmodel::ModuleSetup::stat` (a behaviour's own statistic) | `attached_undefined()` | `t = 0`, no value |
+| link / channel statistic, `TimeAverage` or `SumPerTime` | `attached_value(0.0)` | `t = 0`, value 0 |
+| link / channel statistic, `Sample` | `attached_undefined()` | `t = 0`, no value |
+
+"No value" is a quiet NaN in our vectors (`results::kNoValue`), which is the IEEE spelling of the
+word the reference's converter prints. It is **not a sample** anywhere: it is not in
+`StatRec::samples` or `Statistic::samples()`, `op_stat_read` does not see it, no statwire fires for
+it, it contributes to no scalar and no time average, and `validate::reduce` drops every no-value
+row before reducing - on both sides, so the two are reduced by the same arithmetic over the same
+rows. An **infinity** is not a no-value row: it is a value, a wrong one, and it is reduced, so that
+it reaches `summarize`, which refuses a non-finite per-seed number by name rather than letting a
+silent 0 stand in for a loud error. A statistic nothing ever wrote still gets **no scalar**, which is what the reference's own
+summary export of one shows: every numeric column, element count included, empty.
+
+Every reader in the tree learnt the same distinction in the same change, because a row of no-values
+shown as a sample is a different lie in each of them:
+
+| reader | before | after |
+|---|---|---|
+| `results::VectorSummary` | `count=1`, `min`/`max`/`mean`/`sd` all NaN | `count=1 no_value=1`, the four numbers over the rows that carry a value |
+| `results_dump` | `n=1 min=nan max=nan mean=nan sd=nan` | `n=1 (1 without a value) min=0 max=0 ...`, and a `no_value` field in its JSON |
+| `netlab-validate run-stats` | `10000 samples` | `10001 rows` - the reductions beside it are still over the samples |
+| the run review's plot | ", 1 sample(s) not finite and not drawn" | ", 1 row(s) carry no value", with "not finite" kept for the rows a model really did break |
+| the run review's list | a `Samples` column counting rows | a `Rows` column, which is what it was always counting |
+
+The run review's five numbers come from `validate::reduce`, so they were already right the moment
+`reduce` was; what changed there is only what the interface SAYS, and a series of nothing but
+no-value rows now reads "no sample: every row carries no value" rather than "no finite sample to
+draw", because a registered-but-never-written statistic is not a damaged file.
+
+The end-of-run half of the mechanism (`SeriesBounds::closing`) exists and is tested and is **off
+everywhere**. No measurement settles an end-of-run row for any statistic kind, and the one model
+that writes at that instant - the non-coax Ethernet MAC's two rate groups - does it from its own
+model code, per rate group rather than per module (`lan.s0.mac.Ethernet.Delay (sec)`, a statistic of
+the very module that flushes, has nothing at `t = duration` while the same module's Load and
+Traffic Received rates have two rows each).
+
+### What is switched on, what is left off, and what would settle the rest
+
+Switched on, each backed by a measurement of a statistic of that shape: a model's **counter**, a
+model's **rate**, a model's **level** (`TCP Connection.Congestion Window Size (bytes)` in the scan),
+a model's **per-packet value**, a model statistic the model **never writes**, a kernel link or
+channel **level**, a kernel **rate** and a kernel **per-observation value** - and, on the other
+axis, every **global** statistic, which opens with nothing.
+
+Left off, with what would settle each:
+
+1. **Any row at `t = duration`** (`SeriesBounds::closing`), for every kind. The measurement says
+   rows at that instant are not part of this rule and come only from a model writing there. What
+   would settle one for a kind is a reference export of a statistic of that kind whose owning model
+   writes nothing at the end and which nevertheless has a row at `duration` - the Ethernet MAC's
+   rate groups are the only writers found in this installation, and they are already reproduced in
+   model code.
+2. **An object statistic (`op_stat_obj_reg`) registered with `OPC_STAT_GLOBAL`.** Treated as global
+   (no opening row), because scope is the axis the measurement moved. No reference vector of this
+   shape was exported; the MPLS LSP statistics are the only object statistics in this tree and they
+   are all local. A probe on a globally scoped object statistic in an EMA scenario would settle it.
+3. **A statistic registered after the run has started** (a process created mid-run). Ours puts the
+   opening row at the run's start whatever the registration instant, because the row is a property
+   of the series. The reference's behaviour here is not measured; a scenario whose process creates
+   a child at `t > 0` that registers a statistic would settle it, and the answer only matters for
+   the row's INSTANT, not for whether it exists.
+4. **`netmodel::behaviours`' own statistics on the value axis.** They are model-written, so they
+   open with no value, which is what every model statistic in the 840-vector scan does - but none
+   of those behaviours corresponds to an installed model, so there is nothing to compare one
+   against name for name. The attachment axis is settled; the value axis is settled only by
+   analogy with every other model statistic.
+
+### No compared number moves, and that is measured rather than argued
+
+Every window this harness uses is `[warmup, duration)` with `warmup > 0` in all eleven cases (the
+smallest is `tcp-transfer`'s 0.5 s), so a row at `t = 0` is below every window. Two measurements
+rather than one argument:
+
+* `netlab-validate run-stats ptp-link-throughput-delay --seed 1415` on the build before the change
+  and on the build after it differs in **exactly six lines, each a row count rising by one, and in
+  no value**. Every reduction the tool prints for all six statistics - `mean`, `sum-per-time`,
+  `time-average`, `sum`, `count`, `max` - is byte-identical, including the link rate's 500,
+  100 000, 9e6 and 18 000, which are the numbers the reference capture agrees with;
+* the whole harness was run on both builds - the ten-case suite with `--require-pass 139` and the
+  `eth-coax-collisions` gate - and not merely the summary lines but the **whole report is
+  byte-identical**: the same md5 for `suite.txt` and for the `--ci` file, and a sorted diff of the
+  two `--json` reports is empty. `summary: 139 pass, 0 fail, 0 inconclusive, 0 without reference,
+  0 error` / `verdict: PASS` on both, every one of the ten cases `[PASS]` on both, and the
+  `eth-coax-collisions` gate still printing exactly the line its CMake test demands,
+  `summary: 6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error`.
+
+An extra row at the start must not depend on the thread count or the partitioning, which it cannot:
+it is a constant of the registration rather than something the event loop produces. That is
+nevertheless measured both ways - the two new `[series_bounds][determinism]` tests compare whole run
+directories across 1/2/4 partitions and 1/2/4 threads, and the harness's own
+`netlab-validate determinism ip-forward-chain` reports **identical numbers over 7 effective
+configurations** (1p/1t, 1p/2t, 2p/1t, 2p/2t, 2p/4t, 4p/4t, 4p/8t) on the build with the row in it.
+
+The one reduction that could have moved without the `reduce` change is `time-average`: with a
+warm-up above zero the opening row sits just *before* the window, which is exactly where the time
+average reads the level the signal starts at, and a no-value row left in would have turned the whole
+integral into a NaN. `test_stats.cpp` has that case, and it is there because a test that only
+counted rows would have passed while that integral was broken.
+
+### Row counts after the change
+
+For a statistic with `n` real samples our vector now holds `n + 1` rows when it is object-attached
+and `n` when it is global, against the reference's `n + 2` and `n + 1`; the remaining row is the
+converter's `Vector end` terminator, which is a property of the reference's export route and not of
+a statistic. MEASURED on this machine, `ptp-link-throughput-delay` seed 1415, development build
+(unoptimised, ASan + UBSan):
+
+| statistic | our rows before | after | reference's declared elements | of which real samples |
+|---|---|---|---|---|
+| `l1 \| point-to-point.throughput (bits/sec) -->` | 20000 | **20001** | 20002 | 20000 |
+| `l1 \| point-to-point.throughput (packets/sec) -->` | 20000 | **20001** | 20002 | 20000 |
+| `l1 \| point-to-point.utilization -->` | 20000 | **20001** | 20002 | 20000 |
+| `r1.sink \| Traffic Sink.End-to-End Delay (seconds)` | 10000 | **10001** | 10002 | 10000 |
+| `r1.sink \| Traffic Sink.Traffic Received (packets/sec)` | 10000 | **10001** | 20002 | 20000 |
+| `s1.src \| Traffic Source.Traffic Sent (packets/sec)` | 10000 | **10001** | - | - |
+
+(Our figures come from `run-stats` on the two builds. The reference's declared column is the
+export's own `Number of values` for the staged seed-1415 capture; the samples column is that count
+less the opening row and the terminator - which is where the three link statistics need care,
+because their opening row carries the number 0 and so is not marked `Undefined` anywhere in the
+file. It is still not a sample: counted as one, their series would hold 20001 samples for 10000
+packets written twice each. The last row has no counterpart on the reference side, because that
+scenario's generator is a different model with a different statistic name.)
+
+So the whole of N-V1's "two rows still missing" is accounted for: one was a sample and is now
+written, one is a terminator and is not a sample. `netlab-validate run-stats` now says **rows**
+rather than "samples" in that column, because the two are no longer the same number.
+
+**What it costs a run directory**, measured on `ip-forward-chain` seed 1, the same development
+build: 48 files and 4 064 208 bytes before, **176 files and 4 134 544 bytes** after - the extra 128
+files are the registered-but-never-written statistics of the five nodes' IP, generator and sink
+modules, each one vector of a single row, and the whole directory grows by 1.7 %. A statistic that
+is registered and never written now leaves a trace, which is the point: its absence used to be
+indistinguishable from "this statistic does not exist in our model at all", and that distinction is
+exactly what the `Bridge.Traffic Filtered (packets)` investigation in section 6 needed two reference
+exports to establish.
+
+**One row count in that table still disagrees, and it is not this family.** The sink's
+`Traffic Received (packets/sec)` is 20000 samples on the reference side and 10000 on ours, because
+the installed sink writes the *pair* `v` then `0.0` into a per-second statistic and `netmodel`'s own
+`Sink` behaviour writes one sample. That is the same shape difference as E-V5/E-V7 on the Ethernet
+side, in a different model, and `sim/docs/process.md` section 7 records that the process module's
+sink does reproduce the pair - so it is `netmodel::behaviours::Sink` that does not. It is inert for
+`sum` and `sum-per-time` (the extra row is a zero) and this case compares neither `count` nor `mean`
+of it, so nothing here turns on it; it is written down because the table above would otherwise look
+like this change had left a row missing.

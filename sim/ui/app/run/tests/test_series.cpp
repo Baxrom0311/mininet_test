@@ -163,7 +163,7 @@ TEST_CASE("the row limit cuts the series to a prefix and says what it cut") {
     }
 }
 
-TEST_CASE("a series whose values are not finite still reduces, and says what it is") {
+TEST_CASE("a row carrying no value is loaded but is not a sample, and an infinity is") {
     const TempDir dir("nan");
     const double nan = std::numeric_limits<double>::quiet_NaN();
     write_series_run(dir.path() / "run", "n1.proc", "throughput",
@@ -172,12 +172,38 @@ TEST_CASE("a series whose values are not finite still reduces, and says what it 
     REQUIRE(reader.has_value());
     const auto loaded = load_series(*reader, "n1.proc", "throughput");
     REQUIRE(loaded.has_value());
+    // Every ROW is loaded - the viewer shows the file, it does not edit it - but a NaN is "the
+    // statistic has no value at this instant" (the reference's `Undefined`, and what an
+    // object-attached series opens with: netlab/results/series_bounds.hpp), so it is not a sample.
+    CHECK(loaded->samples.size() == 3);
     const auto s = summarize(loaded->samples, whole_of(loaded->samples));
-    CHECK(s.count == 3);
-    // Exactly what `netlab-validate` would report for the same series: a NaN sample poisons the
-    // sum and the mean, and the viewer prints "nan" rather than hiding the sample.
-    CHECK(std::isnan(s.sum));
-    CHECK(std::isnan(s.mean));
+    // Exactly what `netlab-validate` would report for the same series, because it is the same
+    // `reduce`: two samples, and a sum and a mean neither of which a no-value row poisons.
+    CHECK(s.count == 2);
+    CHECK(s.sum == Catch::Approx(4.0));
+    CHECK(s.mean == Catch::Approx(2.0));
+
+    // And the results module's own summary says the same thing in its own words: three rows, one of
+    // which carries no value, so two samples - the second implementation agreeing with `reduce`.
+    auto vec = reader->open_vector("n1.proc", "throughput");
+    REQUIRE(vec.has_value());
+    const results::VectorSummary native = vec->summary();
+    CHECK(native.count == 3);
+    CHECK(native.no_value == 1);
+    CHECK(native.count - native.no_value == s.count);
+    CHECK(native.mean == Catch::Approx(s.mean).epsilon(1e-12));
+
+    const double inf = std::numeric_limits<double>::infinity();
+    write_series_run(dir.path() / "inf", "n1.proc", "throughput", {{0, 1.0}, {1000, inf}, {2000, 3.0}});
+    auto r2 = results::RunReader::open(dir.path() / "inf");
+    REQUIRE(r2.has_value());
+    const auto bad = load_series(*r2, "n1.proc", "throughput");
+    REQUIRE(bad.has_value());
+    const auto s2 = summarize(bad->samples, whole_of(bad->samples));
+    // An infinity is a value, a wrong one: it stays a sample and poisons the sum, which is how a
+    // user gets told about it rather than having it quietly dropped.
+    CHECK(s2.count == 3);
+    CHECK(std::isinf(s2.sum));
 }
 
 // The measurement the task asks for: what it costs to open a file with a long series. Tagged, so

@@ -414,6 +414,12 @@ MEASURED, both sides over the same 100.005 s run of the same operating point:
 | in-window `sum` | 9e6 | 9e6 |
 | in-window `sum/time` | 100000 | 100000 |
 
+(That is the measurement **as the issue was opened**, and two of its rows have since moved: the
+paired write landed with the fix below, and the `at t = 0` row landed on 2026-12-12 with the rule in
+section 22 of `sim/docs/validation.md`. The `last row` row has not moved and will not: the
+terminator is a property of their converter. The comparison table under "What the fix is worth"
+carries the current numbers.)
+
 So the two sides disagree about *when* a transmission is counted (they count it as it starts, we
 count it as it finishes) and about whether the counter is returned to zero afterwards. Three
 consequences, in order of how much they matter:
@@ -440,35 +446,54 @@ What the fix is worth, measured the same day on the same seed (1415) of the same
 
 | | before | after | reference |
 |---|---|---|---|
-| samples in the series | 10000 | **20000** | 20002 |
+| samples in the series | 10000 | **20000** | 20000 |
+| rows in the series file | 10000 | **20001** (since 2026-12-12) | 20002 (`Number of values`) |
 | shape | `1000` at `k*10 ms + 1 ms` | `1000` at `k*10 ms`, `0` at `k*10 ms + 1 ms` | the same |
 | in-window `count`, `mean` | not comparable | comparable | 18000, 500 |
 | `sum`, `sum/time` | identical | identical | identical |
+
+(The reference's 20002 declared elements are its 20000 samples, the opening row at `t = 0` and the
+`Vector end` terminator; the opening row is ours since 2026-12-12 and the terminator never will be,
+because it belongs to their converter rather than to a statistic. See section 22 of
+`sim/docs/validation.md`.)
 
 `ptp-link-throughput-delay` still reads 7 pass, 0 fail, which is the expected result and not a
 weak one: the case compares `sum` and `sum-per-time` precisely BECAUSE those two were invariant
 under this defect, so a fix that changed them would have been a fix that broke something.
 
-**The row still missing, and it is not this issue.** 20000 against the reference's 20002 was
-written up here as two missing rows, "one sample at `t = 0` with value 0, and one terminator row at
-`t = duration`". **Measured 2026-12-12** (`sim/docs/validation.md` section 21, which is the rule
-this was waiting for): it is **one** row, not two. The terminator is the converter's own
-end-of-vector marker and is not a sample at all, so our writer is short of exactly the vector's
-*opening* row:
+**The two rows that were still missing, and they are not this issue - ONE OF THEM FIXED
+2026-12-12, the other never will be.** 20000 against the reference's 20002 was written up here as
+two missing rows, "one sample at `t = 0` with value 0, and one terminator row at `t = duration`".
+Measured 2026-12-12 (`sim/docs/validation.md` section 21, which is the rule this was waiting for):
+it is **one** row, not two. The terminator is the converter's own end-of-vector marker and is not a
+sample at all, so our writer was short of exactly the vector's *opening* row:
 
 > every vector of a statistic attached to an OBJECT - a module's local statistic, or a link
 > channel's kernel statistic - opens with exactly one row at `t = 0`, carrying the statistic's
 > value then or the word `Undefined` when it has none; a GLOBAL statistic's vector has no opening
 > row.
 
-For a link direction's `throughput` and `utilization` that opening value is **0**, because an idle
-link has a defined throughput and utilization. For the same link channel's `queuing delay (sec)` it
-is `Undefined`, because an idle link has no queuing delay - which is how the rule was corrected: the
-prediction that said "kernel statistic, therefore 0" was wrong about exactly that statistic. The
-same rule covers every statistic this module registers, and `Undefined` is what it owes for each
-one that has no value at `t = 0`. Until a writer emits the opening row, every comparison this
-project makes uses a half-open window above a non-zero warm-up, so neither the opening row nor the
-terminator is inside a compared number.
+**How the rule was corrected, and it is the part worth keeping:** the first draft put the value axis
+on who OWNS the statistic - kernel versus model - and the capture falsified it. On one idle channel
+in one run, `throughput` and `utilization` open with the number **0** while `queuing delay (sec)`
+opens `Undefined`. An idle link has a defined throughput and a defined utilization; it has no
+queuing delay. So the axis is not ownership, it is whether the quantity HAS a value with nothing
+having happened - and the prediction that said "kernel statistic, therefore 0" was wrong about
+exactly that statistic.
+
+The opening row is now written (`sim/docs/validation.md` section 22). In this module it lands as
+`kernel_series_bounds`: a link's or channel's level (`TimeAverage`) and rate (`SumPerTime`) open
+with **0**, and a per-observation value (`Sample`: queuing delay, bit error rate, bit errors per
+packet, packet loss ratio, collision status, received power, signal/noise ratio) opens with **no
+value**. A behaviour's own local statistic, written by a model rather than maintained by the kernel,
+opens with no value whatever its kind, because a model statistic has none until the model writes
+one. The rule sits on `StatRegistry::add`, so a statistic added later gets the opening row without
+its author having to know about any of this.
+
+**20001 of their 20002 rows are therefore ours**, and the last one is a property of the reference's
+converter rather than of a statistic. Every comparison this project makes still uses a half-open
+window that excludes `t = 0`, so nothing compared moved - which was checked by running the whole
+harness before and after, not argued.
 
 ### Issue N-V2 (open, OURS): `point-to-point.queuing delay (sec)` is the waiting time for us and the waiting time plus the service time for them
 

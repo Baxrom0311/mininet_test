@@ -299,7 +299,10 @@ of the statistic, which is the kind of number that ends up in a report.
 It is visible in two places, and never silent:
 
 - in the statistic's **row in the list**, before it is opened: `3184291 (first 2000000 shown)`, so
-  a user choosing what to look at can see which series the limit will cut;
+  a user choosing what to look at can see which series the limit will cut. That column is headed
+  **Rows**, not "Samples", because a series carries its opening row as well as its samples and a
+  registered-but-never-written statistic is one row and no samples at all
+  (`netlab/results/series_bounds.hpp`);
 - **above the numbers**, once it is open: "This series has 3184291 samples and the viewer reads
   the first 2000000: the table, the plot and every number above are that prefix and nothing beyond
   it."
@@ -326,9 +329,15 @@ reduces nothing.
   What it costs in fidelity is at most one bucket of horizontal position, and 4096 buckets across
   a plot a few hundred pixels wide is less than a pixel, so the extremes a column shows are still
   the real extremes of the samples in it - which is the whole point of drawing an envelope.
-- A sample whose value is not finite is counted (`non_finite()`) and drawn nowhere: a NaN turned
+- A row whose value is not finite is counted (`non_finite()`) and drawn nowhere: a NaN turned
   into a pixel coordinate is undefined behaviour in the widget rather than a wrong picture, and a
-  model that wrote one is something the user has to be told about.
+  model that wrote one is something the user has to be told about. The part of that count which is
+  **expected** is counted apart as `no_value()`: every object-attached statistic opens its series
+  with one row carrying no value when it has none at the run's start (the reference's `Undefined`,
+  `netlab/results/series_bounds.hpp`), so the description says "1 row(s) carry no value" for it and
+  reserves "not finite and not drawn" for the rows a model really did break. A series of nothing but
+  such rows - registered, never written - reads "no sample: every row carries no value" rather than
+  "no finite sample to draw", because the file is not damaged.
 - A flat series is drawn down the middle and a single sample is a dot: dividing by a zero range is
   how a plot of a constant becomes a plot of nothing.
 
@@ -454,14 +463,15 @@ What they cover:
   `results::VectorReader::summary()` (an independent implementation inside the results module),
   and against `validate::reduce` called directly; the half-open window holding the last sample;
   an empty series; a statistic the run does not have; the row limit as a prefix, with the mean of
-  the prefix differing from the mean of the whole series; a NaN sample reducing to a NaN sum as
-  the harness would report it; and the `[scale]` measurement of section 7.
+  the prefix differing from the mean of the whole series; a no-value row being loaded as a ROW but
+  not counted as a sample while an infinity is counted and poisons the sum, both exactly as the
+  harness reports them because it is the same `reduce`; and the `[scale]` measurement of section 7.
 - `test_results_view.cpp`: a run directory listed and one series of it shown by **clicking its
   row**, with the five labels compared as strings; the sample table's cells; the plot's
   description; a scalar row; a directory that is not a run directory, including that a run which
   WAS open is closed rather than left showing its numbers under the new name; the row limit
-  visible in the row and above the table; and a one-sample, a flat and an all-NaN series, each of
-  which is also repainted.
+  visible in the row and above the table; and a one-sample, a flat, an all-no-value and an
+  infinity-carrying series, each of which is also repainted.
 - `test_run_dialog.cpp`: a document with no scenario, and one made from the dialog; the seed and
   the duration through their commands, with undo, with text that is not a number, and with the
   value that is already there submitting nothing; the statistic table's add, mode, enable and

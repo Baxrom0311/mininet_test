@@ -24,9 +24,21 @@
 #include "netlab/process/process.hpp"
 #include "netlab/process/subqueue.hpp"
 #include "netlab/process/types.hpp"
+#include "netlab/results/series_bounds.hpp"
 #include "netlab/results/writer.hpp"
 
 namespace netlab::process {
+
+// What a statistic registered by a process model writes at the very start of a run, from its scope
+// alone. MEASURED on the reference install (sim/docs/validation.md section 22): a LOCAL statistic
+// - one attached to the module that registered it, or to a topology object - opens with exactly
+// one row at the run's start carrying `Undefined`, because a statistic a model writes has no value
+// until the model writes one, whatever quantity it measures: a counter, a rate, a per-packet value
+// and a level all behave the same way here. A GLOBAL statistic opens with nothing.
+//
+// Every registration in this module goes through this function, which is why no model has to
+// remember the rule and why a new model cannot get it wrong.
+results::SeriesBounds series_bounds_for(StatScope scope);
 
 struct StreamAttrs {
     int src_index = 0;
@@ -152,6 +164,12 @@ public:
         // module that registered them: the results carry them under that object's hierarchical
         // name. kInvalidObjId means the ordinary module-owned statistic.
         ObjId owner = kInvalidObjId;
+        // What the series writes at the run's start and end, which is NOT a sample: it is not in
+        // `samples`, op_stat_read does not see it and no statwire fires for it. A local or
+        // object-attached statistic opens with one row carrying "no value", a global one opens
+        // with nothing. Set by stat_reg/stat_obj_reg from the scope, so a model cannot get it
+        // wrong (results/series_bounds.hpp has the measurement).
+        results::SeriesBounds bounds{};
         std::vector<Sample> samples;
         double last = 0;
         bool written = false;
@@ -499,6 +517,8 @@ private:
     std::atomic<std::int64_t> end_ps_{SimTime::max().ps()};
     bool started_ = false;
     bool finished_ = false;
+    // The instant the run began, which is where every object-attached statistic's series opens.
+    SimTime run_start_{};
 };
 
 }  // namespace netlab::process

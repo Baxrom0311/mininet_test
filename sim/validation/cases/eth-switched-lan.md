@@ -118,8 +118,13 @@ scenario **neither side ever writes it**, and that is measured rather than assum
   (`sim/docs/validation.md` section 12) - but a summary cannot tell "never written" from "one
   sample of 0 at t = 0". The series export of the same vector settles it: `Number of values 2`,
   which is one `Undefined` row at t = 0 and the `Vector end` terminator, i.e. **zero samples**.
-  Our own run directory simply holds no vector for it. A comparison would be a confident `0` on
-  one side against an `error` on the other;
+  Our own run directory held no vector for it at all until 2026-12-12; since the opening row landed
+  (`sim/docs/validation.md` section 22) it holds **exactly one row, at t = 0, carrying no value**,
+  which is the same shape their series has minus the converter's terminator. Both sides therefore
+  now say "registered, never written" in the same way. It does not make the statistic comparable:
+  no reduction turns a no-value row into a sample, so `mean`, `min`, `max`, `last` and
+  `time-average` of our vector are still errors and `sum` and `count` are still the legitimate zero
+  of an empty window, while `build_reference` still refuses the reference's empty summary by name;
 * and the reason it is never written is structural, not accidental. Reading the reference's relay
   and ours side by side: a frame is counted as filtered when it arrives on a port whose
   spanning-tree state is **Blocking, Learning, Listening or Disabled**, or when it is rejected by

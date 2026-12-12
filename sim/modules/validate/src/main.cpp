@@ -398,7 +398,11 @@ int cmd_run_stats(const CaseCatalogue& cat, const std::vector<std::string>& args
             vec->for_each([&](std::int64_t t_ps, double value) {
                 samples.push_back(Sample{netlab::SimTime::from_ps(t_ps), value});
             });
-        std::printf("  %-28s %-46s %6zu samples", v.owner.c_str(), v.name.c_str(), samples.size());
+        // ROWS, not samples: an object-attached statistic's series opens with one row at the run's
+        // start carrying no value, and that row is not a sample - `reduce` drops it, as the
+        // reference's parser drops its `Undefined` (netlab/results/series_bounds.hpp). The
+        // reductions printed below are over the samples; this count is over the file.
+        std::printf("  %-28s %-46s %6zu rows   ", v.owner.c_str(), v.name.c_str(), samples.size());
         if (!samples.empty())
             std::printf("  t [%.12g, %.12g] s", samples.front().time.seconds(), samples.back().time.seconds());
         std::printf("\n");

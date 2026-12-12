@@ -304,8 +304,12 @@ The series were compared in shape, not only in their reductions:
   at the same instants;
 * the link's `throughput` does **not** have the same shape - see issue N-V1 - and the capture is
   what measured that;
-* the reference's local vectors each begin with one row at `t = 0` (0 for a rate, `Undefined` for
-  a delay) and end with a `Vector end` terminator at `t = duration`; the declared
-  `Number of values` counts both, which is why a 10000-packet run declares 20002 values for a
-  rate. The harness's export parser already knew this from earlier cases and the counts above are
-  after it has dropped them.
+* the reference's local vectors each begin with one row at `t = 0` (0 for a *link channel's* rate,
+  `Undefined` for a delay and for every statistic a model writes) and end with a `Vector end`
+  terminator at `t = duration`; the declared `Number of values` counts both, which is why a
+  10000-packet run declares 20002 values for a rate. The harness's export parser already knew this
+  from earlier cases and the counts above are after it has dropped them. **Since 2026-12-12 our
+  side writes that opening row too** - the rule was measured and implemented, `sim/docs/validation.md`
+  section 22 - so our rate vector is 20001 rows against their 20002, the one remaining row being the
+  converter's terminator, which is not a sample. No number in the table above moved: the window is
+  `[10.005, 100.005)` and the row is at `t = 0`.

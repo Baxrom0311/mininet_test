@@ -385,7 +385,11 @@ TEST_CASE("a real run: saved first, watched from the timer, and its results open
     // `show_first_series` loaded one, and its numbers are there.
     const auto& series = h.editor().results()->series();
     CHECK(series.total > 0);
-    CHECK(h.editor().results()->summary().count == series.samples.size());
+    // One row more than samples: an object-attached statistic opens its series with a row at the
+    // run's start carrying no value, which is not a sample (netlab/results/series_bounds.hpp). The
+    // table shows every row; the five numbers are over the samples.
+    CHECK(h.editor().results()->summary().count + 1 == series.samples.size());
+    CHECK(h.editor().results()->plot()->no_value() == 1);
     CHECK(h.editor().results()->summary().known);
 
     SECTION("and the next run is suggested a different directory, so this one survives") {

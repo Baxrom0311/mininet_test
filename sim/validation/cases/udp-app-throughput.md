@@ -225,9 +225,11 @@ eight node probes, so the reference writes no data for them at all and there is 
 against. On our side they are **not** empty, which is worth stating precisely because the obvious
 assumption is wrong: MEASURED (`run-stats --seed 17001`), `client.udp UDP.Traffic Received
 (Bytes/Sec)` and `(Packets/Sec)` carry four samples each, all between t = 0.50077728 s and
-0.50079728 s - the CONNECT and the called party's single reverse frame. They have no sample inside
-`[10.005, 100.005)`, so comparing them would be an empty-window refusal rather than a 0-vs-0
-agreement. Comparing the reverse direction properly needs the reverse stream switched on, which is
+0.50079728 s - the CONNECT and the called party's single reverse frame. (Since 2026-12-12 each is
+five ROWS: every object-attached statistic opens its series with one row at `t = 0` carrying no
+value, which `run-stats` counts and `reduce` does not - `sim/docs/validation.md` section 22. The
+four samples are unchanged.) They have no sample inside `[10.005, 100.005)`, so comparing them would
+be an empty-window refusal rather than a 0-vs-0 agreement. Comparing the reverse direction properly needs the reverse stream switched on, which is
 a different case for the reason in "Why one direction and not two".
 
 ### The bands, sized before the comparison was looked at

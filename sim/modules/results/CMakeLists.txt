@@ -20,6 +20,7 @@ add_executable(netlab_results_tests
   tests/test_aggregate.cpp
   tests/test_cli.cpp
   tests/test_throughput.cpp
+  tests/test_series_bounds.cpp
   tests/test_adversarial.cpp)
 add_dependencies(netlab_results_tests results_dump)
 target_compile_definitions(netlab_results_tests PRIVATE RESULTS_DUMP_PATH="$<TARGET_FILE:results_dump>")

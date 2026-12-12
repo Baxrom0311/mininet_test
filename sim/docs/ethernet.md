@@ -551,6 +551,17 @@ MAC vectors is this pair, except for `s1.mac`, whose +9503 is 9501 received fram
 of E-V7 plus this pair - so the two issues together account for every row of difference in the
 capture, with nothing left over.)
 
+**The opening row is now ours too (2026-12-12).** The sentence above - "the one `Undefined` row at
+t = 0 that five of their six vectors carry and ours never does" - was the other half of this family,
+and it was left open on purpose because one capture could not settle the rule. It was measured on
+2026-12-12 and implemented; `sim/docs/validation.md` section 22 has the rule, the evidence (840
+staged vectors, 740 attached, every one of them opening at `t = 0`, and 100 global, none of them) and
+the mechanism. The five vectors above that are a MAC's or a bridge's own local statistic now open
+with one row at `t = 0` carrying no value, and the sixth, `(global) Ethernet.Delay (sec)`, still
+opens with nothing - which is the half of the rule that is as much a decision as the other. On the
+counts in the table that is +1 row on each of the five and +0 on the global one, none of them a
+sample and none of them inside the half-open window.
+
 **Why it is inert here.** Our measurement window is half-open at the top
 (`sim/docs/validation.md` section 1), so a row at exactly `duration` is excluded, and the in-window
 row counts then agree exactly on five of the six: 36000/36000, 18000/18000, 18000/18000,
