@@ -26,12 +26,18 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPainter>
+#include <unistd.h>
+
+#include <cstdlib>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "netlab/ui/fsm_commands.hpp"
@@ -224,6 +230,47 @@ TEST_CASE("one repaint does not grow with the length of a condition", "[process]
     // that field holds the user's code and may not be truncated, or the truncation would be
     // committed back. It is linear and it is a one-off; section 8.6 says so and section 11 keeps
     // it as an open item.
+}
+
+TEST_CASE("a 2 MB condition really is a file this product writes and reads",
+          "[process][review]") {
+    // The claim the case above rests on, measured rather than argued: nothing in the format
+    // bounds a `String`, so a state table with a 2 MB condition in it is a document the validator
+    // accepts, the writer writes and the loader brings back. If it were not, the cost would be
+    // hypothetical and `label_of` would be defending against nothing.
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() /
+        ("netlab_ui_process_review_" + std::to_string(static_cast<long long>(::getpid())));
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string path = (dir / "long_condition.nlm").string();
+    {
+        ui::Document doc{long_condition(2000000)};
+        const auto saved = doc.save_as(path);
+        REQUIRE(saved.has_value());
+    }
+    const auto size = std::filesystem::file_size(path, ec);
+    REQUIRE(!ec);
+    CHECK(size > 2000000);
+    auto opened = ui::Document::open(path);
+    REQUIRE(opened.has_value());
+    frame::FrameHost host(std::move(*opened));
+    auto* editor = new netlab::ui::proc::ProcessEditor(host);
+    editor->resize(900, 600);
+    editor->show();
+    QApplication::processEvents();
+    CHECK(editor->banner().isEmpty());
+    const auto def = ui::decode_fsm(host.model().process_models.front());
+    REQUIRE(def.has_value());
+    CHECK(def->transitions.front().condition.size() == 2000000);
+    std::printf("\n[process review, %s] a state table with a 2 MB condition: the .nlm is %lld "
+                "bytes, it opens with no complaint, and the condition comes back whole\n",
+                kBuild, static_cast<long long>(size));
+    delete editor;
+    // NETLAB_KEEP_NLM leaves the file behind, which is how section 8.5's run of the real
+    // netlab-studio against a 2 MB-condition model is reproduced: there is no other way in this
+    // tree to write one, and a hostile document nobody can regenerate is a claim and not a test.
+    if (::getenv("NETLAB_KEEP_NLM") == nullptr) std::filesystem::remove_all(dir, ec);
 }
 
 // =============================================================================================

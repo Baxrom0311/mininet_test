@@ -1,6 +1,7 @@
 # The process editor
 
-Status: built and tested, 2026-12-12, branch `sim/ui-process`. Directory `sim/ui/app/process`,
+Status: built, tested and cost-reviewed, 2026-12-12, branch `sim/ui-process` and the review on
+`sim/ui-process-review-cost`. Directory `sim/ui/app/process`,
 library `netlab_ui_process`, class `netlab::ui::proc::ProcessEditor`, tests
 `netlab_ui_process_tests` (headless, `QT_QPA_PLATFORM=offscreen`, `-DNETLAB_BUILD_UI=ON`).
 
@@ -383,11 +384,16 @@ and a quadratic cost would be 8.
   (`netlab_ui_core_tests` 38 s, `netlab_ui_process_tests` 39 s, `netlab_ui_canvas_tests` 47 s,
   `netlab_ui_frame_tests` 54 s, `netlab_ui_run_tests` 21 s).
 - **Clang 21.1.8 + ASan/UBSan**, separate build directory: the same five suites pass (process 19 s).
+  Re-run after the cost review: `netlab_ui_process_tests` 54 cases / 1149 assertions and
+  `netlab_ui_core_tests` 147 / 7119 both pass under Clang + ASan/UBSan.
 - **GCC optimised, no sanitizers**: `netlab_ui_process_tests` and `netlab_ui_core_tests` pass, and
   are where the right-hand column of 8.1 comes from.
 - **TSAN** is not applicable: nothing in this library starts a thread.
 - The whole tree in the development build: **35 of 35 `ctest` suites pass**, which is everything
-  but the two gates below.
+  but the two gates below. Re-run after the cost review: 35 of 35, 509 s wall with `-j4`.
+- The process suite was run **three times in each build** after the review, because a cost test
+  that is flaky is worse than none: 54 cases and 1149 assertions, same result each time, in the
+  development build, the optimised one and under Clang.
 - The two long validation gates (`netlab_validate_suite`,
   `netlab_validate_case_eth_coax_collisions`, about 40 minutes between them) were not re-run:
   nothing here touches a module they cover.
@@ -397,7 +403,9 @@ and a quadratic cost would be 8.
 `netlab_ui_process` is registered in `sim/ui/app/frame/CMakeLists.txt` and `main.cpp`, so
 `netlab-studio` links it: `nm -C netlab-studio` shows 198 symbols of `netlab::ui::proc`, among them
 `ProcessEditor::ProcessEditor(DocumentHost&, QWidget*)` and
-`FsmDiagram::set_machine(process::FsmDef)`.
+`FsmDiagram::set_machine(process::FsmDef)`. After the cost review there are **202**, among them
+`ProcessEditor::commit_focused_field()` and `proc::label_of(std::string const&)`, so the fixes of
+8.6 and 8.7 are in the binary and not only in the test.
 
 Opened against a real packed `.nlm` - a model built as JSON with a `fsm_version` 1 state table and
 packed with `netlab pack`, which validates it - with `QT_QPA_PLATFORM=offscreen`, the optimised
@@ -411,6 +419,15 @@ file, **refuses it by name and exits 2** -
 netlab-studio: /.../notes.txt could not be opened: not an .nlm file (missing identifier)
 ```
 
+The cost review repeated the whole of that against the **hostile** document of 8.6 rather than an
+ordinary one: a model whose state table carries a 2 MB condition, written through
+`ui::Document::save_as` by `test_process_review_cost.cpp` with `NETLAB_KEEP_NLM=1` set, which is a
+**2 003 880-byte `.nlm`** that the validator accepts and the loader brings back whole. The
+optimised `netlab-studio` opens it with nothing on stdout and nothing on stderr but the offscreen
+plugin's `propagateSizeHints` note, and stays up until it is killed; given the text file instead it
+still refuses it by name and exits 2. Before 8.6's fix that same file made every repaint cost
+201 ms.
+
 And because a manual run only shows that nothing complained, the same path is driven inside the
 suite: `test_process_robustness.cpp` saves a document to a real `.nlm`, opens it with
 `ui::Document::open`, builds a `ProcessEditor` on it and asserts the machine that is drawn - three
@@ -420,7 +437,7 @@ the result back out of the reopened document.
 
 ### 8.6 The cost review: three dimensions section 8.1 to 8.3 did not grow
 
-An independent cost review (`test_process_review_cost.cpp`, 8 cases, 160 assertions) grew the
+An independent cost review (`test_process_review_cost.cpp`, 9 cases, 167 assertions) grew the
 dimensions the figures above hold fixed. The machines of 8.1 to 8.3 have **four transitions out of
 each state**, **conditions of two characters** and - because every condition is named and every
 state has a transition out - **no warnings at all**, so three real costs in this editor were
@@ -431,23 +448,29 @@ time), both columns GCC 15.2, the left unoptimised with ASan and UBSan and the r
 
 | | development, before | development, after | optimised, before | optimised, after |
 |---|---|---|---|---|
-| one repaint of 201 states, **no warnings** | 41.0 ms | 40.9 ms | 13.0 ms | 13.9 ms |
-| the same picture with **8000 warnings** | **125.5 ms** | **31.5 ms** | 14.8 ms | 13.9 ms |
-| one repaint, one **2 MB condition** on screen | **422.7 ms** | **1.1 ms** | **198.2 ms** | **0.33 ms** |
-| selecting that transition | 5251 ms | 346 ms | 372 ms | 170 ms |
+| one repaint of 201 states, **no warnings** | 23.8 ms | 32.8 ms | 13.3 ms | 13.0 ms |
+| the same picture with **8000 warnings** | **125.8 ms** (x5.3) | **32.9 ms** (x1.00) | 15.2 ms (x1.14) | 13.2 ms (x1.01) |
+| one repaint, one **2 MB condition** on screen | **333.3 ms** | **1.1 ms** | **200.7 ms** | **0.50 ms** |
+| selecting that transition | **4458 ms** | 264 ms | **3612 ms** | 158 ms |
+| the order row that transition makes | 2 000 012 characters | 315 | 2 000 012 | 315 |
+
+The two "no warnings" numbers in the development build are the same measurement nine milliseconds
+apart: this machine was building two other configurations at the time, and a figure from it is
+worth no more than its first two digits. That is exactly why the test asserts a RATIO
+within one run and prints the absolute numbers rather than gating on them.
 
 **The warning scan.** Each painted state asked whether it had a warning, and asking was a scan of
 the warning list: one repaint cost *states on screen* times *warnings*, and both of those grow with
 the document. A machine whose every state has no transition out of it has one warning per state; a
 thousand dead transitions out of one state are a thousand warnings, which section 8.3 already knew
 about from the other side when it capped the warning LIST at 200 rows - the list is capped, the
-vector behind it is not. The repaint of 201 states went from 41 ms to 125 ms as the warning count
-went from 0 to 8000 **with the picture unchanged**: the eight thousand extra transitions name a
-state that is not there, so not one of them is drawn. `FsmDiagram` now keeps the warned names in a
-`std::set` built once per machine. The test asserts the ratio stays under 2 and fails at 4.0
+vector behind it is not. The repaint of 201 states went from 23.8 ms to 125.8 ms as the warning
+count went from 0 to 8000 **with the picture unchanged**: the eight thousand extra transitions name
+a state that is not there, so not one of them is drawn. `FsmDiagram` now keeps the warned names in
+a `std::set` built once per machine. The test asserts the ratio stays under 2 and fails at 5.3
 without the fix in the development build, which is the build `ctest` runs; optimised the same scan
-was x1.14 at this size, because the comparison is cheap there and the product would need a
-thousand-fold machine to dominate a real repaint.
+was x1.14 at this size, because a `std::string` comparison that differs in length is nearly free
+there and the product would need a far larger machine to dominate a real repaint.
 
 **The unbounded string.** `model::check_text` asks of a `String` value only that it is valid UTF-8.
 The 256-byte limit is `check_name`, and it does not apply to anything inside a process model's
@@ -456,16 +479,18 @@ each be megabytes long, and a 2 MB condition is a 2 MB file that `netlab pack` a
 this editor turned one of those into something to LOOK at handed Qt the whole string - the text
 beside a curve (which is then elided to 216 pixels), the name inside a circle, a row of the
 evaluation-order list, the note under the condition field, the sentences in the warning list, the
-status line. The text layout of a 2 MB string cost **423 ms in every repaint** in the development
-build and 198 ms optimised, which is a diagram that cannot be scrolled, and the order list made
-selecting that transition cost five seconds. `label_text.hpp` is the fix: `label_of` cuts a
+status line. The text layout of a 2 MB string cost **333 ms in every repaint** in the
+development build and 201 ms optimised, which is a diagram that cannot be scrolled, and the order
+list - which put the whole two million characters into one `QListWidgetItem` - made selecting that
+transition cost **4.5 seconds and 3.6 seconds**. `label_text.hpp` is the fix: `label_of` cuts a
 document string to 300 bytes at a UTF-8 boundary before it becomes a label, and the repaint is now
-flat in the length (1.1 ms and 0.33 ms at 2 MB, the same as at a hundred bytes). It is deliberately
+flat in the length (1.1 ms and 0.50 ms at 2 MB, the same as at a hundred bytes). It is deliberately
 **not** used for `CodeEdit` or the state's name field: those two are what the user edits, their
 contents are compared against the document to decide whether an edit happened, and a truncated
 value loaded into them would be committed back as the truncation - a cost defect turned into data
 loss. So selecting a transition with a 2 MB condition still costs what loading 2 MB into a
-`QPlainTextEdit` costs, 346 ms and 170 ms; it is linear, it is a one-off, and it is item 12 of
+`QPlainTextEdit` costs, 264 ms and 158 ms - a seventeenth and a twenty-third of what it was; it is
+linear in the length, it is a one-off rather than a per-frame cost, and it is item 12 of
 section 11.
 
 **The fan-out of one state.** One state's evaluation-order list has one row per transition out of
@@ -475,25 +500,34 @@ able to reach row 1500 to move it - and the cost is linear and recorded rather t
 
 | a hub with N transitions out of it | development | optimised |
 |---|---|---|
-| 125 | +2.98 ms for the order list (0.024 ms a row) | +0.68 ms (0.0054 ms a row) |
-| 500 | +6.75 ms (0.014 ms a row) | +2.45 ms (0.0049 ms a row) |
-| 1000 | +13.3 ms (0.013 ms a row) | +4.97 ms (0.0050 ms a row) |
+| 125 | +1.81 ms for the order list (0.014 ms a row) | +0.61 ms (0.0049 ms a row) |
+| 250 | +3.19 ms (0.013 ms a row) | +1.19 ms (0.0048 ms a row) |
+| 500 | +5.64 ms (0.011 ms a row) | +2.24 ms (0.0045 ms a row) |
+| 1000 | under the noise of a 96 ms notification | +4.66 ms (0.0047 ms a row) |
+
+Flat per row in both columns, so the list is linear and not quadratic in the fan-out; the
+development column stops being able to see it at a thousand rows because the notification it is a
+part of costs 96 ms by then, which is the figure of 8.2 and not this one.
 
 **Three dimensions that are NOT a cost here, measured rather than argued:**
 
 - **the size of the model schema**, which is how the frame's attribute sheet got away with being
   quadratic and which this editor touches because it reports a selected state to the shared
-  inspector: one click on a state costs 8.83 ms with no attribute definitions and 7.27 ms with five
-  thousand (2.34 ms and 2.24 ms optimised). `AttributeInspector::target_defs` answers for a node
-  and a link and for nothing else, so a `Selection::Kind::State` reaches no schema at all;
-- **the number of process models in the document**: 0.21 ms a notification at 50 and 0.51 ms at
-  800 (0.006 ms and 0.036 ms optimised). The chooser's rows are refilled only when the names have
+  inspector: one click on a state costs 5.06 ms with no attribute definitions and 5.34 ms with five
+  thousand (2.20 ms and 2.10 ms optimised). `AttributeInspector::target_defs` answers for a node
+  and a link and for nothing else, so a `Selection::Kind::State` reaches no schema at all - which
+  is also why the shared inspector shows a selected state nothing, and that is section 11 item 4's
+  problem rather than this one's;
+- **the number of process models in the document**: 0.21 ms a notification at 50 and 0.50 ms at
+  800 (0.005 ms and 0.038 ms optimised). The chooser's rows are refilled only when the names have
   really changed, which is the shape the run editor's review priced at 638 ms;
 - **a long session**, 100 rounds of two edits, an undo, a redo, a **reload** and a repaint on a
   401-state machine - the path that leaked 2.57 GB and 80 000 combo boxes in the run editor:
-  resident set size unchanged (-8 MB development, +0 KiB optimised), the editor's child widgets
-  **75 before and 75 after**, and the undo history empty because the reload discards it. Nothing
-  in this editor is created per edit.
+  resident set size does not grow (**+0 KiB exactly** optimised; the development build ends between
+  13 and 140 MB BELOW where it started, which is ASan's allocator giving pages back and is why the
+  optimised column is the one to read), the editor's child widgets **75 before and 75 after**, and
+  the undo history empty because the reload discards it. Nothing in this editor is created per
+  edit, and the widget count is what asserts it.
 
 Nothing here is unbounded by recursion. The breadth-first layout is iterative, the forced-loop
 detection carries its own `path` vector rather than recursing, the codec reads a flat compound, and
@@ -540,7 +574,8 @@ handles them in `keyPressEvent` - so they only ever reach the widget with the fo
 ## 9. The tests
 
 `netlab_ui_process_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
-first widget), `QT_QPA_PLATFORM=offscreen`. **45 test cases, 982 assertions.** Plus 13 cases in
+first widget), `QT_QPA_PLATFORM=offscreen`. **54 test cases, 1149 assertions** - 45 and 982 as
+built, plus the cost review's 9 and 167. Plus 13 cases in
 `netlab_ui_core_tests` for the layout, the order arithmetic, the warnings and the two new commands,
 which took that suite from 134 cases and 6892 assertions to 147 and 7119 (measured by
 building it without the new file and with it).
@@ -573,10 +608,19 @@ connection was ever made.
   model vanishing under the editor, through a `DocumentHost` of the test's own; a name longer than
   the format carries; the selected transition's index being checked against what it pointed at; the
   real `.nlm` round trip of 8.5; and fifty edits with fifty undos.
-- `test_process_cost.cpp` - section 8's figures, plus two cases that assert a shape: the cost per
-  state over an eight-fold range, and one edit being one rebuild.
+- `test_process_cost.cpp` - sections 8.1 to 8.3's figures, plus two cases that assert a shape: the
+  cost per state over an eight-fold range, and one edit being one rebuild.
+- `test_process_review_cost.cpp` - section 8.6 and 8.7, the cost review: one repaint against the
+  number of warnings with the picture held still, one repaint and one selection against the length
+  of one condition, typing and then an edit that did not come from a click, the `New state`
+  shortcut while another tab is current (with the positive control beside it), twelve keys the
+  sheet does not handle, the fan-out of one state, the size of the model schema, the number of
+  process models, and a hundred sessions with a reload in each. `type_code_no_commit` in the
+  fixture types with real keys and deliberately does NOT commit, which is the state a user is in
+  while they are still typing and the state in which the editor used to lose their work.
 
-**Five defects, each found by a test that fails without the fix:**
+**Eight defects, each found by a test that fails without the fix** - five as built, and three from
+the cost review (the last three rows; section 8.6 and 8.7 have their figures):
 
 | what was wrong | what found it |
 |---|---|
@@ -585,6 +629,9 @@ connection was ever made.
 | the hit radius was divided by the zoom, copied from the canvas - but a state here is drawn in MODEL units and grows with the zoom, so the target was a quarter of the circle at 2x | `test_process_gestures.cpp`, "the hit target is the same number of pixels at every zoom" |
 | a new document that happens to use the same state names opened with its own state **selected and its code in the panel**, because `set_machine` keeps a selection whose name still resolves; the frame drops the EDITOR's selection on a reload, and the diagram's has to go too | `test_process_robustness.cpp`, "a document replaced by a different one that uses the same names" |
 | a drag whose source state was deleted from another view was abandoned **silently** | `test_process_gestures.cpp`, "a transition whose source state is deleted mid-gesture is abandoned" |
+| one repaint asked each painted state whether it had a warning by **scanning the warning list**, so a repaint cost states-on-screen times warnings and both of those grow with the document: 23.8 ms to 125.8 ms at 8000 warnings with the picture unchanged | `test_process_review_cost.cpp`, "one repaint does not grow with the number of warnings" (ratio 5.3, bound 2) |
+| a document string of unbounded length - **nothing in the format bounds a `String`** - was handed to Qt whole wherever it became a label, so one 2 MB condition cost **333 ms in every repaint** and 4.5 s to select | `test_process_review_cost.cpp`, "one repaint does not grow with the length of a condition" |
+| **`Insert` pressed while typing in a code field threw the typing away**: a shortcut and a menu entry do not move the focus, so nothing committed the field, and the panel was refilled from the document over the top of it | `test_process_review_cost.cpp`, "an edit that did not come from a click keeps what the user typed" |
 
 And one in the test harness itself, which is worth recording because it is the kind that makes a
 suite worthless: `click_button` sent a press at the centre of a button that had just been shown and
@@ -649,3 +696,27 @@ written against them asserts, for a path this editor cannot reach. It is item 7 
 10. **The states' positions are not searchable**: there is no "find the state called ..." for a
     machine too large to look at, and on a 2000-state machine that is the first thing a user would
     ask for.
+11. **The evaluation-order list is not capped** the way the warning list is, and that is on
+    purpose: the order IS the program, so a user has to be able to reach row 1500 in order to move
+    it. The cost is linear and measured - 0.0047 ms a row optimised, 0.013 ms in the development
+    build, so about 5 ms a notification for a thousand transitions out of one state (8.6). A list
+    that loaded its rows as the user scrolled would remove it, and that is a model rather than a
+    cap.
+12. **A code field still costs what its contents cost.** `label_of` keeps a document string of
+    unbounded length out of every LABEL, but `CodeEdit` and the state's name field must hold the
+    real value - their contents are compared against the document to decide whether an edit
+    happened, so a truncation loaded there would be committed back as the truncation. Selecting a
+    transition whose condition is 2 MB therefore costs 264 ms in the development build and 158 ms
+    optimised, linear in the length, and a 20 MB condition would cost ten times that. The way out
+    is the banner this editor already has for a state table it cannot read: refuse to LOAD a value
+    past some size, say so by name, and disable the field, so that nothing can overwrite it
+    either. It is a deliberate decision about what the editor claims to be able to edit and it
+    should be made as one, with the threshold argued rather than guessed.
+13. **Nothing defends the editor's shortcuts except the frame hiding its menu.** `Insert` is a
+    `Qt::WindowShortcut` on an action that stays enabled while the editor's tab is not current, and
+    the only reason it does not fire there is `MainWindow::add_editor`'s
+    `menuAction()->setVisible(false)` (8.7, asserted both ways). It holds today and the test will
+    say so if it stops holding, but the robust form is `Qt::WidgetWithChildrenShortcut` with the
+    action added to the editor widget, which would make every editor's shortcuts scoped by
+    construction rather than by one line in the frame. That is a change to the frame's contract for
+    all three editors and belongs to the frame.
