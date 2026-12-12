@@ -449,13 +449,26 @@ What the fix is worth, measured the same day on the same seed (1415) of the same
 weak one: the case compares `sum` and `sum-per-time` precisely BECAUSE those two were invariant
 under this defect, so a fix that changed them would have been a fix that broke something.
 
-**The two rows still missing, and they are not this issue.** 20000 against the reference's 20002:
-one sample at `t = 0` with value 0, and one terminator row at `t = duration`. Those belong to the
-same family as issue E-V8 in `sim/docs/ethernet.md` - what a statistic writes at the very start
-and the very end of a run - and they affect every statistic this module registers, not only
-throughput. Fixing them here alone would be guessing at a rule; it wants the measurement E-V8's
-fix was given. Until then every comparison this project makes uses a half-open window that
-excludes both instants, so neither row is inside a compared number.
+**The row still missing, and it is not this issue.** 20000 against the reference's 20002 was
+written up here as two missing rows, "one sample at `t = 0` with value 0, and one terminator row at
+`t = duration`". **Measured 2026-12-12** (`sim/docs/validation.md` section 21, which is the rule
+this was waiting for): it is **one** row, not two. The terminator is the converter's own
+end-of-vector marker and is not a sample at all, so our writer is short of exactly the vector's
+*opening* row:
+
+> every vector of a statistic attached to an OBJECT - a module's local statistic, or a link
+> channel's kernel statistic - opens with exactly one row at `t = 0`, carrying the statistic's
+> value then or the word `Undefined` when it has none; a GLOBAL statistic's vector has no opening
+> row.
+
+For a link direction's `throughput` and `utilization` that opening value is **0**, because an idle
+link has a defined throughput and utilization. For the same link channel's `queuing delay (sec)` it
+is `Undefined`, because an idle link has no queuing delay - which is how the rule was corrected: the
+prediction that said "kernel statistic, therefore 0" was wrong about exactly that statistic. The
+same rule covers every statistic this module registers, and `Undefined` is what it owes for each
+one that has no value at `t = 0`. Until a writer emits the opening row, every comparison this
+project makes uses a half-open window above a non-zero warm-up, so neither the opening row nor the
+terminator is inside a compared number.
 
 ### Issue N-V2 (open, OURS): `point-to-point.queuing delay (sec)` is the waiting time for us and the waiting time plus the service time for them
 
@@ -473,8 +486,66 @@ term.
 
 The case does not compare this statistic, because comparing two different definitions is not a
 comparison; it collects it (probe `l1_qdl_fwd` in the reference scenario) so that the measurement
-above is reproducible. Deciding which definition we keep needs a second measurement at a loaded
-operating point, which this case's parameters deliberately do not reach.
+above is reproducible.
+
+#### Settled at a loaded operating point (measured 2026-12-12)
+
+A constant arrival process with a constant service time never queues, whatever the utilisation is,
+so the case's own parameters cannot reach the point where the two definitions separate and neither
+can any run of that scenario. The measurement was taken on the SAME scenario with two attributes
+changed - `~/netlab-oracles/opnet/ema/src/nlptpq.em.c`, generated from the case's own
+`nlptp.em.c` by `mk_nlptpq.py` so the two cannot drift apart:
+
+| parameter | value |
+|---|---|
+| link data rate | 1 Mbit/s, propagation delay 2 ms (the case's own) |
+| `Packet Size` | `uniform_int (400,1600)` bits - RANDOM, so that "the transmission time of this packet" and "of the one ahead of it" are different numbers and can be told apart |
+| `Packet Interarrival Time` | `exponential (0.00125)` s - Poisson, so the queue is occupied |
+| source start / run length | 1.0 s / 20.005 s; seeds 1415 and 9265 |
+
+Realised operating point, from the exports themselves: offered 794 and 806 packets/s of mean size
+996.6 and 998.5 bits, **link utilisation 0.7913 and 0.8047**, mean number of packets waiting 1.66
+and 1.83, peak 16 on both seeds. The queue is genuinely occupied: the reconstructed waiting time
+runs from 0 to 14.96 ms with a mean of 2.09 ms.
+
+**The answer, packet by packet over all 30 406 transmitted packets of the two runs:**
+
+| claim | worst deviation over every packet |
+|---|---|
+| their sample = waiting time + **this packet's own** transmission time | **1.8e-15 s** (double rounding) |
+| their sample = waiting time + the **previous** packet's transmission time | 1.24e-3 s |
+| their sample = waiting time alone (our definition) | 1.60e-3 s |
+| their sample is written at the instant this packet's **last bit** leaves | **0 s, exactly** |
+| their end-to-end delay = their sample + the propagation delay | 1.1e-15 s |
+
+So: **yes**, their `point-to-point.queuing delay (sec)` is the waiting time plus the service time,
+packet by packet and not merely on average; the service term is the transmission time of **that**
+packet, not of the one ahead of it; and the sample is written at the instant the packet's last bit
+leaves the transmitter, which is the same statement read off the clock instead of off the value.
+The difference from ours is therefore the whole service term and not a constant: over seed 1415 it
+is 0.000997 s on average (the mean service time), 0.0004 s at its smallest (the 400-bit packet)
+and 0.0016 s at its largest.
+
+The definition is pinned by four numbers and not by one. The reconstruction uses the generator's
+`Traffic Sent (bits/sec)` impulses for each packet's arrival instant and size, the link's
+`utilization` level for its transmission start and end, the link's `throughput (bits/sec)` for the
+size the link saw (identical to the generator's on all 30 406 packets), and the sink's
+`End-to-End Delay (seconds)` for the delivery - and the end-to-end delay minus their queuing delay
+is the propagation delay to 1.1e-15 s on every packet, which no other reading of the statistic
+would give. The reference registers **no** `queue size` statistic on a point-to-point link channel
+in this release - every candidate spelling is refused by name with "Statistic name ... is invalid
+for specified object" - so the occupancy above is reconstructed from the arrival and transmission
+instants rather than read.
+
+Scripts, outside this repository with the reference tooling:
+`~/netlab-oracles/opnet/ema/ev8-batch-a.sh` (the run), `nv2-reconcile.py` (the packet-by-packet
+reconciliation) and `nv2-queue.py` (the operating point).
+
+**What is still a decision and not a measurement:** which definition we keep. The measurement says
+what theirs is; it does not say that ours is wrong, only that the two are different quantities with
+the same name. A 1:1 rebuild argues for theirs, and the change is one line of where the sample is
+taken - but it is a model change, it belongs with a case that compares the statistic, and no case
+does yet.
 
 ## 9. Known limitations / deviations
 * Radio `closure` default is planar range based; OPNET's default uses Earth-curvature
