@@ -6,6 +6,8 @@ add_library(netlab_ui_core
   src/document.cpp
   src/fsm_codec.cpp
   src/fsm_commands.cpp
+  src/fsm_layout.cpp
+  src/node_layout.cpp
   src/node_model_commands.cpp
   src/packet_commands.cpp
   src/palette.cpp
@@ -23,8 +25,10 @@ add_executable(netlab_ui_core_tests
   tests/test_document.cpp
   tests/test_fsm_codec.cpp
   tests/test_fsm_commands.cpp
+  tests/test_fsm_layout.cpp
   tests/test_hostile.cpp
   tests/test_lifetime.cpp
+  tests/test_node_layout.cpp
   tests/test_node_model_commands.cpp
   tests/test_packet_commands.cpp
   tests/test_palette.cpp

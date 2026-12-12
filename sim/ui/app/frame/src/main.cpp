@@ -12,6 +12,9 @@
 #include "netlab/ui/frame/host.hpp"
 #include "netlab/ui/frame/main_window.hpp"
 #include "netlab/ui/frame/outline.hpp"
+#include "netlab/ui/node/node_editor.hpp"
+#include "netlab/ui/node/packet_format_editor.hpp"
+#include "netlab/ui/process/process_editor.hpp"
 #include "netlab/ui/run/document_file.hpp"
 #include "netlab/ui/run/run_editor.hpp"
 
@@ -35,6 +38,14 @@ int main(int argc, char** argv) {
     // The project canvas first, because it is the editor a user works in; the outline beside it.
     window.add_editor(new netlab::ui::canvas::CanvasEditor(host));
     window.add_editor(new netlab::ui::frame::OutlineEditor(host));
+    // What is INSIDE one node, and the shape of the packets that travel between them. They sit
+    // next to the canvas because that is the product's central workflow: build a node out of
+    // modules, give a module a process model, define the packet it sends.
+    window.add_editor(new netlab::ui::node::NodeEditor(host));
+    window.add_editor(new netlab::ui::node::PacketFormatEditor(host));
+    // The process editor: a process model's state machine. It needs nothing but the host - no
+    // file, no path - because a machine lives inside the document.
+    window.add_editor(new netlab::ui::proc::ProcessEditor(host));
 
     // The run editor needs the three things about the document's FILE that `DocumentHost`
     // deliberately does not say, and this is where they come from: the document for the first

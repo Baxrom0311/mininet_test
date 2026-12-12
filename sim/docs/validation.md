@@ -638,6 +638,20 @@ of text per seed for numbers the summary gives as one row each. Two consequences
   exactly, because its window ends before the vector does. **Open item**: a `sum` reduction wants
   the series route, or a window that stops short of the run's end.
 
+  **CLOSED for the marker, 2026-12-11/12, and the "cannot say" above was wrong.** The two exports
+  compared in that sentence are exactly what makes it decidable: a row whose `Max Time` *equals*
+  the run's `-duration` has counted the marker, a row whose `Max Time` stops short has not.
+  `header_value()` now subtracts it on that test, which needs the run's `-duration` - so
+  `nl_stage_header` records it as `#@duration` and a staging file written before that record falls
+  back to the old arithmetic rather than guessing. `eth-coax-collisions` was re-captured for the
+  record (its case notes, section 12): the correction moved exactly its six `sum` keys, by one mean
+  sample each, no `mean` key by anything, and no verdict. Verified against the series of the same
+  run on all ten keys, where `Sample Mean x (# elements - 1)` is the sum of the rows the clip kept,
+  exactly. What stays open is the **other** bias of these two, the pre-window sample the lower clip
+  keeps: its value is inside every number and nothing in a summary export can take it out. Section
+  21 has the measurement, including the detail that the clip keeps exactly one row at the `Min
+  Time` instant even when several share it.
+
 And one trap that cost half an hour: **`op_cvov -m <name>` can export nothing at all, silently.**
 The same result container copied under four names converted for `NLCOL-load2-s1` and for
 `NLCOLt1`, and produced no file, no message and exit status 0 for `NLCOL-t1` and `NLCOL-tt`. The
@@ -1465,6 +1479,10 @@ version of the parser rejected a valid export):
   sample. Anything after it is a parse error with a line number.
 * a bucket that received no data in its interval carries `<time><TAB>Undefined`. It is not a sample
   of value 0 either, and reducing it as one would move every mean towards zero.
+* an `Undefined` row is **not only** a bucketing artifact, and reading it as one is what left the
+  E-V8 family open for two days: in an unbucketed `capture mode "normal"` vector the single
+  `Undefined` row at `t = 0` is the vector's *opening* row, written for every statistic attached to
+  an object whether anything ever writes it or not. Section 21 is the measurement and the rule.
 * the declared `Number of values` counts **all three** kinds of row together. The measured example:
   41 defined buckets + 59 undefined + 1 terminator = 101, which is what the parser's declared-count
   check now verifies.
@@ -3343,11 +3361,148 @@ different experiment - a direct test of the sampler, which is the one that was a
 honest statement is that the case bounds the difference between the two sources' size distributions
 at about 0.3 % and does not resolve anything finer.
 
+---
+
+## 21. What a vector carries at its two ends (measured 2026-12-12)
+
+Three separate issues had each found one row too many on the reference side and none of them could
+say why: `eth-switched-lan` saw one `Undefined` row at `t = 0` in five of its six vectors
+(**E-V8**, `sim/docs/ethernet.md`), `ptp-link-throughput-delay` read 20000 samples against the
+reference's 20002 (**N-V1**, `sim/docs/netmodel.md`), and the first explanation offered for the
+second one - that the instant `t = duration` carries the `Vector end` terminator and so cannot also
+carry a sample - was disproved by the first and withdrawn. They are one question, it affects every
+statistic this project registers in every module, and this section settles it by measurement.
+
+Everything here is from `-vector_data` SERIES exports with `capture mode "normal"`, read block by
+block: the summary form cannot answer the question because it reports one row per statistic. The
+capture scripts are `~/netlab-oracles/opnet/ema/ev8-batch-a.sh` and the probe-list program
+`nlev8.em.c` beside it; the prediction this section was judged against was written down first, in
+`~/netlab-oracles/opnet/ema/ev8-predictions-2026-12-12.md`, before the batch was submitted.
+
+### The rule
+
+> **Every vector of a statistic attached to an OBJECT - a module's local statistic, or a link
+> channel's kernel statistic - opens with exactly one row at `t = 0`, carrying the statistic's
+> value at that instant or the word `Undefined` when it has none; a GLOBAL statistic's vector has
+> no opening row. Rows at `t = duration` are a different matter entirely: they appear only where
+> the owning model writes at that instant.**
+
+Two corollaries, both measured below:
+
+* the opening row is written whether or not the writer ever writes again. A statistic that is
+  registered and never written is a vector of exactly **two** rows - `0  Undefined` and the
+  terminator - and a summary export of the same vector is a row with every column empty, which is
+  the third of the three "never written" shapes section 12 lists. So that shape does *not* mean the
+  vector is empty; it means the vector holds nothing but its opening row.
+* a reference vector of `n` real samples is `n + 2` declared elements for an object-attached
+  statistic (opening row + terminator) and `n + 1` for a global one (terminator only). Neither
+  extra row is a sample, and the series parser in `opnet_export.cpp` already counts both
+  separately - but its comment attributed the `Undefined` row to "a bucket that received no data",
+  which is true of a *bucketed* vector and is not what these rows are.
+
+### The axis, moved with nothing else moving
+
+The decisive control is a single statistic collected twice in one run of
+`NLPTP-link1` (seed 1415, `-duration 100.005`): `Traffic Sink.End-to-End Delay (seconds)` as a
+local probe on `net.r1.sink` and as a global probe, same model, same module, same converter
+invocation.
+
+| vector | declared elements | first row | real samples |
+|---|---|---|---|
+| `net.r1.sink.Traffic Sink.End-to-End Delay (seconds)` | 10002 | `0  Undefined` | 10000 |
+| `Traffic Sink.End-to-End Delay (seconds)` (global) | 10001 | `0.013  0.003` | 10000 |
+
+Confirmed again on a 6.0005 s run of `NLSW-lan4` (seed 1), where the global `Ethernet.Delay (sec)`
+vector is exactly the union of the four stations' local ones: 402 declared elements = 401 samples +
+terminator, and 401 = 100 + 101 + 100 + 100, the four local vectors' sample counts. The local ones
+each open with `0  Undefined`; the global one does not.
+
+### The table
+
+Every row below is a series export read on 2026-12-12. "kind" is what the statistic is, not how it
+is reduced.
+
+| statistic | attachment | kind | row at `t = 0` | rows at `t = duration` |
+|---|---|---|---|---|
+| `Ethernet.Delay (sec)` | global | per-packet value | none | none |
+| `Traffic Sink.End-to-End Delay (seconds)` | global | per-packet value | none | none |
+| `lan.s0.mac.Ethernet.Load (bits/sec)` | local | rate | 1, `Undefined` | 2, both 0 |
+| `lan.s0.mac.Ethernet.Traffic Received (bits/sec)` | local | rate | 1, `Undefined` | 2, both 0 |
+| `lan.s0.mac.Ethernet.Delay (sec)` | local | per-packet value | 1, `Undefined` | **none** |
+| `lan.sw.mac_1.Ethernet.Load (bits/sec)` | local | rate | 1, `Undefined`, then a real pair | 2, both 0 |
+| `lan.sw.eth_switch.Bridge.Traffic Forwarded (bits/sec)` | local | rate | 1, `Undefined` | none |
+| `lan.sw.eth_switch.Bridge.Traffic Received (bits/sec)` | local | rate | 1, `Undefined` | none |
+| `lan.sw.eth_switch.Bridge.Traffic Filtered (packets)` | local | counter, never written | 1, `Undefined`, and nothing else | none |
+| `lan.s0.mac.Ethernet.Collision Count` | local | counter, never written | 1, `Undefined`, and nothing else | none |
+| `net.s1.gen.Generator.Traffic Sent (packets/sec)` | local | rate | 1, `Undefined` | none |
+| `net.s1.sink.Traffic Sink.Traffic Received (packets/sec)` | local | rate, never written | 1, `Undefined`, and nothing else | none |
+| `net.l1 [0].point-to-point.throughput (bits/sec) -->` | link channel (kernel) | rate | 1, value **0** | none |
+| `net.l1 [0].point-to-point.throughput (bits/sec) <--` | link channel (kernel) | rate, never written | 1, value **0**, and nothing else | none |
+| `net.l1 [0].point-to-point.utilization -->` | link channel (kernel) | level | 1, value **0** | none |
+| `net.l1 [0].point-to-point.queuing delay (sec) -->` | link channel (kernel) | per-packet value | 1, **`Undefined`** | none |
+| `lan.link0 [0].point-to-point.utilization -->` | link channel (kernel) | level | 1, value **0** | none |
+| `lan.link0 [0].point-to-point.queuing delay (sec) -->` | link channel (kernel) | per-packet value | 1, **`Undefined`** | none |
+
+### The prediction, and the one it got wrong
+
+Seven predictions were written down before the confirming batch ran. Five held, one was
+untestable (the reference registers no global `Bridge.*` statistic and no `queue size` statistic on
+a point-to-point link channel at all - every candidate spelling is refused by name), and **one was
+wrong in the way that made the rule a rule**:
+
+* held: `Ethernet.Delay (sec)` local on a station MAC opens `Undefined` and has **nothing** at
+  `t = duration` - so the endsim flush of `sim/docs/ethernet.md` E-V8/E-V9 belongs to the MAC's two
+  rate groups and not to the module, which is what that fix assumed and nothing had checked;
+* held: `Bridge.Traffic Received (bits/sec)` opens `Undefined`, nothing at `t = duration`;
+* held: `Bridge.Traffic Filtered (packets)`, never written in this topology, is exactly the two
+  rows `0  Undefined` and the terminator;
+* held: a link channel's `utilization` opens with a **0**, not with `Undefined`;
+* **wrong**: the prediction said a link channel's `queuing delay (sec)` would also open with a 0,
+  on the reasoning "kernel statistic, therefore initialised". It opens with `Undefined`. So the
+  opening row's value is not decided by who owns the statistic; it is the statistic's value at
+  `t = 0`, and an idle link has a defined throughput and utilization (zero) and no defined queuing
+  delay. The rule above is the corrected one and the first draft of it was too simple.
+
+### What this means for us
+
+1. **One row, not two, is missing from our link throughput series.** N-V1 recorded 20000 against
+   20002 and called both missing rows samples. The terminator is not a sample, so the deficit is
+   the single opening row of value 0 at `t = 0`.
+2. **Every statistic we register needs an opening row**, with the value rule above, if a series of
+   ours is ever to be compared row for row with a series of theirs. Nothing compares `count` or
+   `mean` of a series across the two sides today precisely because of this, which is why no
+   shipped verdict moves when it is fixed.
+3. **No compared number changes either way**, because every measurement window is half-open at the
+   top and starts at a warm-up above 0, so neither the opening row nor anything at `t = duration`
+   is inside one. `last` and `time-average` are the reductions that would see them, and no shipped
+   case uses either on a statistic with a flush.
+
+### A clipped summary export's lower boundary, and the terminator
+
+Re-capturing `eth-coax-collisions` (section 6) gave the first chance to reconcile a window-clipped
+SUMMARY export against the unclipped SERIES of the same run, statistic by statistic. On seed 1,
+all ten of its keys:
+
+* `Max Time` is exactly the run's `-duration`, and it is the **terminator's** own instant - the
+  coax MAC writes nothing at `t = duration` (the ethernet MAC's flush is measurably not on it). So
+  the row's `Max Time == duration` test that `header_value()` uses to detect the terminator is
+  detecting the terminator and not a real last sample;
+* `# elements - 1` equals the number of rows the clip really kept, for all ten;
+* `Sample Mean x (# elements - 1)` equals the sum of those rows **exactly**, for all ten. The
+  correction in `opnet_export.cpp` is therefore confirmed by measurement and not only by reasoning;
+* `-vector_min_time` keeps exactly **one** row at the instant it reports as `Min Time`, which is
+  the instant of the last sample at or before the bound. Where several rows share that instant -
+  the impulse pair of a rate statistic - the other rows of the pair are dropped. That is why a
+  naive "every series row with `Min Time <= t <= Max Time`" recount comes out one row high on the
+  two `Traffic Received (bits/sec)` keys and right on the other eight.
+
+---
+
 ## 22. What every statistic writes at the start of a run: the E-V8 family, implemented (2026-12-12)
 
-(Numbered 22, not 21: the measuring pass this section implements was written up by a branch running
-beside this one, which takes 21. If that branch does not land, this section is 21 and the gap is a
-renumbering, not a missing section.)
+(Section 21 is the measuring pass this section implements: it was written up by a branch running
+beside this one and landed first, so the two sections are the measurement and then the
+implementation, in that order.)
 
 The E-V8 family is the set of differences between the two sides' series that are not about the
 model at all: what a statistic's vector carries at the very **start** and the very **end** of a run,
