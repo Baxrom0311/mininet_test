@@ -31,6 +31,7 @@ add_executable(netlab_ui_process_tests
   tests/test_process.cpp
   tests/test_process_gestures.cpp
   tests/test_process_robustness.cpp
+  tests/test_process_fidelity.cpp
   tests/test_process_cost.cpp
   tests/process_fixture.hpp)
 target_link_libraries(netlab_ui_process_tests

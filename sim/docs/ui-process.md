@@ -61,7 +61,9 @@ ready to be typed over. A double click on a state puts the cursor in its name fi
 **Deleting** is `Delete` or `Backspace` with a state or a transition selected. `ui::DeleteState`
 takes the state's transitions with it and refuses to delete the state the machine starts in while
 other states remain (`EditError::InUse`); that refusal appears in the status line and never as a
-dialog.
+dialog, and it appears **in words that say the reason and what to do about it** - `EditError`'s own
+"something else still refers to it" is true of nothing here, because what stops the delete is that
+the machine STARTS there (section 12, defect 3).
 
 **Editing a state**: its name (a line edit), forced or unforced (a check box), `Start here` (the
 initial state), and its enter and exit executives (monospaced plain text).
@@ -206,6 +208,13 @@ one state's order and should not have to know what lies between them in the tabl
 submits that. The function is in `sim/ui/core` with its own tests because getting the arithmetic
 wrong in a widget would be an editor that silently reorders a different state's program.
 
+The panel lists **a window of 200 rows** of that order, not all of it, and places the window so
+that the selected transition is always inside it: the cap is the warning list's, for the warning
+list's reason (4.2), and a state table another tool wrote can hold thousands of transitions out of
+one state. Every row carries its TRUE position in the order, so the window narrows what is shown
+without changing what it says; a row standing for the rest is not selectable and names no
+transition. Section 12, defect 2, has the figure.
+
 Two properties worth knowing, both pinned by tests:
 
 - every other state's order is **untouched**, but the flat INDICES of other states' transitions do
@@ -236,6 +245,20 @@ to avoid is case (3) silently becoming case (1): editing the condition of a prog
 looking at. The code fields commit to the state name or the transition index the field was LOADED
 for, not to whatever is selected when the focus leaves, for the same reason.
 
+**An edit to the transition's own fields moves the fingerprint with it**, and it has to be moved
+BEFORE the command is submitted, because `submit` announces the edit synchronously and the rule
+above then runs against the fingerprint it finds. Leaving the pre-edit one there made every
+condition and executive edit look like case (3) or - when some other transition happened to hold
+exactly the pre-edit contents - case (2) onto an arrow the user had never touched. That was defect
+1 of section 12, and it was the first thing this editor did wrong.
+
+What this mechanism still cannot do: an UNDO of a condition or executive edit is case (3), because
+`document_changed(Edited)` does not say what changed, so the editor cannot tell "the transition I
+am showing has been put back" from "a different transition now holds what I was showing". The
+selection is dropped and the panel closes, which is the safe answer rather than the right one.
+Telling them apart needs `ui::Command` to be able to say what it touched - the same change
+`ui-frame.md` 3.1 names for carrying a selection across a rename - and it is open item 11 below.
+
 ## 6. The user's code, and a state table this build cannot read
 
 **The code is text.** A state's enter and exit executives and a transition's condition and
@@ -264,6 +287,14 @@ document are still reachable through the chooser. A `fsm_version` this build doe
 refused by name - "this build reads state-table version 1, the document says 2" - which is what the
 codec promises. **An empty compound is not an error**: it is exactly what a freshly created
 `ProcessModel` holds, and it opens as a blank sheet with `New state` enabled.
+
+**A state whose name is the empty string** is a state like any other here. `ui::check_name` will
+not make one, so it can only come from another tool, but `FsmDef` carries it, `layout_fsm` draws it
+and a click selects it - so the panel edits it: its name, its forced flag and both executives. The
+editor keeps "which state the panel is loaded for" and "whether it is loaded for one" as two
+separate things for exactly this reason; reading the second off the emptiness of the first made
+that state's fields commit nothing at all, silently, and the panel went on showing text the
+document did not hold (section 12, defect 4).
 
 A transition whose `from` or `to` is not a state of the machine is **not drawn** - a curve to
 nowhere would be a curve to the origin, which is a lie about where it goes - and no part of the
@@ -421,7 +452,8 @@ the result back out of the reopened document.
 ## 9. The tests
 
 `netlab_ui_process_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
-first widget), `QT_QPA_PLATFORM=offscreen`. **45 test cases, 982 assertions.** Plus 13 cases in
+first widget), `QT_QPA_PLATFORM=offscreen`. **50 test cases, 1112 assertions** (45 and 982 before
+the review of section 12; measured by running the binary, GCC 15.2 development build). Plus 13 cases in
 `netlab_ui_core_tests` for the layout, the order arithmetic, the warnings and the two new commands,
 which took that suite from 134 cases and 6892 assertions to 147 and 7119 (measured by
 building it without the new file and with it).
@@ -456,6 +488,10 @@ connection was ever made.
   real `.nlm` round trip of 8.5; and fifty edits with fifty undos.
 - `test_process_cost.cpp` - section 8's figures, plus two cases that assert a shape: the cost per
   state over an eight-fold range, and one edit being one rebuild.
+- `test_process_fidelity.cpp` - the four cases of section 12, written by a reviewer who did not
+  write the editor: the selected transition surviving an edit to its own fields and an undo of one;
+  two transitions identical in every field, edited twice; a state whose name is empty; the order
+  list of a state with eight thousand transitions out of it; and the refusal that explains itself.
 
 **Five defects, each found by a test that fails without the fix:**
 
@@ -522,11 +558,113 @@ written against them asserts, for a path this editor cannot reach. It is item 7 
    move; what is missing is the drag-and-drop model in the list widget and the test for it.
 7. `SetTransitionCondition`, `SetTransitionExecutive` and `ReorderTransition` still answer `Ok` to a
    no-op (section 10).
-8. **The warning list is capped at 200 rows.** A machine with more problems than that says how many
-   more and no longer lets the user click each one.
+8. **The warning list is capped at 200 rows**, and so is the evaluation-order list (4.3). A machine
+   with more problems than that says how many more and no longer lets the user click each one; a
+   state with more transitions out of it than that shows a window of the order around the selected
+   one and says how many are not shown, and the two ends of the order are then reachable only by
+   moving the selected transition towards them.
 9. **No level of detail below 0.45 zoom** beyond dropping the labels: the circles stay the same size
    in model units, so a 2000-state machine zoomed out is a field of circles. The canvas has the same
    gap from the other end (its icons never shrink).
 10. **The states' positions are not searchable**: there is no "find the state called ..." for a
     machine too large to look at, and on a 2000-state machine that is the first thing a user would
     ask for.
+11. **An undo of a condition or executive edit drops the selection**, because `document_changed`
+    does not say what changed. Section 12.3.
+
+## 12. What a fidelity review found
+
+Reviewed on branch `sim/ui-process-review-fidelity` by someone who did not write the editor, on one
+question: **does what the user sees match what the document holds, and does what the editor submits
+mean what the user actually did?** Four defects, each with a test in `test_process_fidelity.cpp`
+that fails without the fix, and the fixes are all in `sim/ui/app/process` - nothing in
+`sim/ui/core` needed changing, and no command was added.
+
+### 12.1 The four defects
+
+**1. Editing a transition's condition or executive let go of it - or moved the panel onto a
+different transition.** `follow_transition` compares the fingerprint the panel was loaded with
+against the transition at the panel's index after every change (section 5). An edit to the
+transition's own fields changes those fields, so after the editor's OWN edit the pre-edit
+fingerprint matched nothing and the selection was dropped: typing a condition and committing it
+closed the panel, deselected the arrow and emptied the order list. Worse, when another transition
+in the machine happened to hold exactly the pre-edit contents - two transitions identical in every
+field, which `FsmDef` permits and two drags of the same arrow produce - the rule found that one and
+followed it, so the panel silently moved to an arrow the user had never touched, and the NEXT edit
+landed there. Editing one arrow twice left `{"first", "second", "done"}` in the table where
+`{"second", "ready", "done"}` was what the user did. Fixed by moving the fingerprint to the
+transition's post-edit contents before submitting, and putting it back if the edit is refused
+(`ProcessEditor::send_transition_edit`). Two existing cases in `test_process.cpp` had been written
+around the symptom, re-selecting the transition by hand after editing it.
+
+**2. The evaluation-order list was unbounded.** The warning list is capped at 200 rows with the
+argument that a machine written by another tool can be wrong in thousands of places at once (4.2);
+the order list, which builds one `QListWidgetItem` per transition out of the selected transition's
+source state, had no cap at all. On a state with 8000 transitions out of it - a third of the size
+the robustness suite already opens, and a thousand of them out of one state is already a case there
+- selecting one arrow cost **1601 ms of layout in the development build** (GCC 15.2, unoptimised,
+ASan+UBSan) and 8000 rows. It is now a window of 200 placed around the selected transition:
+**0 ms**, 202 rows at most, each still numbered with its true position in the order. The per-edit
+cost was not the problem and did not change (406 ms with the panel open against 508 ms with it
+closed, on that machine, which is the decode and the layout, not the list).
+
+**3. "Something else still refers to it" was not the reason.** `ui::DeleteState` refuses to delete
+the state the machine starts in with `EditError::InUse`, and the status line printed that error's
+generic words. Nothing else refers to it; what stops the delete is that the machine starts there,
+and what the user has to do is name another initial state first. The status line now says that,
+keeping the "not done: " prefix every refusal in this editor carries. The rule stays in the
+command, where it is tested; only the wording of the one refusal a view can explain better moved.
+
+**4. A state whose name is empty could not be edited, and the panel said nothing.** `panel_state_`
+doubled as "which state the panel is loaded for" and "whether it is loaded for one", so every
+commit path read an empty name as "no state" and returned. A state named "" cannot be created here
+(`ui::check_name` refuses it) but `FsmDef` carries one, the codec reads one, and the diagram draws
+and selects one - so a table another tool wrote put the user in front of a panel whose name field
+and both code boxes accepted typing, submitted nothing, said nothing, and went on showing text the
+document did not hold. That is the one rule section 6 states, broken. The two are now separate
+(`panel_has_state_`), and such a state can be renamed - which is the way out of such a table.
+
+### 12.2 What was looked at hard and found sound
+
+- **Every other name the editor holds.** The process model, the selected state and the drag's
+  source state are re-looked-up after every change and each is willing to find nothing; the paths
+  that drop them are exercised by the robustness suite and were re-read against the commands they
+  submit. A `RenameState` that MOVES the selected state's name re-selects the new name after the
+  edit and leaves the panel loaded for the state the user is looking at.
+- **No command from inside `document_changed`.** Every commit path checks `loading_`, which is set
+  for the whole of `rebuild` and of `refresh_panels`, and the fixes above did not add a path that
+  escapes it: the one `refresh_panels` added (a refused transition edit) runs after `submit` has
+  returned, not inside a notification. The counting editor in the gesture suite still sees exactly
+  one notification per edit.
+- **Refused edits.** A refused rename, a refused `default`, a name too long for the format and a
+  refused forced-flag change all put the widget back to the document's value and say so; the check
+  box, which carries its own state the moment it is clicked, is reset from the document rather than
+  from what was wanted. The combo box is not an edit at all - it chooses which machine is shown.
+- **Undo.** Fourteen gestures in one session - add, rename, force, two executives, two drags, a
+  condition, an executive, both reorder buttons, `Start here` and two deletes - undo to a model
+  that compares EQUAL to the one before them, lists in their original order included, because
+  `FsmCommand::revert` puts the previous state table back verbatim. A click, a trembling drag and
+  typing a value back make no entry.
+- **Hostile tables.** A state table that is not a compound, one nested 200 deep, a `fsm_version`
+  this build does not read, two states of one name, an endpoint that is not a state, a machine with
+  no states at all and 8000 transitions out of one state: each is shown rather than refused, none
+  hangs, and none is made unsaveable by an edit. The layout cannot produce a NaN coordinate because
+  it is computed from column indices (section 3, reason 3), and the view clamps before every cast
+  to a pixel.
+- **The geometry decision.** Nothing was added to the on-disk encoding: `fsm_codec.hpp` and
+  `fsm_codec.cpp` are untouched by this editor's commits, so no file written before it reads
+  differently and the bytes of every existing `.nlm` are what they were. That is section 3 kept,
+  not merely argued.
+- **Section 8.5.** The two named symbols are in `netlab-studio`, and the negative control
+  reproduces exactly: a text file is refused by name with exit 2. The symbol COUNT in 8.5 is of the
+  optimised binary; the development build has 359, so that figure is a property of the build and
+  not of the editor.
+
+### 12.3 Known, and not fixed here
+
+- An undo of a condition or executive edit drops the selection (section 5). Telling "put back"
+  from "a different transition now holds this" apart needs `ui::Command` to say what it touched.
+- Clicking the second of two states of one name shows the FIRST one's properties in the panel,
+  including its forced flag, while the diagram draws both as selected. Section 11.5 records that
+  the second cannot be renamed or deleted; it is the same cause - every command addresses a state
+  by name - and the panel is the part of it that is visible.
