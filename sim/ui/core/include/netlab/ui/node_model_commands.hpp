@@ -126,6 +126,27 @@ private:
     std::size_t index_ = 0;
 };
 
+// Takes one attribute assignment off a module, which is the module form of `ui::ClearAttr`.
+//
+// It is here because `SetModuleAttr` alone cannot undo itself from the user's side: a module's
+// attributes have NO SCHEMA in this format - `model::validate` checks their names and the shape
+// of their values with `check_named_values` and nothing else - so there is no default to set a
+// value back to, and "the attribute is not assigned" is a state only a delete can reach. Without
+// this, an attribute typed into a module by mistake could be changed for ever and never removed.
+// `NothingToDo` when the module does not assign it, which is the state the edit asks for.
+class ClearModuleAttr final : public Command {
+public:
+    ClearModuleAttr(std::string node_model, std::string module, std::string attr);
+    std::string describe() const override;
+    EditError apply(model::Model& m) override;
+    void revert(model::Model& m) override;
+
+private:
+    std::string nm_, module_, attr_;
+    model::Value old_value_;
+    std::size_t index_ = 0;
+};
+
 // --- connections -------------------------------------------------------------------------
 
 // Wires two modules together, as a packet stream or as a statistic wire.

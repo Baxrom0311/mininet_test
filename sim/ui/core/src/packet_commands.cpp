@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -274,15 +275,22 @@ void add_bits(std::uint64_t* into, std::uint64_t more) {
 //
 // A cycle is reported rather than followed. The loader refuses one, but an editor holds one for
 // the moment between the two commands that make and break it, and the ruler is drawn in between.
-FormatWidth width_of(const Model& m, const std::string& name) {
-    const detail::ByName<model::PacketFormat> index(m.packet_formats);
-    const std::size_t count = m.packet_formats.size();
-    const std::size_t start = index.index_of(name);
-    if (start == count) return FormatWidth{};  // a format that is not there has no width
+enum class Mark : std::uint8_t { Unknown = 0, Walking, Done };
 
-    enum class Mark : std::uint8_t { Unknown = 0, Walking, Done };
-    std::vector<Mark> mark(count, Mark::Unknown);
-    std::vector<FormatWidth> width(count);
+// Works out the width of `start` and of every format it reaches, into `width`, skipping whatever
+// `mark` already says is Done. The memo is a parameter rather than a local so that one walk can
+// serve several roots - which is what `format_widths` is - without a second copy of this rule
+// existing anywhere.
+//
+// The index is built ON FIRST USE, and that is a measurement rather than a nicety: building it is
+// a stable_sort of every format in the document, and the walk consults it only to resolve a field
+// of type `Packet`. Most headers carry no sub-format at all, so most calls resolve nothing -
+// a document of 20000 formats was paying 25 ms of sort per notification of the packet editor for
+// an answer that is the sum of one header's own fields (`sim/docs/ui-node.md` 7.4).
+void walk_from(const Model& m, std::optional<detail::ByName<model::PacketFormat>>& index,
+               std::size_t start, std::vector<Mark>& mark, std::vector<FormatWidth>& width) {
+    const std::size_t count = m.packet_formats.size();
+    if (start >= count || mark[start] != Mark::Unknown) return;
     struct Frame {
         std::size_t format;
         std::size_t field;
@@ -294,6 +302,19 @@ FormatWidth width_of(const Model& m, const std::string& name) {
         const std::size_t i = stack.back().format;
         const model::PacketFormat& pf = m.packet_formats[i];
         if (stack.back().field >= pf.fields.size()) {
+            // A format that reaches a cycle has NO FINITE SIZE, and that is the answer reported
+            // rather than the partial sum the walk happened to accumulate. The partial sum is
+            // not a property of the document: it is a property of where the walk STARTED. In
+            // `a` carries `b` carries `a`, a walk rooted at `a` adds b's own bits to a's and a
+            // walk rooted at `b` does the opposite, so `format_width(m, "a")` and
+            // `format_widths(m)[a]` - which seeds the same memo from the first format of the
+            // document - would disagree, and the ruler in the field editor would contradict the
+            // boxes drawn under it. `cyclic` itself is order-independent (it means "reaches a
+            // cycle", a property of the graph), so zeroing on it is too.
+            if (width[i].cyclic) {
+                width[i].bits = 0;
+                width[i].variable = false;
+            }
             mark[i] = Mark::Done;
             stack.pop_back();
             continue;
@@ -308,7 +329,8 @@ FormatWidth width_of(const Model& m, const std::string& name) {
             ++stack.back().field;
             continue;
         }
-        const std::size_t j = index.index_of(f.format_ref);
+        if (!index.has_value()) index.emplace(m.packet_formats);
+        const std::size_t j = index->index_of(f.format_ref);
         if (j != count && mark[j] == Mark::Unknown) {
             // Work the carried format out first and come back to this field. The cursor does NOT
             // advance, so the answer is added when we return; `stack` may reallocate here, which
@@ -329,13 +351,31 @@ FormatWidth width_of(const Model& m, const std::string& name) {
         }
         ++stack.back().field;
     }
-    return width[start];
 }
 
 }  // namespace
 
 FormatWidth format_width(const Model& m, const std::string& packet_format) {
-    return width_of(m, packet_format);
+    const std::size_t count = m.packet_formats.size();
+    // A linear scan for the ONE format asked about, rather than the index: building the index
+    // costs a sort of the whole list, and the walk may not need it at all. Same answer as
+    // `detail::ByName` for a repeated name - both reach the first.
+    const std::size_t start = index_of(m.packet_formats, packet_format);
+    if (start == count) return FormatWidth{};  // a format that is not there has no width
+    std::optional<detail::ByName<model::PacketFormat>> index;
+    std::vector<Mark> mark(count, Mark::Unknown);
+    std::vector<FormatWidth> width(count);
+    walk_from(m, index, start, mark, width);
+    return width[start];
+}
+
+std::vector<FormatWidth> format_widths(const Model& m) {
+    const std::size_t count = m.packet_formats.size();
+    std::optional<detail::ByName<model::PacketFormat>> index;
+    std::vector<Mark> mark(count, Mark::Unknown);
+    std::vector<FormatWidth> width(count);
+    for (std::size_t i = 0; i < count; ++i) walk_from(m, index, i, mark, width);
+    return width;
 }
 
 }  // namespace netlab::ui

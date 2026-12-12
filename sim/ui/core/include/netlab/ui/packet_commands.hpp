@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "netlab/ui/command.hpp"
 
@@ -111,7 +112,8 @@ private:
 // `variable` comes back true when any field in the format (or in one it carries) is a
 // variable-length `Bytes` field, in which case `bits` is the fixed part only. A format that
 // contains itself - which the validator refuses, but which an editor can hold mid-edit - stops
-// the walk and sets `cyclic`.
+// the walk and sets `cyclic`; such a format has no finite size, so `bits` is 0 and `variable`
+// is false, which is the only answer that does not depend on which format the walk started at.
 struct FormatWidth {
     std::uint64_t bits = 0;
     bool variable = false;
@@ -119,5 +121,16 @@ struct FormatWidth {
     bool operator==(const FormatWidth&) const = default;
 };
 FormatWidth format_width(const model::Model& m, const std::string& packet_format);
+
+// The width of EVERY format of the document, parallel to `Model::packet_formats`, in ONE pass
+// over the format graph.
+//
+// It exists because a view that draws the fields of one format needs the width of each format
+// that format CARRIES, and `format_width` is a walk: asking it per field is that walk per field,
+// which on a header of 500 carried formats in a document of 500 formats is a quarter of a
+// million format visits for one repaint. Sharing the memo across the roots makes it one visit
+// per format. The answer for any one format is exactly what `format_width` gives for it - the
+// same code decides it - which is why there is no second width rule anywhere.
+std::vector<FormatWidth> format_widths(const model::Model& m);
 
 }  // namespace netlab::ui
