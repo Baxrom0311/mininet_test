@@ -636,6 +636,26 @@ Where the flush IS visible, and that is the point of it: `last` and `time-averag
 ending at the run length now read the level the signal really has there, zero, instead of the value
 of the last real write.
 
+#### The other half of E-V8 is now a rule, and it is not the MAC's (measured 2026-12-12)
+
+E-V8 was written up as two observations: the pair of zeros at `t = duration`, fixed above, and -
+left open in a parenthesis - "the one `Undefined` row at t = 0 that five of their six vectors carry
+and ours never does". The second one is not an Ethernet behaviour at all. It is a property of the
+reference's output vectors, it affects every statistic in every module, and
+`sim/docs/validation.md` **section 21** is its measurement and its rule:
+
+> every vector of a statistic attached to an OBJECT opens with exactly one row at `t = 0`, carrying
+> the statistic's value then or the word `Undefined` when it has none; a GLOBAL statistic's vector
+> has no opening row.
+
+That is why the one vector of this capture without the row is the global `Ethernet.Delay (sec)` and
+the five with it are the local ones. The sixth vector of the capture answered a question nobody had
+asked: the local `Ethernet.Delay (sec)` of a station MAC, exported for the first time on
+2026-12-12, opens with `0  Undefined` like every other local statistic and has **nothing** at
+`t = duration`. That is the independent confirmation the flush above was missing - the flush is
+`flush_endsim_stats`' two rate groups and not "whatever this module registers", which is what the
+fix assumed and what no measurement had yet separated.
+
 ### A capture-boundary artifact, measured so it is not mistaken for a model difference
 
 In the 100 s coax runs the reference's last `Ethcoax.Load` sample is at t = 99.99 and ours at
@@ -1025,6 +1045,20 @@ and nothing about the magnitude. Two of its findings are worth repeating in this
   and 3682.5 against about 3751.75 is -1.85 %. The bias is not corrected in `opnet.ref`, because
   correcting a reference file by hand is worse than recording the bias; it is recorded in section 5
   of the case notes and it now matters enough to say out loud.
+
+  **Half of it is corrected now (2026-12-12), by a re-capture and not by hand.** The two causes
+  are separable and only one of them is decidable from the file: a row whose `Max Time` reaches the
+  run's duration has counted the converter's terminator, which `opnet_export.cpp` now subtracts
+  when the staging file declares the run's `-duration`. The twenty runs were re-captured so that
+  their staging files do (the numbers come back bit-identical, so it is a re-export and not a new
+  experiment), and the two reference collision counts are now **220.75 and 3752.75** - one lower
+  each, exactly the terminator. What remains is the second cause, the one pre-window collision
+  sample the converter's lower clip keeps, worth another 1 per seed and not removable from a
+  summary export at all: on seed 1 the file now holds 195 where 194 is the true count inside
+  [5, 30) s. So the estimate above was right in total and is now right in halves. The four
+  bit-counting sums in the file are exact after the correction - 11 824 000 bits for seed 1, the
+  value the audit summed by hand from the raw series - because their pre-window sample happens to
+  be a zero. The verdicts and the bands did not move; see section 12 of the case notes.
 
 #### Independent reading: the same medium with nothing deferring on it (2026-12-10)
 
