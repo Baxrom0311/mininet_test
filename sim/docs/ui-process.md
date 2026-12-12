@@ -605,7 +605,7 @@ handles them in `keyPressEvent` - so they only ever reach the widget with the fo
 ## 9. The tests
 
 `netlab_ui_process_tests`, Catch2 with its own `main()` (a `QApplication` has to exist before the
-first widget), `QT_QPA_PLATFORM=offscreen`. **MERGED_COUNTS** - 45 and 982 as the piece was
+first widget), `QT_QPA_PLATFORM=offscreen`. **59 test cases, 1286 assertions** - 45 and 982 as the piece was
 built, and the rest from the two independent reviews of it.
 `netlab_ui_core_tests` for the layout, the order arithmetic, the warnings and the two new commands,
 which took that suite from 134 cases and 6892 assertions to 147 and 7119 (measured by
