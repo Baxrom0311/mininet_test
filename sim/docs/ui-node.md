@@ -782,9 +782,14 @@ and the run editor are, so the binary contains both editors:
 
 ```
 $ nm -C ui/app/frame/netlab-studio | grep -c 'netlab::ui::node::'
-MEASURED_SYMBOLS$ strings -el ui/app/frame/netlab-studio | grep -cE '^(node|packet)\.[a-z_]+$'
+476
+$ strings -el ui/app/frame/netlab-studio | grep -cE '^(node|packet)\.[a-z_]+$'
 50
 ```
+
+Both counts are from the MERGED tree, with the two reviews of this piece in it. Each review's own
+branch gave a different symbol count (471 and 472), which is why the number is re-measured here
+rather than carried over from either one.
 
 Opening a real packed `.nlm` — the one `test_robustness.cpp` writes from the fixture, so there is
 no second description of the same model anywhere — with no display:
