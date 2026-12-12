@@ -254,7 +254,9 @@ TEST_CASE("a transition's condition and executive are edited as text") {
         type_code(f.editor()->condition_field(), QString());
         CHECK(f.stored().transitions[1].condition.empty());
         CHECK(f.diagram()->layout().transitions[1].role == ui::FsmRole::Always);
-        f.diagram()->select_transition(1);
+        // Still the selected transition, and still the panel's: the re-selection that used to
+        // be here was working around defect 1 of sim/docs/ui-process.md section 12.
+        CHECK(f.diagram()->selection().transition == 1);
         CHECK(f.editor()->condition_field()->isVisible());
     }
     SECTION("typing 'default' where the state already has one is refused") {
