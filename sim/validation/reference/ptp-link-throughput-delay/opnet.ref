@@ -12,12 +12,36 @@ meta edge-tolerance 1000 ps (a sample printed within this of a window edge is re
 meta runs 10
 meta selection probe=NLPTP-link1
 meta run-duration 100.005 s (-duration of every run)
-meta exported 2026-12-10T17:50:18Z
-meta command cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_runsim.exe" -net_name "NLPTP-link1" -duration 100.005 -seed 1415 -kernel_type optimized -ov_file "NLPTPs1415" -log_file "NLPTPs1415" -noprompt -probe "NLPTP-link1" -probe_error_enable TRUE ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.1.txt" -time_precision 17 -data_precision 17 -vector_patterns "...l1 [0].point-to-point.throughput (bits/sec) -->" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.2.txt" -time_precision 17 -data_precision 17 -vector_patterns "...l1 [0].point-to-point.throughput (packets/sec) -->" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.3.txt" -time_precision 17 -data_precision 17 -vector_patterns "...l1 [0].point-to-point.utilization -->" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.4.txt" -time_precision 17 -data_precision 17 -vector_patterns "...r1.sink.Traffic Sink.End-to-End Delay (seconds)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.5.txt" -time_precision 17 -data_precision 17 -vector_patterns "...r1.sink.Traffic Sink.Traffic Received (packets/sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.6.txt" -time_precision 17 -data_precision 17 -vector_patterns "...s1.gen.Generator.Traffic Sent (packets/sec)"
+meta exported 2026-12-12T06:41:25Z
+meta command cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_runsim.exe" -net_name "NLPTP-link1" -duration 100.005 -seed 1415 -kernel_type optimized -ov_file "NLPTPq1415" -log_file "NLPTPq1415" -noprompt -probe "NLPTP-link1" -probe_error_enable TRUE ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPq1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\nlptpq\ser-s1415.1.txt" -time_precision 17 -data_precision 17 -vector_patterns "...l1 [0].point-to-point.throughput (bits/sec) -->" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPq1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\nlptpq\ser-s1415.2.txt" -time_precision 17 -data_precision 17 -vector_patterns "...l1 [0].point-to-point.throughput (packets/sec) -->" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPq1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\nlptpq\ser-s1415.3.txt" -time_precision 17 -data_precision 17 -vector_patterns "...l1 [0].point-to-point.utilization -->" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPq1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\nlptpq\ser-s1415.4.txt" -time_precision 17 -data_precision 17 -vector_patterns "...l1 [0].point-to-point.queuing delay (sec) -->" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPq1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\nlptpq\ser-s1415.5.txt" -time_precision 17 -data_precision 17 -vector_patterns "...r1.sink.Traffic Sink.End-to-End Delay (seconds)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPq1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\nlptpq\ser-s1415.6.txt" -time_precision 17 -data_precision 17 -vector_patterns "...r1.sink.Traffic Sink.Traffic Received (packets/sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPq1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\validate\nlptpq\ser-s1415.7.txt" -time_precision 17 -data_precision 17 -vector_patterns "...s1.gen.Generator.Traffic Sent (packets/sec)"
 meta captured-by netlab-validate parse-export
 meta derived-by netlab-validate parse-export --case ptp-link-throughput-delay
 meta statistic-selection probe NLPTP-link1
 meta case-duration 100.005000 s
+
+value "l1|point-to-point.queuing delay (sec) -->|max" 0.0010000000000047701
+sample "l1|point-to-point.queuing delay (sec) -->|max" 1415 0.0010000000000047701
+sample "l1|point-to-point.queuing delay (sec) -->|max" 1971 0.0010000000000047701
+sample "l1|point-to-point.queuing delay (sec) -->|max" 2643 0.0010000000000047701
+sample "l1|point-to-point.queuing delay (sec) -->|max" 2884 0.0010000000000047701
+sample "l1|point-to-point.queuing delay (sec) -->|max" 3589 0.0010000000000047701
+sample "l1|point-to-point.queuing delay (sec) -->|max" 3832 0.0010000000000047701
+sample "l1|point-to-point.queuing delay (sec) -->|max" 3846 0.0010000000000047701
+sample "l1|point-to-point.queuing delay (sec) -->|max" 7932 0.0010000000000047701
+sample "l1|point-to-point.queuing delay (sec) -->|max" 7950 0.0010000000000047701
+sample "l1|point-to-point.queuing delay (sec) -->|max" 9265 0.0010000000000047701
+
+value "l1|point-to-point.queuing delay (sec) -->|mean" 0.001000000000001262
+sample "l1|point-to-point.queuing delay (sec) -->|mean" 1415 0.001000000000001262
+sample "l1|point-to-point.queuing delay (sec) -->|mean" 1971 0.001000000000001262
+sample "l1|point-to-point.queuing delay (sec) -->|mean" 2643 0.001000000000001262
+sample "l1|point-to-point.queuing delay (sec) -->|mean" 2884 0.001000000000001262
+sample "l1|point-to-point.queuing delay (sec) -->|mean" 3589 0.001000000000001262
+sample "l1|point-to-point.queuing delay (sec) -->|mean" 3832 0.001000000000001262
+sample "l1|point-to-point.queuing delay (sec) -->|mean" 3846 0.001000000000001262
+sample "l1|point-to-point.queuing delay (sec) -->|mean" 7932 0.001000000000001262
+sample "l1|point-to-point.queuing delay (sec) -->|mean" 7950 0.001000000000001262
+sample "l1|point-to-point.queuing delay (sec) -->|mean" 9265 0.001000000000001262
 
 value "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 100000
 sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 1415 100000

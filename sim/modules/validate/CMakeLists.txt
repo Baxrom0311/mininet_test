@@ -73,9 +73,9 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # sim/validation/reference/, or a stale NETLAB_VALIDATE_REFERENCE in the environment, turns every
 # comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
 # compared nothing at all. The number is the total of the ready cases' statistics:
-#   ptp-link-throughput-delay 7 + mm1-queue 6 + aloha-bus-collisions 12 + eth-coax-bus-csmacd 4
+#   ptp-link-throughput-delay 9 + mm1-queue 6 + aloha-bus-collisions 12 + eth-coax-bus-csmacd 4
 #   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 + udp-app-throughput 9
-#   + rip-convergence 72 + ospf-convergence 8 = 139.
+#   + rip-convergence 72 + ospf-convergence 8 = 141.
 # Every term is RECOMPUTED FROM A RUN rather than trusted: the per-case pass counts are read back
 # out of --json for exactly this command line, and no comparison may sit in any other verdict -
 # no fail, no inconclusive, no no-reference and no error. The arithmetic above and the number
@@ -83,6 +83,10 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # is worth anything.
 # Three captures of 2026-12-10 and -11 raised their own terms and took the total from 122 to 139:
 # ptp-link-throughput-delay from 2 to 7, aloha-bus-collisions from 2 to 12, mm1-queue from 4 to 6.
+# 2026-12-12 took it from 139 to 141: issue N-V2 was settled, so `ptp-link-throughput-delay`
+# compares the link's `queuing delay (sec) -->` under two reductions where it used to collect the
+# statistic on the reference side and reduce neither. That is a definition decision reaching the
+# gate, which is exactly the kind of change this number exists to make visible.
 # With mm1-queue captured, EVERY case in the catalogue is now compared against real runs of the
 # reference simulator and not only against theory.
 # aloha-bus-collisions is in this gate and not in a gate of its own, which is the decision the
@@ -125,11 +129,11 @@ add_test(NAME netlab_validate_suite
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          # Of the 139, rip-convergence contributes 72 - the first case compared against the
+          # Of the 141, rip-convergence contributes 72 - the first case compared against the
           # reference simulator through two channels (probes and the OT routing-table report),
           # and 60 of its 72 are metrics in a forwarding table, read at three instants:
           # converged, mid-break with the poisoned routes still held, and final.
-          --require-pass 139)
+          --require-pass 141)
 
 # `eth-coax-collisions` has its own gate, and it is still not a gate on success. The loaded coaxial
 # case compares ten numbers against twenty runs of the reference simulator. Until 2026-12-10 four
@@ -219,6 +223,10 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
 # still covers that, and nothing in the Ethernet fix makes the SUITE slower; if it starts timing
 # out, that is the shared machine and not a regression. The collisions gate above is the one the
 # fix made intrinsically more expensive, and it has its own figure.
+# RE-MEASURED 2026-12-12 after N-V2 raised the gate to 141, with three other agents running the
+# suite at the same time: 731 s under GCC + ASan/UBSan through ctest. The two statistics the gate
+# gained are two reductions of a series the case already recorded, so they cost no simulation at
+# all; the spread between 572 s, 731 s and 2285 s is this machine's load and nothing else.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 5400)
 
 # A runner may publish a DERIVED value that its case deliberately does not compare -

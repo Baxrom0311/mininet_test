@@ -25,7 +25,6 @@ struct PacketBox {
 struct Transmission {
     TransmissionData td;
     packet::Packet pk;
-    SimTime enqueued;
     std::uint64_t id = 0;  // reception id on the receiving channel
 };
 
@@ -89,6 +88,10 @@ struct TxChannel {
     std::uint64_t queued_bits = 0;
     bool busy = false;
     std::uint64_t cur_bits = 0;
+    // When the packet now in transmission reached this transmitter. `queuing delay` is written at
+    // the LAST bit of that packet (`tx_end`) and is `tx_end - cur_enqueued`, so it carries the
+    // packet's own transmission time as well as its wait - issue N-V2 in sim/docs/netmodel.md.
+    SimTime cur_enqueued;
     std::vector<ChannelRef> rx_group;  // radio candidates
     std::vector<std::size_t> busy_wires;  // statwires fed by "channel [i] <kind> transmitter.busy" (resolved at attach)
     TxStats st;
@@ -241,7 +244,7 @@ struct Network::Impl {
     void deliver_stream(Network& net, NodeIndex n, ModuleIndex dst, unsigned idx, packet::Packet pk, kernel::Context& c);
     void enqueue(Network& net, NodeIndex n, ModuleIndex m, std::uint32_t ch, packet::Packet pk, kernel::Context& c);
     void start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packet::Packet pk, SimTime enqueued, kernel::Context& c);
-    void send_transmission(NodeIndex n, const TransmissionData& td, packet::Packet pk, SimTime enqueued, kernel::Context& c);
+    void send_transmission(NodeIndex n, const TransmissionData& td, packet::Packet pk, kernel::Context& c);
     void tx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, kernel::Context& c);
     void rx_start(NodeIndex n, kernel::Context& c, const kernel::Message& m);
     void rx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, std::uint64_t id, kernel::Context& c);
@@ -367,7 +370,7 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
             pipe.propdel(td, sc);
             td.start_rx = now + td.prop_delay;
             td.end_rx = td.end_tx + td.prop_delay;
-            send_transmission(n, td, std::move(pk), enqueued, c);
+            send_transmission(n, td, std::move(pk), c);
             break;
         }
         case LinkKind::Bus: {
@@ -395,7 +398,7 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
                 pipe.propdel(d, sc);
                 d.start_rx = now + d.prop_delay;
                 d.end_rx = d.end_tx + d.prop_delay;
-                send_transmission(n, d, pk, enqueued, c);
+                send_transmission(n, d, pk, c);
             }
             break;
         }
@@ -427,7 +430,7 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
                 d.start_rx = now + d.prop_delay;
                 d.end_rx = d.end_tx + d.end_prop_delay;
                 if (d.end_rx < d.start_rx) d.end_rx = d.start_rx;
-                send_transmission(n, d, pk, enqueued, c);
+                send_transmission(n, d, pk, c);
             }
             // "% passing closure" is relative to the receiver group; the channel-match percentages
             // are relative to the channels that passed closure (only those reach chanmatch).
@@ -449,10 +452,15 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
 
     t.busy = true;
     t.cur_bits = td.size_bits;
-    const double qd = (now - enqueued).seconds();
+    // `queuing delay` is NOT written here. It is the interval from this packet reaching the
+    // transmitter to its LAST bit leaving, so it is not known until `tx_end` and is written there.
+    // See issue N-V2 in sim/docs/netmodel.md: the reference's statistic of this name carries the
+    // packet's OWN transmission time as well as its wait, measured packet by packet to 1.8e-15 s
+    // over 30 406 transmitted packets at rho = 0.8 with a random packet size, and is written at
+    // exactly the instant that packet's last bit leaves.
+    t.cur_enqueued = enqueued;
     rec(t.st.busy, now, 1.0);
     rec(t.st.util, now, 100.0);
-    rec(t.st.qdelay, now, qd);
     // Throughput is written HERE, at the first bit, and returned to zero at the last one in
     // `tx_end`: a held level, the same shape as `util` and `busy` beside it, and the shape the
     // reference product writes (issue N-V1 in sim/docs/netmodel.md measured both sides over the
@@ -466,7 +474,6 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
     if (t.lst) {
         rec(t.lst->busy, now, 1.0);
         rec(t.lst->util, now, 100.0);
-        rec(t.lst->qdelay, now, qd);
         // A link's throughput is a different quantity on the two kinds of link, and issue E-V9
         // in sim/docs/ethernet.md is what measuring that cost. On a POINT-TO-POINT link it is
         // the transmitter's: the reference writes it at the first bit of a transmission, which
@@ -487,11 +494,14 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
     (void)c.schedule_self(td.tx_delay, std::move(msg));
 }
 
-void Network::Impl::send_transmission(NodeIndex n, const TransmissionData& td, packet::Packet pk, SimTime enqueued, kernel::Context& c) {
+void Network::Impl::send_transmission(NodeIndex n, const TransmissionData& td, packet::Packet pk, kernel::Context& c) {
+    // The enqueue instant used to ride along here, for a `queuing delay` the receiving side never
+    // looked at: the statistic belongs to the TRANSMITTER and is now written in `tx_end`, which
+    // has it on the channel. One fewer field in a payload that a bus or radio transmission copies
+    // once per receiver.
     auto tr = std::make_shared<Transmission>();
     tr->td = td;
     tr->pk = std::move(pk);
-    tr->enqueued = enqueued;
     kernel::Message msg;
     msg.kind = kRxStart;
     msg.a = pack(td.rx.module, td.rx.channel);
@@ -510,6 +520,17 @@ void Network::Impl::tx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, kernel:
     t.busy = false;
     ++t.info.packets_sent;
     t.info.bits_sent += t.cur_bits;
+    // `queuing delay`: ONE sample per transmitted packet, written at the instant its last bit
+    // leaves the transmitter, worth `that instant - the instant the packet reached the
+    // transmitter` - the packet's wait PLUS its own transmission time. This is the reference's
+    // definition and its write instant, both measured (issue N-V2 in sim/docs/netmodel.md). It
+    // must be written BEFORE the dequeue below, which tail-calls `start_tx` and returns: a write
+    // placed after it would be skipped for every packet followed by a queued one, which is every
+    // packet that matters. `now - cur_enqueued` is integer picosecond arithmetic, so the service
+    // term is exact rather than a sum of two rounded doubles.
+    const double qd = (now - t.cur_enqueued).seconds();
+    rec(t.st.qdelay, now, qd);
+    if (t.lst) rec(t.lst->qdelay, now, qd);
     if (!t.queue.empty()) {
         auto [pk, enq] = std::move(t.queue.front());
         t.queue.pop_front();

@@ -44,6 +44,13 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["l1|point-to-point.throughput (packets/sec) -->|sum-per-time"] = 1.0 / interval;
         // Percent, on both sides: the fraction of each interval the transmitter is busy.
         out["l1|point-to-point.utilization -->|time-average"] = 100.0 * tx / interval;
+        // `queuing delay` is the wait plus the transmitted packet's OWN transmission time (issue
+        // N-V2 in sim/docs/netmodel.md), and the wait is zero at this operating point because the
+        // source is slower than the link. So it is the service time exactly - and it is the ONE
+        // compared number here that does not carry the propagation delay, which is what separates
+        // it from the end-to-end delay below.
+        out["l1|point-to-point.queuing delay (sec) -->|mean"] = tx;
+        out["l1|point-to-point.queuing delay (sec) -->|max"] = tx;
         out["r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = tx + p.at("prop_delay_s");
         // Every sample of the delay series is the same number, so the worst is the mean.
         out["r1.sink|Traffic Sink.End-to-End Delay (seconds)|max"] = tx + p.at("prop_delay_s");
@@ -515,14 +522,17 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    // 130 = ptp-link-throughput-delay 7 + mm1-queue 6 + aloha-bus-collisions 12 (four numbers
+    // 132 = ptp-link-throughput-delay 9 + mm1-queue 6 + aloha-bus-collisions 12 (four numbers
     // at each of three offered loads) +
     // eth-coax-bus-csmacd 4 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6 +
     // ip-forward-chain 7 + udp-app-throughput 9 + rip-convergence 68 (67 exact numbers plus r2's
     // convergence-time mean, which 2026-12-10 showed to have a closed form after all) +
     // ospf-convergence 5 of its 8. Raising it is how a closed form that silently stopped being
     // recomputed here gets noticed.
-    CHECK(checked == 130);
+    // ptp-link-throughput-delay went from 7 to 9 on 2026-12-12, when issue N-V2 was settled and
+    // the link's `queuing delay (sec) -->` became the same quantity on both sides: its mean and
+    // its max are the service time, and both have a closed form.
+    CHECK(checked == 132);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",

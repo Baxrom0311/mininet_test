@@ -238,7 +238,7 @@ branches were integrated into `sim/foundation` in this order: `eth-coax-collisio
 | `tcp-transfer` | reference simulator, 10 seeds | 8 pass |
 | `rip-convergence` | reference simulator, 60 seeds, two channels | 72 pass |
 | `ospf-convergence` | reference simulator, 10 seeds | 8 pass |
-| `ptp-link-throughput-delay` | reference simulator, 10 seeds | 7 pass |
+| `ptp-link-throughput-delay` | reference simulator, 10 seeds | 9 pass (7 until issue N-V2 closed on 2026-12-12) |
 | `aloha-bus-collisions` | reference simulator, 24 seeds, three offered loads | 12 pass |
 | `mm1-queue` | reference simulator, 60 seeds, and the M/G/1 closed form under all six | 6 pass |
 
@@ -264,7 +264,8 @@ adding it to the case is the next piece of work.
 
 Two ctest gates, and the second one is a gate on that disagreement:
 - `netlab_validate_suite` runs the ten agreeing cases over their full seed lists with
-  `--require-pass 127` (= 7 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8). The cases are NAMED on the
+  `--require-pass 141` (= 9 + 6 + 12 + 4 + 6 + 7 + 8 + 9 + 72 + 8; it was 139 until N-V2 closed
+  on 2026-12-12 and took `ptp-link-throughput-delay` from 7 statistics to 9). The cases are NAMED on the
   command line so that none can join or leave the gate silently. MEASURED: 572 s alone.
 - `netlab_validate_case_eth_coax_collisions` runs the loaded coax case and asserts its exact
   summary line - `6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error` - through
@@ -346,7 +347,13 @@ outside the repo (GPL), only numbers come in.
      point-to-point link's statistic is `<subnet>.<link> [<channel>].<group>.<statistic> -->`,
      with the arrow (one space, two hyphens, '>') appended after the statistic and the channel
      index on the link component. `-> ` is rejected outright. It also found N-V1 and N-V2 in
-     netmodel.
+     netmodel. **Both are now closed** - N-V1 on 2026-12-11, N-V2 on 2026-12-12 - and N-V2 is the
+     one that was a DECISION rather than a defect: `queuing delay (sec)` is the wait plus the
+     transmitted packet's own transmission time, written at that packet's last bit, which was
+     measured on the reference at a loaded operating point with a random packet size (1.8e-15 s
+     over 30 406 packets, against 1.24e-3 s for the nearest alternative definition) and which this
+     project adopted. The statistic is now the same quantity on both sides and the case compares
+     it under `mean` and `max`.
    - `aloha-bus-collisions` agrees on all twelve of its comparisons and is the case that
      BOUNDED E-V6: on transmit-only stations, which never defer, our destroyed receptions per
      offered packet match the reference's to 0.07 % at all three loads, against the 0.149/0.155

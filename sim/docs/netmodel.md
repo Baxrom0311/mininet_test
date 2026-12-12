@@ -160,7 +160,7 @@ signal, time weighted), `Sample` (mean/min/max/std of the samples).
 | ptp link | `point-to-point.throughput (bits/sec)` [` -->`/` <--`] | SumPerTime | bits delivered (accepted or not) per second |
 | ptp link | `point-to-point.throughput (packets/sec)` [dir] | SumPerTime | packets completing reception per second |
 | ptp link | `point-to-point.utilization` [dir] | TimeAverage | percent of time the channel is transmitting |
-| ptp link | `point-to-point.queuing delay (sec)` [dir] | Sample | wait in the transmitter queue before transmission starts |
+| ptp link | `point-to-point.queuing delay (sec)` [dir] | Sample | one sample per transmitted packet, written at the instant its LAST BIT leaves: the wait in the transmitter queue **plus that packet's own transmission time** (issue N-V2) |
 | ptp link | `low-level point-to-point.bit error rate` (no suffix) | Sample | errors / size per packet, both directions of a duplex link |
 | ptp link | `low-level point-to-point.bit errors per packet` (no suffix) | Sample | |
 | ptp link | `low-level point-to-point.packet loss ratio` (no suffix) | Sample | 1 when rejected by ecc, else 0 |
@@ -171,7 +171,7 @@ signal, time weighted), `Sample` (mean/min/max/std of the samples).
 | tx channel | `<kind> transmitter.throughput (bits/sec)`, `... (packets/sec)` | SumPerTime | |
 | tx channel | `<kind> transmitter.utilization` | TimeAverage | percent |
 | tx channel | `<kind> transmitter.queue size (bits)`, `... (packets)` | TimeAverage | |
-| tx channel | `<kind> transmitter.queuing delay (sec)` | Sample | |
+| tx channel | `<kind> transmitter.queuing delay (sec)` | Sample | same definition and same write instant as the link's above |
 | rx channel | `<kind> receiver.busy`, `throughput (bits/sec)`, `throughput (packets/sec)`, `utilization` | | throughput = successfully received (accepted) packets/bits **[verified: kernel statistic description]** |
 | rx channel | `<kind> receiver.bit error rate`, `bit errors per packet`, `packet loss ratio` | Sample | |
 | bus rx | `bus receiver.collision status` | Sample | |
@@ -191,9 +191,13 @@ modules whose owner strings collide, e.g. node `N` module `a.b` vs node `N.a` mo
 `Errc::Duplicate`):
 * Transmitter side (the node owning the tx channel), for the tx channel **and** the link
   direction: `busy`/`utilization` go to 1/100 at `start_tx` and back to 0 at `end_tx`
-  (if nothing is queued), `queuing delay` is sampled at `start_tx` (`start_tx - enqueue time`),
-  `throughput` counts the packet and its bits at `end_tx`, queue sizes change on enqueue /
-  dequeue.
+  (if nothing is queued), `queuing delay` is sampled at `tx_end`
+  (`tx_end - enqueue time`, i.e. the wait plus this packet's own transmission time - issue N-V2),
+  `throughput` is written as a held level from `start_tx` and returned to zero at `tx_end` when
+  the transmitter goes idle (issue N-V1), queue sizes change on enqueue / dequeue. A transmission
+  still in flight when the run ends therefore contributes no `queuing delay` sample at all (and
+  raises `throughput` without ever lowering it again), which is what the reference does too - a
+  measured oddity of its own export is recorded in issue N-V2 below.
 * Receiver side (the node owning the rx channel), for the rx channel **and** the link
   direction: `low-level ... bit error rate`, `bit errors per packet`, `packet loss ratio`,
   `collision status` are sampled at `end_rx` for every reception that completes (radio: every
@@ -495,82 +499,164 @@ converter rather than of a statistic. Every comparison this project makes still 
 window that excludes `t = 0`, so nothing compared moved - which was checked by running the whole
 harness before and after, not argued.
 
-### Issue N-V2 (open, OURS): `point-to-point.queuing delay (sec)` is the waiting time for us and the waiting time plus the service time for them
+### Issue N-V2 (CLOSED 2026-12-12, was OURS): `point-to-point.queuing delay (sec)` is the wait plus the transmitted packet's own transmission time, written at its last bit
 
-MEASURED on the reference side, same operating point, 1500 packets, one sample per packet:
-every sample is 1 ms (min 0.00099999999999945, max 0.00100000000000033). 1 ms is exactly this
-link's transmission time for a 1000-bit packet, and the transmitter's queue is never occupied at
-this load - the source offers one packet per 10 ms and a packet takes 1 ms to send. Ours records
-`now - enqueued` in `tx_begin`, which at this load is exactly 0.
+**The decision: we adopt the reference's definition.** `queuing delay (sec)` is now, on the link
+direction and on the transmitter channel alike, one sample per transmitted packet, worth
 
-The two statistics therefore do not measure the same quantity: theirs is the interval from a
-packet arriving at the transmitter to its last bit leaving, ours is the interval from arriving to
-*starting* to leave. At an operating point with a real queue the two would differ by the service
-time of each packet, so the difference is not a constant offset either - it is the whole service
-term.
+    (the instant that packet's LAST bit leaves the transmitter) - (the instant it reached the transmitter)
 
-The case does not compare this statistic, because comparing two different definitions is not a
-comparison; it collects it (probe `l1_qdl_fwd` in the reference scenario) so that the measurement
-above is reproducible.
+and written at that last-bit instant. That is the wait in the queue **plus that packet's own
+transmission time**. It used to be the wait alone, sampled when transmission *began*.
 
-#### Settled at a loaded operating point (measured 2026-12-12)
+#### What was measured, and in what order
 
-A constant arrival process with a constant service time never queues, whatever the utilisation is,
-so the case's own parameters cannot reach the point where the two definitions separate and neither
-can any run of that scenario. The measurement was taken on the SAME scenario with two attributes
-changed - `~/netlab-oracles/opnet/ema/src/nlptpq.em.c`, generated from the case's own
-`nlptp.em.c` by `mk_nlptpq.py` so the two cannot drift apart:
+The issue was opened on 2026-12-10 by the `ptp-link-throughput-delay` capture, at an operating
+point whose queue is never occupied: the reference's samples were all 1 ms - exactly the
+transmission time of a 1000-bit packet at 1 Mbit/s - and ours were all 0. That identified a
+candidate but could not settle it, because with an empty queue and a fixed packet size "wait +
+this packet's transmission time" and "wait + the previous packet's transmission time" are the
+same number.
 
-| parameter | value |
+A **loaded** operating point was then built for the purpose and measured on 2026-12-11/12
+(scenario `NLQ8-load`, generated from this case's own scenario program so the two cannot drift
+apart: 1 Mbit/s duplex link, 2 ms propagation, packet size `uniform_int (400,1600)` bits,
+`exponential (0.00125)` arrivals, rho = 0.8, seeds 1415 and 9265, 20.005 s). A random packet size
+is what makes the question answerable: "this packet's transmission time" and "the one ahead of
+it" are then different numbers. Over all **30 406** transmitted packets of the two runs, the
+deviation of the reference's sample from each candidate:
+
+| candidate | worst deviation over 30 406 packets |
 |---|---|
-| link data rate | 1 Mbit/s, propagation delay 2 ms (the case's own) |
-| `Packet Size` | `uniform_int (400,1600)` bits - RANDOM, so that "the transmission time of this packet" and "of the one ahead of it" are different numbers and can be told apart |
-| `Packet Interarrival Time` | `exponential (0.00125)` s - Poisson, so the queue is occupied |
-| source start / run length | 1.0 s / 20.005 s; seeds 1415 and 9265 |
+| wait + **this** packet's transmission time | **1.8e-15 s** |
+| wait + the PREVIOUS packet's transmission time | 1.24e-3 s |
+| wait alone (what we used to write) | 1.60e-3 s |
 
-Realised operating point, from the exports themselves: offered 794 and 806 packets/s of mean size
-996.6 and 998.5 bits, **link utilisation 0.7913 and 0.8047**, mean number of packets waiting 1.66
-and 1.83, peak 16 on both seeds. The queue is genuinely occupied: the reconstructed waiting time
-runs from 0 to 14.96 ms with a mean of 2.09 ms.
+and the write instant: `max |write instant - that packet's transmission end| = 0 s, exactly`.
+Equivalently, their end-to-end delay minus their queuing delay is the link's propagation delay on
+every packet to 1.1e-15 s. Their realised numbers at that point, seed 1415: n = 15089, mean
+0.003087137 s, **min 0.000400000** (= 400 bits / 1 Mbit/s, the smallest packet's own transmission
+time with zero wait - a lower bound that only this definition explains), max 0.016496695;
+utilisation 0.7913, 1.66 packets waiting on average, peak 16.
 
-**The answer, packet by packet over all 30 406 transmitted packets of the two runs:**
+#### Why we adopt it rather than keep ours
 
-| claim | worst deviation over every packet |
-|---|---|
-| their sample = waiting time + **this packet's own** transmission time | **1.8e-15 s** (double rounding) |
-| their sample = waiting time + the **previous** packet's transmission time | 1.24e-3 s |
-| their sample = waiting time alone (our definition) | 1.60e-3 s |
-| their sample is written at the instant this packet's **last bit** leaves | **0 s, exactly** |
-| their end-to-end delay = their sample + the propagation delay | 1.1e-15 s |
+This project is a 1:1 rebuild, so the reference's definition is the default answer and the burden
+is on keeping ours. Nothing argues for keeping ours:
 
-So: **yes**, their `point-to-point.queuing delay (sec)` is the waiting time plus the service time,
-packet by packet and not merely on average; the service term is the transmission time of **that**
-packet, not of the one ahead of it; and the sample is written at the instant the packet's last bit
-leaves the transmitter, which is the same statement read off the clock instead of off the value.
-The difference from ours is therefore the whole service term and not a constant: over seed 1415 it
-is 0.000997 s on average (the mean service time), 0.0004 s at its smallest (the 400-bit packet)
-and 0.0016 s at its largest.
+* the quantity we wrote is still available and is not lost by the change. The wait alone is
+  `queuing delay - size / data rate`, and both terms are statistics the model already publishes;
+  the reverse direction is not true, because recovering the service term from the wait needs the
+  size of the packet the sample belongs to, which the series does not carry.
+* the difference was NOT a constant offset that a reader could correct for. Measured at the loaded
+  point: 0.000997 s on average and between 0.0004 s and 0.0016 s per packet.
+* nothing in this tree read the statistic. Searched, not assumed - see the next subsection.
 
-The definition is pinned by four numbers and not by one. The reconstruction uses the generator's
-`Traffic Sent (bits/sec)` impulses for each packet's arrival instant and size, the link's
-`utilization` level for its transmission start and end, the link's `throughput (bits/sec)` for the
-size the link saw (identical to the generator's on all 30 406 packets), and the sink's
-`End-to-End Delay (seconds)` for the delivery - and the end-to-end delay minus their queuing delay
-is the propagation delay to 1.1e-15 s on every packet, which no other reading of the statistic
-would give. The reference registers **no** `queue size` statistic on a point-to-point link channel
-in this release - every candidate spelling is refused by name with "Statistic name ... is invalid
-for specified object" - so the occupancy above is reconstructed from the arrival and transmission
-instants rather than read.
+#### Where the sample is written, before and after
 
-Scripts, outside this repository with the reference tooling:
-`~/netlab-oracles/opnet/ema/ev8-batch-a.sh` (the run), `nv2-reconcile.py` (the packet-by-packet
-reconciliation) and `nv2-queue.py` (the operating point).
+`Network::Impl::start_tx` wrote `rec(t.st.qdelay, now, (now - enqueued).seconds())`, at the first
+bit. It no longer writes the statistic at all; it stores `enqueued` on the transmitter channel
+(`TxChannel::cur_enqueued`), and `Network::Impl::tx_end` - which the kernel runs at exactly
+`start_tx + tx_delay`, the last bit - writes `now - cur_enqueued` to the channel's statistic and
+the link direction's. The write sits **before** `tx_end`'s dequeue branch, which tail-calls
+`start_tx` and returns: after it, every packet followed by a queued one would have been skipped,
+which is every packet whose wait is non-zero. `now - cur_enqueued` is a difference of two int64
+picosecond instants, so the service term is exact rather than a sum of two rounded doubles.
 
-**What is still a decision and not a measurement:** which definition we keep. The measurement says
-what theirs is; it does not say that ours is wrong, only that the two are different quantities with
-the same name. A 1:1 rebuild argues for theirs, and the change is one line of where the sample is
-taken - but it is a model change, it belongs with a case that compares the statistic, and no case
-does yet.
+Three consequences worth stating because no test would have failed on them:
+
+1. a transmission still in flight when the run ends now contributes **no sample**, where before it
+   contributed one at its start. The reference does the same - it writes the sample at the last
+   bit, so a packet whose last bit never leaves has none - and the previous measurement of
+   `NLQ8-load` seed 1415 caught the matching oddity on their side from the other direction: a
+   transmission in flight at the end leaves their `utilization` series with an unpaired `100` and
+   their `throughput` series with no row for that packet at all. Both instants are outside every
+   window this project compares over.
+2. the value is larger than it was by one service time, so a *threshold* on this statistic (there
+   is none in this tree) would have moved.
+3. bus and radio transmitters got the change too, because there is one transmitter queue in this
+   module and one `tx_end`. Only the point-to-point case is measured against the reference; the
+   definition is applied to the other two kinds because they are the same queue and the same code,
+   and that is recorded here rather than claimed as a measurement.
+
+#### What depended on the old definition: nothing, and here is the search
+
+* `grep -rn "queuing delay"` over the whole repository: the only writers are
+  `netmodel/src/network.cpp`, the only name assertions are
+  `netmodel/tests/test_statistics.cpp` (names only, no values), the only value assertion was one
+  line of `netmodel/tests/test_ptp.cpp`, and the only documents are this one,
+  `sim/docs/validation.md`, `sim/validation/cases/ptp-link-throughput-delay.md` and the two
+  `spec-ip-icmp.md` lines that describe the **ip** module's own statistic.
+* `ip`'s `IP Interface.Queuing Delay` and `atm`'s switch-port queuing delay are **different
+  statistics of different modules**, computed in their own modules from their own queues, and
+  neither reads netmodel's. They are untouched by this and their own definitions are their own
+  questions.
+* no statwire carries this statistic (only `busy`, the collision status and the received power are
+  wired), so no process model can be reading it.
+* no `.nlm` in the tree selects it, and the only scenario that now does is this case's own, added
+  with the comparison.
+
+#### The statistic is now COMPARED, and the case that compares it
+
+`ptp-link-throughput-delay` compares it under two reductions, `mean` and `max`, taking the case
+from 7 statistics to 9 and the suite gate from 139 to 141. The reference numbers come from a
+re-capture of that case's own scenario on 2026-12-12 with the pattern
+`...l1 [0].point-to-point.queuing delay (sec) -->` added to the six it already exported (six
+patterns, seven values - the end-to-end delay is exported once and reduced twice). The whole
+capture was redone rather than extended, because the earlier run's result containers AND the
+scenario's model files were gone from the VM's shared model directory, so the run had to happen
+again; that makes the seven values the case already compared a reproduction check on the capture
+route, and they came back byte-identical.
+
+The band is **3e-14 s absolute**, which is the same band and the same derivation as the case's end-to-end delay:
+`2 * ulp(100.005) = 2.9e-14 s` bounds the difference of two window means formed from absolute
+simulation times held as doubles. Ours is integer picoseconds and contributes nothing to it.
+
+MEASURED, both sides, seed 1415 of `ptp-link-throughput-delay`, window `[10.005, 100.005)` s.
+The "ours (before)" column is a real run too, not a deduction: the tree at `ee621684` was built in
+a scratch copy with the one line that selects this vector added to `build_ptp_model`, and
+`netlab-validate run-stats ptp-link-throughput-delay --seed 1415` printed it.
+
+| | reference | ours (before) | ours (after) |
+|---|---|---|---|
+| rows in the series | 10002 | 10000 | 10000 |
+| write instants | `k*10 ms + 1 ms` | `k*10 ms` | `k*10 ms + 1 ms` |
+| first and last row | `t = 0` value `Undefined`, terminator at `t = duration` | neither | neither |
+| in-window `count` | 9000 | 9000 | 9000 |
+| in-window `mean` | 0.001000000000001262 | 0 | 0.0010000000000000501 |
+| in-window `max` | 0.00100000000000477 | 0 | 0.001 |
+
+#### What moved in the whole harness: the two new comparisons, and nothing else
+
+`netlab-validate run` over the whole catalogue, the same command on the tree before and after
+(GCC 15, the development build - unoptimised, ASan and UBSan):
+
+| | before (`ee621684`) | after |
+|---|---|---|
+| summary | `145 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error` | `147 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error` |
+| verdict | INCONCLUSIVE (`eth-coax-collisions`, unchanged and unrelated) | INCONCLUSIVE, the same four |
+| `ptp-link-throughput-delay` | 7 pass | 9 pass |
+
+The two text reports were diffed line by line and the whole difference is the two new comparison
+blocks and the summary line: **no other number in any case moved at all**, which is what the
+change predicts - nothing else reads this statistic and no event was added or moved. The four
+inconclusive comparisons are `eth-coax-collisions`'s, which are open for an unrelated reason
+(E-V6's residual, `sim/docs/ethernet.md`). 31 of the tree's ctest suites pass as well (624 s; the
+two validation gates were run separately and the three Qt suites need `-DNETLAB_BUILD_UI=ON`), and
+`netlab-validate determinism ptp-link-throughput-delay` gives identical numbers over all six
+effective partition/thread configurations.
+
+So the two comparisons the case now makes are `mean` -1.2119e-15 s and `max` -4.7701e-15 s
+(ours minus theirs) against a 3e-14 s band, with `sd = 0` on both sides over all ten seeds -
+nothing in this scenario is random, which is why the whole spread is the reference's
+double-precision clock. The capture that produced the reference column reproduced the
+2026-12-10 one exactly: all 70 per-seed samples of the seven statistics that were already
+compared came back byte-identical, which is what makes the eighth and ninth trustworthy.
+
+The two rows the reference has and we do not are the E-V8 family again - an opening row at `t = 0`
+and an end-of-run terminator, on every statistic this module registers - and this capture adds one
+fact to that open item: the opening row of a *Sample* statistic with no value yet prints
+`Undefined`, not `0`. Both instants are outside every window this project compares over.
 
 ## 9. Known limitations / deviations
 * Radio `closure` default is planar range based; OPNET's default uses Earth-curvature
@@ -583,6 +669,15 @@ does yet.
   issue duplicate packet ids (the packet module's limit).
 * Radio receptions whose channel match is `Noise` are kept only as interference; they are not
   counted in receiver throughput or loss statistics.
+* `queuing delay (sec)` carries the transmitted packet's own transmission time as well as its
+  wait, and its sample is written at the packet's LAST bit - the reference's definition and its
+  write instant, both measured, adopted on 2026-12-12 (issue N-V2 above, now closed and
+  COMPARED by `ptp-link-throughput-delay`). Two things about it are deviations rather than
+  agreements, and both are stated here because neither would fail a test:
+  the definition is measured on a POINT-TO-POINT link only and is applied to the bus and radio
+  transmitters because this module has one transmitter queue and one `tx_end`, not because the
+  reference was measured there; and a transmission still in flight when the run ends contributes
+  no sample at all, on both sides, so the last packet of a run can be missing from the series.
 * Link `throughput` is no longer one rule for both link kinds, because the reference's is not
   either - see issues N-V1 and E-V9 above, both fixed. A point-to-point direction's is the
   TRANSMITTER's, written as a held level from the first bit of a transmission and returned to

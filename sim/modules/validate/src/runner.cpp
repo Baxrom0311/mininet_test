@@ -149,6 +149,11 @@ model::Model build_ptp_model(const Params& p, double duration_s) {
             model::StatSelection{l_name, "point-to-point.throughput (packets/sec) -->", model::StatMode::Normal, true});
         sc.statistics.push_back(
             model::StatSelection{l_name, "point-to-point.utilization -->", model::StatMode::Normal, true});
+        // Compared since 2026-12-12, when issue N-V2 was settled: the statistic is the same
+        // quantity on both sides now (wait + the packet's own transmission time, written at its
+        // last bit), so it can be reduced rather than only collected.
+        sc.statistics.push_back(
+            model::StatSelection{l_name, "point-to-point.queuing delay (sec) -->", model::StatMode::Normal, true});
         sc.statistics.push_back(
             model::StatSelection{r_name, "Traffic Sink.End-to-End Delay (seconds)", model::StatMode::Normal, true});
         sc.statistics.push_back(
