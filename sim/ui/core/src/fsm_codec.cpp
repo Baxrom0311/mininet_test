@@ -89,6 +89,8 @@ Value encode_state(const process::StateDef& s) {
         {"forced", Value::boolean(s.forced)},
         {"enter_exec", Value::string(s.enter_exec)},
         {"exit_exec", Value::string(s.exit_exec)},
+        {"enter_code", Value::string(s.enter_code)},
+        {"exit_code", Value::string(s.exit_code)},
         {"doc", Value::string(s.doc)},
     });
 }
@@ -100,6 +102,8 @@ Value encode_transition(const process::TransitionDef& t) {
         {"condition", Value::string(t.condition)},
         {"executive", Value::string(t.executive)},
         {"name", Value::string(t.name)},
+        {"condition_code", Value::string(t.condition_code)},
+        {"executive_code", Value::string(t.executive_code)},
     });
 }
 
@@ -172,6 +176,7 @@ std::optional<FsmCodecError> decode_fail_mode(const Value& c, const char* name,
 }
 
 std::optional<FsmCodecError> decode_states(const Value& table, const std::string& base,
+                                           std::int64_t version,
                                            std::vector<process::StateDef>* out) {
     const Value* list = nullptr;
     if (auto e = get(table, "states", base, ValueKind::List, &list)) return e;
@@ -186,6 +191,11 @@ std::optional<FsmCodecError> decode_states(const Value& table, const std::string
         if (auto e = get_bool(it, "forced", p, &s.forced)) return e;
         if (auto e = get_string(it, "enter_exec", p, &s.enter_exec)) return e;
         if (auto e = get_string(it, "exit_exec", p, &s.exit_exec)) return e;
+        // Version 1 predates authoring: its states carry no code, and empty is what that means.
+        if (version >= 2) {
+            if (auto e = get_string(it, "enter_code", p, &s.enter_code)) return e;
+            if (auto e = get_string(it, "exit_code", p, &s.exit_code)) return e;
+        }
         if (auto e = get_string(it, "doc", p, &s.doc)) return e;
         out->push_back(std::move(s));
     }
@@ -193,6 +203,7 @@ std::optional<FsmCodecError> decode_states(const Value& table, const std::string
 }
 
 std::optional<FsmCodecError> decode_transitions(const Value& table, const std::string& base,
+                                                std::int64_t version,
                                                 std::vector<process::TransitionDef>* out) {
     const Value* list = nullptr;
     if (auto e = get(table, "transitions", base, ValueKind::List, &list)) return e;
@@ -208,6 +219,10 @@ std::optional<FsmCodecError> decode_transitions(const Value& table, const std::s
         if (auto e = get_string(it, "condition", p, &t.condition)) return e;
         if (auto e = get_string(it, "executive", p, &t.executive)) return e;
         if (auto e = get_string(it, "name", p, &t.name)) return e;
+        if (version >= 2) {
+            if (auto e = get_string(it, "condition_code", p, &t.condition_code)) return e;
+            if (auto e = get_string(it, "executive_code", p, &t.executive_code)) return e;
+        }
         out->push_back(std::move(t));
     }
     return std::nullopt;
@@ -330,6 +345,10 @@ model::Value encode_fsm(const process::FsmDef& def) {
         {"attributes", Value::list(std::move(attributes))},
         {"state_vars", Value::list(encode_strings(def.state_vars))},
         {"temp_vars", Value::list(encode_strings(def.temp_vars))},
+        {"header_block", Value::string(def.header_block)},
+        {"function_block", Value::string(def.function_block)},
+        {"diagnostic_block", Value::string(def.diagnostic_block)},
+        {"termination_block", Value::string(def.termination_block)},
         {"intrpts", encode_intrpts(def.intrpts)},
     });
 }
@@ -346,9 +365,10 @@ std::expected<process::FsmDef, FsmCodecError> decode_fsm(const model::Value& tab
     const std::string base;
     std::int64_t version = 0;
     if (auto e = get_int(table, "fsm_version", base, &version)) return std::unexpected(*e);
-    if (version != kFsmEncodingVersion) {
+    if (version < kFsmEncodingVersionMin || version > kFsmEncodingVersion) {
         return std::unexpected(FsmCodecError{
-            "fsm_version", "this build reads state-table version " +
+            "fsm_version", "this build reads state-table versions " +
+                               std::to_string(kFsmEncodingVersionMin) + " to " +
                                std::to_string(kFsmEncodingVersion) + ", the document says " +
                                std::to_string(version)});
     }
@@ -361,11 +381,17 @@ std::expected<process::FsmDef, FsmCodecError> decode_fsm(const model::Value& tab
         return std::unexpected(FsmCodecError{"subqueue_count", "a subqueue count outside 0..2^32-1"});
     }
     def.subqueue_count = static_cast<std::uint32_t>(subqueues);
-    if (auto e = decode_states(table, base, &def.states)) return std::unexpected(*e);
-    if (auto e = decode_transitions(table, base, &def.transitions)) return std::unexpected(*e);
+    if (auto e = decode_states(table, base, version, &def.states)) return std::unexpected(*e);
+    if (auto e = decode_transitions(table, base, version, &def.transitions)) return std::unexpected(*e);
     if (auto e = decode_attrs(table, base, &def.attributes)) return std::unexpected(*e);
     if (auto e = decode_strings(table, "state_vars", base, &def.state_vars)) return std::unexpected(*e);
     if (auto e = decode_strings(table, "temp_vars", base, &def.temp_vars)) return std::unexpected(*e);
+    if (version >= 2) {
+        if (auto e = get_string(table, "header_block", base, &def.header_block)) return std::unexpected(*e);
+        if (auto e = get_string(table, "function_block", base, &def.function_block)) return std::unexpected(*e);
+        if (auto e = get_string(table, "diagnostic_block", base, &def.diagnostic_block)) return std::unexpected(*e);
+        if (auto e = get_string(table, "termination_block", base, &def.termination_block)) return std::unexpected(*e);
+    }
     if (auto e = decode_intrpts(table, base, &def.intrpts)) return std::unexpected(*e);
     return def;
 }

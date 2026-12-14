@@ -10,23 +10,39 @@
 //
 // THE ENCODING. The state table is a compound whose fields are, in this order:
 //
-//   fsm_version     Int     1. Refuse anything else rather than guess.
+//   fsm_version     Int     the version this table is written in. This build WRITES 2 and READS
+//                           1 and 2; anything else is refused by name rather than guessed at.
 //   model           String  FsmDef::model
 //   initial         String  FsmDef::initial ("" = the first state)
 //   doc             String  FsmDef::doc
 //   subqueue_count  Int     FsmDef::subqueue_count
 //   states          List of compound { name, forced, enter_exec, exit_exec, doc }
+//                           and, from version 2, { enter_code, exit_code }
 //   transitions     List of compound { from, to, condition, executive, name }
+//                           and, from version 2, { condition_code, executive_code }
 //   attributes      List of compound { name, kind, int, double, string, units, doc,
 //                                      symbols: List of compound { name, value } }
 //   state_vars      List of String
 //   temp_vars       List of String
+//   header_block       String  version 2 only
+//   function_block     String  version 2 only
+//   diagnostic_block   String  version 2 only
+//   termination_block  String  version 2 only
 //   intrpts         compound { begsim, endsim, failure, recovery, interval_ps, priority,
 //                              super_priority }
 //
 // Decisions worth knowing, each with its reason:
 //
-//  * EVERY field is written, even at its default. The encoding is then one shape, a decoder
+//  * VERSION 2 ADDED THE CODE a user writes, and nothing else. `sim/docs/model-authoring.md` has
+//    the design: a state's executive is a NAME the engine binds, and the body behind that name
+//    could only come from C++ until now. The bodies live beside the names - `enter_code` beside
+//    `enter_exec` - so that the engine's wiring and the user's text stay separate things.
+//    Version 1 is still read, because a document that predates authoring is not a broken one;
+//    its machines decode with every code field empty, which is exactly what they mean. This is
+//    the one place where "if absent" reasoning is allowed, and it is keyed on the version rather
+//    than on whether a field happens to be there - a version-2 table missing `enter_code` is
+//    refused, not patched.
+//  * EVERY field OF ITS VERSION is written, even at its default. The encoding is then one shape, a decoder
 //    needs no "if absent" rules, and `.nlm` stays canonical: the same machine always produces
 //    the same bytes, which is what the format's writer promises and what a diff of two saved
 //    documents depends on.
@@ -55,7 +71,11 @@
 
 namespace netlab::ui {
 
-inline constexpr std::int64_t kFsmEncodingVersion = 1;
+// What this build writes. Raised to 2 when the state table learnt to carry the user's code.
+inline constexpr std::int64_t kFsmEncodingVersion = 2;
+// The oldest it reads. Every version in [kFsmEncodingVersionMin, kFsmEncodingVersion] decodes;
+// the fields a newer version added come out empty, which is their meaning in an older document.
+inline constexpr std::int64_t kFsmEncodingVersionMin = 1;
 
 struct FsmCodecError {
     std::string path;     // e.g. "states[3].name", relative to the state table
@@ -67,8 +87,8 @@ struct FsmCodecError {
 // (which produces the full shape with empty lists, not an empty compound).
 model::Value encode_fsm(const process::FsmDef& def);
 
-// Decodes a state table. An empty compound is an empty machine; anything else must carry
-// `fsm_version` 1 and the fields above with the kinds above.
+// Decodes a state table. An empty compound is an empty machine; anything else must carry an
+// `fsm_version` this build reads and that version's fields, with the kinds above.
 std::expected<process::FsmDef, FsmCodecError> decode_fsm(const model::Value& table);
 
 // Reads the machine of the named process model out of a document, which is what every FSM
