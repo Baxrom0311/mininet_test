@@ -2,6 +2,7 @@ add_library(netlab_process
   src/types.cpp
   src/attributes.cpp
   src/fsm.cpp
+  src/generate.cpp
   src/json.cpp
   src/subqueue.cpp
   src/process.cpp
@@ -19,6 +20,7 @@ target_link_libraries(netlab_process_kpcov PRIVATE netlab_process)
 
 add_executable(netlab_process_tests
   tests/test_fsm.cpp
+  tests/test_generate.cpp
   tests/test_json.cpp
   tests/test_subqueue.cpp
   tests/test_streams.cpp
