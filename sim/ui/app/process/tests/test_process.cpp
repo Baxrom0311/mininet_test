@@ -382,13 +382,15 @@ TEST_CASE("a state table this build cannot read opens as the path of the field i
         model::Model m = sample_document();
         model::Value table = ui::encode_fsm(machine());
         for (model::NamedValue& nv : table.fields) {
-            if (nv.name == "fsm_version") nv.value = model::Value::integer(2);
+            // 3, not 2: version 2 became a version this build DOES read when the state table
+            // learnt to carry the user's code, so the old number no longer tests a refusal.
+            if (nv.name == "fsm_version") nv.value = model::Value::integer(3);
         }
         m.process_models.front().state_table = table;
         Fixture f(std::move(m));
         CHECK(f.editor()->banner().contains(QStringLiteral("fsm_version")));
-        CHECK(f.editor()->banner().contains(QStringLiteral("version 1")));
-        CHECK(f.editor()->banner().contains(QStringLiteral("says 2")));
+        CHECK(f.editor()->banner().contains(QStringLiteral("versions 1 to 2")));
+        CHECK(f.editor()->banner().contains(QStringLiteral("says 3")));
         CHECK(f.diagram()->layout().states.empty());
     }
 }

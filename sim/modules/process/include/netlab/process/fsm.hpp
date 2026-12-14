@@ -30,9 +30,25 @@ struct AttrDef {
 struct StateDef {
     std::string name;
     bool forced = false;
-    std::string enter_exec;  // bound executive name, "" = none
+    // The NAME of the executive the engine binds: `Bindings::find_exec` looks this up, and a name
+    // it does not hold fails the model with `FsmErrc::UnboundExecutive`. "" = none.
+    std::string enter_exec;
     std::string exit_exec;
     std::string doc;
+    // The BODY the user wrote, if this model is authored rather than compiled in. Nothing in the
+    // engine reads these: a generator turns them into the methods that `enter_exec`/`exit_exec`
+    // then name, which is why the name stays the engine's wiring and the body is only cargo here.
+    // Empty on every model this build compiles in, and on every document written before
+    // state-table version 2. See sim/docs/model-authoring.md.
+    //
+    // AT THE END, AND WITH INITIALISERS, ON PURPOSE. Every model compiled into this build fills
+    // a `StateDef` positionally, so a field inserted in the MIDDLE silently shifts a model's
+    // `doc` string into its `enter_code`. The first draft of this change did exactly that and
+    // only `-Werror=missing-field-initializers` caught it. The initialiser is what keeps that
+    // warning useful rather than noisy: without it, every one of those call sites would have to
+    // be edited to say "no code" in a product where almost no model has any.
+    std::string enter_code{};
+    std::string exit_code{};
 };
 
 struct TransitionDef {
@@ -41,6 +57,10 @@ struct TransitionDef {
     std::string condition;  // bound condition name, "default", or "" = unconditional
     std::string executive;  // bound executive name or ""
     std::string name;       // optional label (tr_N)
+    // The bodies behind those two names, on an authored model. Same rule as `StateDef`: the
+    // engine binds by name and never reads these, they go last, and they carry initialisers.
+    std::string condition_code{};
+    std::string executive_code{};
 };
 
 // Module-level interrupt settings carried by every process model (node editor attributes).
@@ -63,8 +83,31 @@ struct FsmDef {
     std::vector<StateDef> states;
     std::vector<TransitionDef> transitions;  // declaration order == evaluation order
     std::vector<AttrDef> attributes;
-    std::vector<std::string> state_vars;  // documentation only ("int server_busy")
+    // Declarations, one per entry, in the form a C++ declaration takes ("int server_busy").
+    // They were documentation when nothing could be generated from them; they are now what the
+    // generator emits as the members that live for one process (`state_vars`) and the ones that
+    // do not (`temp_vars`). Models compiled into this build still only document themselves with
+    // them, which is why nothing here validates them as declarations.
+    std::vector<std::string> state_vars;
     std::vector<std::string> temp_vars;
+    // Model-wide code on an authored model. Four blocks, and they are four because the reference
+    // has six places code can live and two of them are already lists above (`state_vars`,
+    // `temp_vars`). All empty on a model compiled into this build.
+    //
+    //   header_block       what the generated unit begins with: includes, types, constants
+    //   function_block     the helpers the states call
+    //   diagnostic_block   an entry point the KERNEL calls, not the state machine, to print
+    //                      whatever this model wants to say about itself when asked
+    //   termination_block  an entry point the kernel calls once at the end of the run, for a
+    //                      model that has something to free or something final to record
+    //
+    // The last two are a different kind of thing from the first two: they are called from
+    // outside the machine, so the generator emits them as overrides rather than as helpers, and
+    // a model may have them with no states at all.
+    std::string header_block{};
+    std::string function_block{};
+    std::string diagnostic_block{};
+    std::string termination_block{};
     InterruptSettings intrpts;
     std::uint32_t subqueue_count = 0;  // queue modules
     std::string doc;

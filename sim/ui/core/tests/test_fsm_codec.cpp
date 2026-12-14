@@ -2,6 +2,7 @@
 // through `ProcessModel::state_table`, both ways.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,8 @@ TEST_CASE("a machine survives the round trip to a state table and back") {
         CHECK(back->states[i].forced == def.states[i].forced);
         CHECK(back->states[i].enter_exec == def.states[i].enter_exec);
         CHECK(back->states[i].exit_exec == def.states[i].exit_exec);
+        CHECK(back->states[i].enter_code == def.states[i].enter_code);
+        CHECK(back->states[i].exit_code == def.states[i].exit_code);
         CHECK(back->states[i].doc == def.states[i].doc);
     }
     REQUIRE(back->transitions.size() == def.transitions.size());
@@ -215,4 +218,183 @@ TEST_CASE("a machine the codec round-tripped still compiles and runs in the engi
     REQUIRE(engine->invoke().has_value());
     CHECK(engine->state_name() == "idle");
     CHECK(ran == std::vector<std::string>{"exit_idle", "count_it", "enter_send", "enter_idle"});
+}
+
+
+// ------------------------------------------------------------------------------------------
+// State-table version 2: the user's code.
+//
+// The engine binds a state's executive BY NAME and never reads a body, so these fields are
+// cargo as far as `FsmEngine` is concerned. They still have to survive the round trip exactly,
+// because the generator (sim/docs/model-authoring.md) reads them to emit the methods those
+// names then refer to - and a body that comes back changed is a program that comes back
+// changed.
+// ------------------------------------------------------------------------------------------
+
+namespace {
+
+// A machine with code in every place that can hold it, including the characters a format is
+// most likely to mangle: newlines, tabs, quotes, braces and a non-ASCII byte.
+process::FsmDef authored_machine() {
+    process::FsmDef d;
+    d.model = "authored";
+    d.initial = "idle";
+    d.header_block = "#include <cstdint>\n// a header block\n";
+    d.function_block = "static int twice(int x) { return 2 * x; }\n";
+    d.diagnostic_block = "printf(\"seen %d\\n\", packets_seen);";
+    d.termination_block = "/* nothing to free */";
+    d.state_vars = {"int packets_seen", "double last_arrival"};
+    d.temp_vars = {"int i"};
+
+    process::StateDef idle;
+    idle.name = "idle";
+    idle.enter_exec = "enter_idle";
+    idle.enter_code = "packets_seen = 0;\n\tprintf(\"idle: \\\"start\\\"\\n\");\n";
+    idle.exit_exec = "exit_idle";
+    idle.exit_code = "/* \xc3\xbc */ last_arrival = op_sim_time();";
+    process::StateDef send;
+    send.name = "send";
+    send.forced = true;
+    send.enter_exec = "enter_send";
+    send.enter_code = "if (packets_seen > 0) { twice(packets_seen); }";
+    d.states = {idle, send};
+
+    process::TransitionDef tr;
+    tr.from = "idle";
+    tr.to = "send";
+    tr.condition = "READY";
+    tr.condition_code = "return packets_seen > 0;";
+    tr.executive = "count_it";
+    tr.executive_code = "++packets_seen;";
+    tr.name = "tr_0";
+    d.transitions = {tr};
+    return d;
+}
+
+std::int64_t version_of(const model::Value& table) {
+    for (const model::NamedValue& nv : table.fields) {
+        if (nv.name == "fsm_version") return nv.value.i;
+    }
+    return -1;
+}
+
+// Drops the version-2 fields and relabels the table as version 1 - what a document written
+// before authoring existed actually looks like.
+model::Value as_version_1(model::Value table) {
+    static const std::vector<std::string> gone = {"header_block", "function_block",
+                                                  "diagnostic_block", "termination_block"};
+    static const std::vector<std::string> gone_per_item = {"enter_code", "exit_code",
+                                                           "condition_code", "executive_code"};
+    auto strip = [](std::vector<model::NamedValue>& fields, const std::vector<std::string>& names) {
+        std::erase_if(fields, [&](const model::NamedValue& f) {
+            return std::find(names.begin(), names.end(), f.name) != names.end();
+        });
+    };
+    strip(table.fields, gone);
+    for (model::NamedValue& nv : table.fields) {
+        if (nv.name == "fsm_version") nv.value = model::Value::integer(1);
+        if (nv.name == "states" || nv.name == "transitions") {
+            for (model::Value& it : nv.value.items) strip(it.fields, gone_per_item);
+        }
+    }
+    return table;
+}
+
+}  // namespace
+
+TEST_CASE("the user's code survives the round trip byte for byte") {
+    const process::FsmDef def = authored_machine();
+    const model::Value table = encode_fsm(def);
+    CHECK(version_of(table) == ui::kFsmEncodingVersion);
+    CHECK(ui::kFsmEncodingVersion == 2);
+
+    const auto back = decode_fsm(table);
+    REQUIRE(back.has_value());
+    CHECK(back->header_block == def.header_block);
+    CHECK(back->function_block == def.function_block);
+    CHECK(back->diagnostic_block == def.diagnostic_block);
+    CHECK(back->termination_block == def.termination_block);
+    REQUIRE(back->states.size() == 2);
+    CHECK(back->states[0].enter_code == def.states[0].enter_code);
+    CHECK(back->states[0].exit_code == def.states[0].exit_code);
+    CHECK(back->states[1].enter_code == def.states[1].enter_code);
+    CHECK(back->states[1].exit_code.empty());
+    REQUIRE(back->transitions.size() == 1);
+    CHECK(back->transitions[0].condition_code == def.transitions[0].condition_code);
+    CHECK(back->transitions[0].executive_code == def.transitions[0].executive_code);
+
+    // The names the engine binds are untouched by any of this: a body is cargo beside its name,
+    // never a replacement for it.
+    CHECK(back->states[0].enter_exec == "enter_idle");
+    CHECK(back->transitions[0].condition == "READY");
+
+    // Canonical: the same machine encodes to the same value, which is what a diff of two saved
+    // documents depends on.
+    CHECK(encode_fsm(*back) == table);
+}
+
+TEST_CASE("a state table written before authoring existed still reads") {
+    const model::Value v1 = as_version_1(encode_fsm(authored_machine()));
+    REQUIRE(version_of(v1) == 1);
+
+    const auto back = decode_fsm(v1);
+    REQUIRE(back.has_value());
+
+    // Everything version 1 carried is there...
+    CHECK(back->model == "authored");
+    REQUIRE(back->states.size() == 2);
+    CHECK(back->states[0].enter_exec == "enter_idle");
+    CHECK(back->states[1].forced);
+    REQUIRE(back->transitions.size() == 1);
+    CHECK(back->transitions[0].condition == "READY");
+    CHECK(back->state_vars.size() == 2);
+
+    // ...and every code field is empty, because that is what their absence MEANS in a version-1
+    // document - a machine whose behaviour was compiled in, not written.
+    CHECK(back->header_block.empty());
+    CHECK(back->function_block.empty());
+    CHECK(back->diagnostic_block.empty());
+    CHECK(back->termination_block.empty());
+    CHECK(back->states[0].enter_code.empty());
+    CHECK(back->states[0].exit_code.empty());
+    CHECK(back->transitions[0].condition_code.empty());
+    CHECK(back->transitions[0].executive_code.empty());
+
+    // Reading an old document and saving it writes the current version. The machine is the same
+    // machine; only the shape it is stored in moves forward.
+    CHECK(version_of(encode_fsm(*back)) == 2);
+}
+
+TEST_CASE("a version-2 table missing a code field is refused, not patched") {
+    SECTION("a state without enter_code") {
+        model::Value table = encode_fsm(authored_machine());
+        for (model::NamedValue& nv : table.fields) {
+            if (nv.name != "states") continue;
+            std::erase_if(nv.value.items[0].fields,
+                          [](const model::NamedValue& f) { return f.name == "enter_code"; });
+        }
+        const auto def = decode_fsm(table);
+        REQUIRE_FALSE(def.has_value());
+        CHECK(def.error().path == "states[0].enter_code");
+    }
+    SECTION("a table without function_block") {
+        model::Value table = encode_fsm(authored_machine());
+        std::erase_if(table.fields,
+                      [](const model::NamedValue& f) { return f.name == "function_block"; });
+        const auto def = decode_fsm(table);
+        REQUIRE_FALSE(def.has_value());
+        CHECK(def.error().path == "function_block");
+    }
+    SECTION("a code field of the wrong kind") {
+        model::Value table = encode_fsm(authored_machine());
+        for (model::NamedValue& nv : table.fields) {
+            if (nv.name != "transitions") continue;
+            for (model::NamedValue& f : nv.value.items[0].fields) {
+                if (f.name == "executive_code") f.value = model::Value::integer(7);
+            }
+        }
+        const auto def = decode_fsm(table);
+        REQUIRE_FALSE(def.has_value());
+        CHECK(def.error().path == "transitions[0].executive_code");
+    }
 }
