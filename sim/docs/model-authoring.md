@@ -45,10 +45,23 @@ the second is the point of the product.
 From the study notes outside this repository (`~/netlab-oracles/opnet-study/`), all of it observed
 on the installation rather than taken from documentation:
 
-- A process model file holds **declaration blocks** — a header block, state variables, temporary
-  variables — the FSM's states and transitions with their canvas coordinates, **and the user's C
-  code, stored inside the model file, one source line at a time**. The model file is the source of
-  truth.
+- A process model file holds **declaration blocks**, the FSM's states and transitions with their
+  canvas coordinates, **and the user's C code, stored inside the model file, one source line at a
+  time**. The model file is the source of truth.
+- **There are six code blocks, not the three the file-format note had named.** The process editor's
+  toolbar carries one button each, and they are, by their captions: state variables, temporary
+  variables, header block, function block, diagnostic block, termination block. The first opens the
+  members that persist for the life of one process, the second the ones that do not, the third the
+  declarations the unit begins with, the fourth the helpers the states call, and the last two are
+  entry points the kernel calls rather than the state machine — one for a debugging hook, one for
+  the end of the run. This settles open item 1 below, and it settles it **larger** than the design
+  guessed.
+- **Compiling is a first-class action in the editor, not a side effect of running.** The process
+  editor has its own `Compile` menu beside `FSM` and `Code Blocks`. So the author's loop is edit,
+  compile, read diagnostics — which is why section 3.4 is a phase of its own here.
+- **The editor shows how much code each state holds.** Under every state in the diagram is a pair
+  of numbers, the line counts of its entry and exit blocks (`47 / 16` on one state of the Ethernet
+  MAC model, `224 / 270` on another). A state's weight is visible without opening it.
 - A separate tool **generates a C translation unit** from that model file. In the shipped library
   there are 353 model files and only 172 generated units, so the generated file is a build artefact
   and not part of the model.
@@ -135,6 +148,26 @@ loader refuses.
   about a second, but that is a guess and is marked as one: it must be measured on this machine
   before any figure is quoted, the way every other figure in these documents is.
 
+## 4a. A gap the authoring path inherits: the layout is computed, and theirs is not
+
+Both editors in this product compute their geometry — the node editor lays modules out in bands by
+kind, the process editor runs a breadth-first layering over the states — and neither lets anything
+be dragged. That was decided deliberately and for good reasons, which `ui-node.md` and
+`ui-process.md` each argue in their own geometry section.
+
+Observation of a real model shows the cost of it at scale. A 64-port Ethernet switch node model in
+the reference library holds on the order of **three modules per port plus a shared switching
+processor** — close to two hundred modules — arranged by hand into a readable fan, with the ports
+down both sides and the streams converging on the centre. A computed band layout over two hundred
+modules produces a band two hundred wide. The diagram would be correct and unreadable.
+
+This is **not** part of the authoring path and is not fixed here, but it is recorded here because
+authoring is what will produce models that large: as soon as a user can create node models, they
+will create one with sixty-four ports, and the first thing they will meet is this. The options are
+to store positions in the model (which the reference does, and which makes the model file carry
+presentation), to improve the computed layout for repetitive structure, or to allow dragging over a
+computed starting point. None of them is chosen yet.
+
 ## 5. Clean room
 
 Nothing here was copied. The block set, the pipeline and the external-compiler requirement are
@@ -145,8 +178,11 @@ stay outside the repository under `~/netlab-oracles/`.
 
 ## 6. What is NOT settled
 
-1. Whether the declaration blocks are four or fewer. The reference's set was observed; ours should
-   be justified by what a model actually needs, and that argument has not been made.
+1. ~~Whether the declaration blocks are four or fewer.~~ **Settled by observation (section 2): the
+   reference has six.** What is still open is whether ours needs all six — in particular whether a
+   diagnostic block earns its place in a product whose debugger story is not yet written, and
+   whether temporary variables are worth a block of their own rather than ordinary locals in the
+   method the generator already emits.
 2. Whether a transition condition should be an expression rather than a statement block.
 3. What happens to a document whose models carry code when it is opened where no compiler exists —
    refuse the run with a clear reason, or run the models that need no compilation.
