@@ -90,6 +90,22 @@ invalid while it is being built and a tool that interrupts you about it is a too
 
 ## 3. THE GEOMETRY DECISION
 
+> **SUPERSEDED on 2026-12-14 by `model-authoring.md` section 4a.** This section decided that the
+> layout is computed and that a module cannot be dragged. That verdict has been reversed: module
+> positions are stored in the model, and `ui::layout_of_node_model` becomes the arrangement a model
+> is given when it has none — at creation, or on reading a document written before positions
+> existed.
+>
+> Everything this section says about *how* the computed layout works is still accurate and still
+> runs; only its verdict is out of date. Its pricing of the alternative, below, is what the
+> reversal paid, and it is the reason the decision was made in writing rather than drifted into.
+>
+> The cause is the authoring path. This section's argument rests on the premise that no model in
+> existence has a coordinate, which was true while every model shipped inside the product. As soon
+> as a user can create a node model, the models that exist are the ones a user arranged — and a
+> user will build a sixty-four-port switch, where a band layout two hundred modules wide is correct
+> and unreadable.
+
 The document format has **no geometry** for the things these two editors draw. `model::Module`
 has a name, a kind, a process model and attributes and no x/y. A `model::PacketField` has no
 position at all — its order in the list *is* its position. `model::NodeModel` has no extension
