@@ -81,6 +81,19 @@ file, no library and no long-running job here, so there is nothing to ask about.
 
 ## 3. THE GEOMETRY DECISION: the layout is computed, and nothing is dragged
 
+> **SUPERSEDED on 2026-12-14 by `model-authoring.md` section 4a.** This section decided that the
+> layout is computed and that nothing is dragged. That verdict has been reversed: state positions
+> are stored in the model, and `ui::layout_fsm` becomes the arrangement a machine is given when it
+> has none — at creation, or on reading a state table that carries no coordinates.
+>
+> Everything this section says about *how* `layout_fsm` works is still accurate and still runs, and
+> its four numbered reasons are still the reasons the computed layout is kept as the starting
+> arrangement rather than deleted. Only the verdict that nothing may be dragged is out of date.
+>
+> Note what this section already said: the open question it listed first was exactly this one. The
+> premise it rested on — that no model in existence carries an x or a y — stops holding the moment
+> a user can create a process model, which is what the authoring path does.
+
 The document format carries **no geometry for a state machine**. `model::ProcessModel` is a name, a
 description, attributes, a `Value` state table, packet-format references and extensions;
 `sim/ui/core/include/netlab/ui/fsm_codec.hpp` adds no coordinates to the encoding. So either the

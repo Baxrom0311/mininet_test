@@ -90,9 +90,17 @@ the diagram's labels — and gain the **bodies**:
 
 - `StateDef`: `enter_code`, `exit_code`
 - `TransitionDef`: `condition_code`, `executive_code`
-- `ProcessModel`: a header block (includes and declarations), state variables (the members that
-  persist for the life of one process), a function block (helpers the states call), and temporary
-  variables.
+- `ProcessModel`: **all six blocks, and all six are needed.** A header block (what the unit begins
+  with: includes and file-scope declarations), state variables (the members that persist for the
+  life of one process), temporary variables (the ones that do not), a function block (the helpers
+  the states call), a diagnostic block and a termination block.
+
+  The last two are the ones the first draft of this design left out, and they are in deliberately.
+  They are entry points the **kernel** calls rather than the state machine, and that is exactly why
+  no state is a natural home for them: a protocol a user writes has an end-of-run obligation — a
+  counter to flush, a queue to account for, a statistic to close — that does not belong to any one
+  state, and a model that cannot be asked to describe its own state is a model whose author debugs
+  it by rebuilding it. Decided 2026-12-14. This closes open item 1 below.
 
 Serialisation is additive by luck of an earlier decision: `model::ProcessModel::state_table` is an
 opaque `Value` compound (`sim/modules/model/include/netlab/model/model.hpp:118`) with a
@@ -133,6 +141,43 @@ the typo is. It is listed as its own phase for that reason and must not be folde
 `sim/ui/core`, validated the way every other command in that layer is: refusing exactly what the
 loader refuses.
 
+### 3.6 The code editor: a block is opened, read and changed in its own window
+
+Observed on the reference: choosing a block opens a **separate window** holding only that block's
+text. Its title is the path to what is being edited — model, then state, then which block — it
+carries its own File and Edit menus and an options menu, a small toolbar for undo, redo and the
+clipboard, a line-number gutter down the left, colouring that distinguishes comments, literals,
+keywords and called names, and a status bar showing which line the caret is on. The state diagram
+stays open behind it, and more than one block can be open at a time.
+
+**We do the same**, and the window's shape is not decoration:
+
+- a block is edited *against* the diagram, not instead of it — the author needs to see which state
+  they are typing into;
+- the blocks of one model are edited together. An enter block and the function block holding the
+  helper it calls are one thought; a single editor that had to be closed between them would make
+  the author save, close and reopen to read their own helper;
+- the title carrying model, state and block is what keeps several open windows apart.
+
+What this needs that `sim/ui/core` does not have today:
+
+- **A code buffer with its own undo stack, separate from the model's.** Typing must not push four
+  hundred entries onto the `Command` stack that owns the document. The block reaches the model as
+  **one** command — `SetStateCode`, `SetTransitionCode`, `SetModelBlock` — when the editor commits;
+  character-level undo lives inside the editor and never touches the document. This is the same
+  separation the project canvas already makes for a drag, arrived at for the same reason.
+- **A lexer, and only a lexer.** It classifies comments, string and character literals, numbers,
+  keywords and identifiers followed by `(`. It is not a parser and must never be one: if it is
+  wrong, text is coloured wrongly, and that is the whole of the damage it can do.
+- **An `EditError` for committing into a hole.** A state can be deleted in the diagram while an
+  editor on its enter block is open. The commit is refused and says which state went. It does not
+  silently recreate it, and it does not discard the text without saying so.
+
+The window is Qt and lives in `sim/ui/app/process`. The buffer, the undo stack, the lexer, the
+commit rule and the error cases are Qt-free, live in `sim/ui/core`, and are tested headlessly —
+which is what keeps the rule in `CONTRACT.md` intact and keeps the editor's logic testable without
+a display.
+
 ## 4. What this costs, stated before it is paid
 
 - **A C++ compiler becomes a runtime requirement** of the authoring half of the product. The
@@ -148,25 +193,63 @@ loader refuses.
   about a second, but that is a guess and is marked as one: it must be measured on this machine
   before any figure is quoted, the way every other figure in these documents is.
 
-## 4a. A gap the authoring path inherits: the layout is computed, and theirs is not
+## 4a. The geometry decision is REVERSED: positions are stored in the model
 
 Both editors in this product compute their geometry — the node editor lays modules out in bands by
 kind, the process editor runs a breadth-first layering over the states — and neither lets anything
-be dragged. That was decided deliberately and for good reasons, which `ui-node.md` and
-`ui-process.md` each argue in their own geometry section.
+be dragged. That was decided deliberately, and `ui-node.md` section 3 and `ui-process.md` section 3
+each argue it at length and price the alternative honestly.
 
-Observation of a real model shows the cost of it at scale. A 64-port Ethernet switch node model in
-the reference library holds on the order of **three modules per port plus a shared switching
-processor** — close to two hundred modules — arranged by hand into a readable fan, with the ports
+The authoring path removes the premise those arguments rest on. Both of them turn on the same
+fact: *the document format carries no geometry, and no model in existence has a coordinate.* That
+was true of a product whose models all ship inside it. It stops being true the moment a user can
+create a node model, because from then on the models that exist are the ones a user arranged.
+
+Observation of a real model shows the size of the problem. A 64-port Ethernet switch node model in
+the reference library holds on the order of three modules per port plus a shared switching
+processor — close to two hundred modules — arranged by hand into a readable fan, with the ports
 down both sides and the streams converging on the centre. A computed band layout over two hundred
-modules produces a band two hundred wide. The diagram would be correct and unreadable.
+modules produces a band two hundred wide. The diagram would be correct and unreadable, and no
+improvement to the band algorithm rescues it: which port belongs next to which is knowledge the
+model does not carry and the author does.
 
-This is **not** part of the authoring path and is not fixed here, but it is recorded here because
-authoring is what will produce models that large: as soon as a user can create node models, they
-will create one with sixty-four ports, and the first thing they will meet is this. The options are
-to store positions in the model (which the reference does, and which makes the model file carry
-presentation), to improve the computed layout for repetitive structure, or to allow dragging over a
-computed starting point. None of them is chosen yet.
+**The decision, taken 2026-12-14: module and state positions are stored in the model, and the
+existing computed layout becomes the starting arrangement for a model that has none.**
+
+Both halves of that sentence carry weight.
+
+- *Stored.* `model::Module` and `process::StateDef` gain a position. Moving one is a command —
+  `MoveModule`, `MoveState` — in `sim/ui/core`, one undo entry per drag, coalesced over the drag
+  the way the project canvas already coalesces a node move.
+- *Starting arrangement, not fallback.* `ui::layout_of_node_model` and `ui::layout_fsm` are not
+  deleted and do not become dead code. They are what a newly created model is given, once, at
+  creation, and they remain the answer for a model read out of an older document that carries no
+  positions — which is then written back with the positions it was given. There is never a model
+  being drawn whose geometry is unknown.
+
+The costs are exactly the ones the two geometry sections already priced. They are now accepted:
+
+- **The format gains presentation.** A node model file stops being purely structural. This is what
+  the reference does. The alternative that keeps the format clean — a sidecar keyed by model and
+  module name — was priced in `ui-node.md` and costs more, because then a rename or a delete has to
+  keep two files in step or leave an orphan behind.
+- **Canonical bytes change.** The writer's rule that one model always produces one byte sequence
+  still holds; what changes is that those bytes now carry coordinates, so a document written by
+  this build differs from one written before it even when nobody dragged anything. That is a
+  version bump, handled the way `fsm_version` 2 is handled in 3.1: read the old, write the new.
+- **The views regain the guards they were spared.** A coordinate that came out of a document can be
+  NaN, infinite or absurd. The project canvas already carries three guards for precisely this, and
+  they are the template for what the node and process views now need. The work is not of an unknown
+  shape.
+- **Two documents must be corrected rather than left to contradict this one.** `ui-node.md`
+  section 3 and `ui-process.md` section 3 state that a module cannot be dragged and that the layout
+  is a pure function of the model. Both now carry a note at the head of that section saying they
+  are superseded here. What they say about *how* the computed layout works stays accurate and still
+  applies, because that layout still runs.
+
+This is recorded in the authoring design rather than in the UI documents because authoring is its
+cause. It is not a change of taste about editors; it is the consequence of letting a user build
+models large enough that no automatic arrangement can serve them.
 
 ## 5. Clean room
 
@@ -178,16 +261,23 @@ stay outside the repository under `~/netlab-oracles/`.
 
 ## 6. What is NOT settled
 
-1. ~~Whether the declaration blocks are four or fewer.~~ **Settled by observation (section 2): the
-   reference has six.** What is still open is whether ours needs all six — in particular whether a
-   diagnostic block earns its place in a product whose debugger story is not yet written, and
-   whether temporary variables are worth a block of their own rather than ordinary locals in the
-   method the generator already emits.
+1. ~~Whether the declaration blocks are four or fewer.~~ **Closed 2026-12-14.** Settled twice
+   over: the reference has six (section 2), and all six are adopted, with the reason each is
+   needed, in section 3.1.
 2. Whether a transition condition should be an expression rather than a statement block.
 3. What happens to a document whose models carry code when it is opened where no compiler exists —
    refuse the run with a clear reason, or run the models that need no compilation.
 4. Whether the compiled artefact is cached inside the document or beside it.
 5. Everything in section 4's second and third bullets: the mitigation set, and the latency.
-6. The reference's own generator was not run. The VM's command relay stopped on 2026-12-12 at
+6. Inside the geometry decision of 4a, which settles *that* positions are stored but not these:
+   what a coordinate's unit is, and whether it is clamped on read or on write; whether a position
+   is optional per module — so that a module added to an arranged model is placed by the layout
+   engine while its neighbours keep theirs — or required for all or for none; and whether the
+   editors keep an explicit "arrange automatically" command that throws the stored positions away.
+7. Inside the editor of 3.6: it commits a block "when the editor commits", and which gesture that
+   is — closing the window, losing focus, an explicit apply, or all three — is not decided. It is
+   the difference between an editor that loses an author's work and one that does not, so it is
+   listed here rather than left to whoever writes the widget.
+8. The reference's own generator was not run. The VM's command relay stopped on 2026-12-12 at
    11:57 and this design did not need it, but a measurement of what the reference emits — and of how
    long it takes — is still owed before any claim of 1:1 on the authoring path.
