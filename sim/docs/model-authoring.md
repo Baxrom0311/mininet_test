@@ -523,10 +523,14 @@ The costs are exactly the ones the two geometry sections already priced. They ar
   they are the template for what the node and process views now need. The work is not of an unknown
   shape.
 - **Two documents must be corrected rather than left to contradict this one.** `ui-node.md`
-  section 3 and `ui-process.md` section 3 state that a module cannot be dragged and that the layout
-  is a pure function of the model. Both now carry a note at the head of that section saying they
-  are superseded here. What they say about *how* the computed layout works stays accurate and still
-  applies, because that layout still runs.
+  section 3 and `ui-process.md` section 3 stated that a module cannot be dragged and that the
+  layout is a pure function of the model. They carried a note at the head of that section saying
+  they were superseded here; **since 2026-12-17 both sections instead describe what the editors
+  do**, and each keeps its original argument underneath — `ui-node.md` 3.0 and 3.3,
+  `ui-process.md` 3.0 and 3.2 — with every item the argument priced marked as fixed, still true,
+  or answered. What they say about *how* the computed layout works stays accurate and still
+  applies, because that layout still runs. (And the layout *is* still a pure function of the
+  model: a position is part of the model.)
 
 This is recorded in the authoring design rather than in the UI documents because authoring is its
 cause. It is not a change of taste about editors; it is the consequence of letting a user build
@@ -697,8 +701,8 @@ stay outside the repository under `~/netlab-oracles/`.
      before positions existed — which is what an older document and every model compiled into this
      build get — and a newly added object appears in a block of its own under the arrangement:
      visible, never on top of a neighbour, and in a place a test can name. The alternative, letting
-     a new module keep its computed column index in a 200-module list, puts it 33 000 units to the
-     right of everything, which is off screen and useless.
+     a new module keep its computed column index in a 200-module list, puts it at the right-hand
+     end of a band over ten thousand units wide - off screen, and useless.
 
    **The editors KEEP an explicit "arrange automatically"** — `ui::ArrangeNodeModel` and
    `ui::ArrangeFsm`, in both editors' menus. Three reasons:

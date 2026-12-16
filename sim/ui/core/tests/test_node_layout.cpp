@@ -721,9 +721,10 @@ TEST_CASE("the computed arrangement is what Arrange would store", "[node_layout]
 
 TEST_CASE("a two-hundred-module node model is readable once it is arranged", "[node_layout]") {
     // The case section 4a is FOR: three modules per port plus a switching processor. The
-    // computed band layout is correct and unreadable - two hundred columns, 33 000 units wide,
-    // four boxes on screen at the zoom the editor opens at. Arranged by hand into a fan it is a
-    // diagram a person can work in, and this is that arithmetic with nothing hand-waved.
+    // computed band layout is correct and unreadable - 64 columns per band, over ten thousand
+    // units across, a handful of boxes on screen at the zoom the editor opens at. Arranged by
+    // hand into a fan it is a diagram a person can work in, and this is that arithmetic with
+    // nothing hand-waved: both widths below are measured here, not quoted from somewhere.
     model::Model m;
     m.name = "switch_doc";
     model::ProcessModel pm;

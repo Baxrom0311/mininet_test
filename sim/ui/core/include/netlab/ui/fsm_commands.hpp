@@ -189,9 +189,12 @@ private:
 // ONE DRAG IS ONE UNDO ENTRY, through `absorb`, exactly as `ui::MoveModule` and `ui::MoveNode`
 // do it. Note what that costs here and nowhere else: an `FsmCommand` keeps the whole previous
 // state table to revert itself, so the entry a drag leaves behind is the size of the machine.
-// The drag's LATER moves are absorbed and thrown away, so one drag costs one table and not one
-// per mouse event - which is the difference between a 200-state machine's history growing by
-// 334 KiB per drag and by 334 KiB per mouse event.
+// The drag's later moves are absorbed and thrown away, so a drag costs ONE table however many
+// mouse events it took - the difference between a history that grows by the size of the machine
+// per drag and one that grows by it per mouse event. `sim/docs/ui-core.md` 9.2 measured that
+// table at 334 KiB on a 200-state machine. `test_fsm_commands.cpp` asserts the property rather
+// than the figure: thirty coalesced moves leave `Document::history_bytes()` at exactly what one
+// move left it.
 class MoveState final : public FsmCommand {
 public:
     MoveState(std::string process_model, std::string state, double x, double y);

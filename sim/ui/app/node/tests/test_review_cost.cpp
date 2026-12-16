@@ -39,8 +39,8 @@
 #include <string>
 #include <vector>
 
-#include "netlab/ui/node_model_commands.hpp"
 #include "netlab/ui/node_layout.hpp"
+#include "netlab/ui/node_model_commands.hpp"
 #include "netlab/ui/packet_commands.hpp"
 #include "node_fixture.hpp"
 #include "qt_events.hpp"
