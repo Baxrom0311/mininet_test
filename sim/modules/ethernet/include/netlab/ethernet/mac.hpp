@@ -87,7 +87,7 @@ private:
 
     // helpers
     void register_statistics();
-    void write_frame_waiting();
+    void write_frame_waiting(bool waiting);
     void process_interrupts(bool set_ifg_timer);
     void accept_from_llc();
     void accept_from_phys();
