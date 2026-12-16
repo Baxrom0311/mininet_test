@@ -1108,7 +1108,7 @@ taps every carrier that can reach a station at a decisive instant reaches it at 
 gap, never inside Part 1, so the parameter is unobservable here. It is still a parameter, because
 the standard says it is one and because a scenario with a different topology could see it.
 
-#### What is still open: the loaded frame delay, 10.3 % low
+#### What is still open: the loaded frame delay, about a tenth low
 
 Four comparisons now read `inconclusive` - neither equivalence nor a difference established at
 twenty seeds. Three of them are thin: the two collision counts are 2.05 % and 1.90 % low against
@@ -1136,6 +1136,51 @@ long a frame waits**, not in how often it collides. The candidates, in the order
 `Ethcoax.Deference Time (sec)` is the statistic that would separate the first from the second, and
 both sides register it; adding it to the case is the next thing to do, and it is what section 10.7
 of the case notes already asked for before any of this was fixed.
+
+#### The deference model was taken to the reference's seven states, and the residual did NOT close (2026-12-17)
+
+The deference process was the leading suspect for the residual above, and it was two states where
+the reference's is seven: the model could not see the MAC's frame-waiting wire at all, so its
+release at the end of an interframe gap was unconditional where the reference's is a decision. It
+now has the reference's seven states and both of its input wires ("The coax deference process" in
+section 2 has the whole machine, the three differences that remain and why each is there), the
+MAC's `Ethcoax.Frame Waiting` means what the reference means by it, and
+`Ethcoax.Deference Time (sec)` is a running total as the reference's is.
+
+**That did not close the gap.** `netlab-validate run eth-coax-collisions`, the same 20 seeds, the
+same window and the same reference file, development build (GCC 15, Debug, ASan+UBSan):
+
+| quantity (probed station) | offered load | reference | two states | seven states | band |
+|---|---|---|---|---|---|
+| collisions in the window | 29.7 % | 220.75 | 217.2 (-1.61 %) | 209.75 (-4.98 %) | 7.63 % |
+| collisions in the window | 69.2 % | 3752.75 | 3682.5 (-1.87 %) | 3651.45 (-2.70 %) | 3.25 % |
+| transmission attempts per frame | 29.7 % | 1.14691 | 1.14564 (-0.11 %) | 1.14056 (-0.55 %) | 0.945 % |
+| transmission attempts per frame | 69.2 % | 2.08218 | 2.06112 (-1.01 %) | 2.05939 (-1.09 %) | 1.30 % |
+| mean frame delay | 29.7 % | 1.00551 ms | 1.00870 ms (+0.32 %) | 1.00425 ms (-0.13 %) | 1.28 % |
+| **mean frame delay** | **69.2 %** | **4.5054 ms** | **4.03982 ms (-10.33 %)** | **3.95900 ms (-12.13 %)** | **10.69 %** |
+
+`summary: 6 pass, 0 fail, 4 inconclusive` became `summary: 4 pass, 0 fail, 6 inconclusive`, and the
+ctest gate's pinned line moved with it.
+
+**The right reading of -12.13 % against -10.33 % is "unchanged", not "worse".** At twenty seeds our
+loaded delay has a standard deviation of 0.71 to 1.01 ms on a mean near 4 ms, so the standard error
+of the mean is about 5 % and the two 95 % confidence intervals - [3.706, 4.373] ms and
+[3.486, 4.432] ms - each contain the other's point estimate. The case cannot separate a
+1.8-percentage-point move from zero, which is itself a finding: all three candidates listed above
+are of that size, so **this case at twenty seeds cannot test them one at a time**, and the next
+step is more seeds or a statistic that is not the delay. `Ethcoax.Deference Time (sec)` is now
+computed the way the reference computes it, which is what adding it to the case needed.
+
+**Two light-point lines slipped from `pass` to `inconclusive` and no behaviour was lost.** Both
+stay inside their bands (-1.77 % of 2.98 %, -0.55 % of 0.945 %) and both are at the light point,
+where a per-second rate series holds about 25 samples in the window and one sample crossing the
+window edge is worth about 4 %. The cause is not deference: the new statistic wire puts events in
+the queue that were not there before, every later event's sequence number shifts, and the event
+key breaks same-time ties on that sequence. Two checks say the model did not lose anything - a
+six-station segment at the loaded interval over six seeds offers and receives the same frames to
+within those still in flight at the cutoff (0 to 2 of about 4900, no stalls, no station reaching
+the 16-attempt limit), and the three `[isolation]` geometries still read 1.64 collisions per
+forced event. Section 13 of `sim/validation/cases/eth-coax-collisions.md` has both measurements.
 
 #### What the independent audit of the case changed (2026-12-10)
 

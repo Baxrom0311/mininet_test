@@ -164,7 +164,10 @@ add_test(NAME netlab_validate_case_eth_coax_collisions
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/collisions-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/collisions-report.json")
 set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
-  PASS_REGULAR_EXPRESSION "summary: 6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error"
+  # Moved from "6 pass, 0 fail, 4 inconclusive" on 2026-12-17 with the seven-state deference
+  # model: two light-point lines slipped from pass to inconclusive INSIDE their bands, which
+  # section 13 of sim/validation/cases/eth-coax-collisions.md measures and explains.
+  PASS_REGULAR_EXPRESSION "summary: 4 pass, 0 fail, 6 inconclusive, 0 without reference, 0 error"
   # Raised from 2400 s to 7200 s on 2026-12-11, for two reasons that compound.
   # First the E-V6 fix made this case INTRINSICALLY more expensive: our stations now collide at
   # the reference's rate, and every collision adds a jam, a backoff and a retransmission to

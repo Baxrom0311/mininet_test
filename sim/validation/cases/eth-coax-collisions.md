@@ -309,11 +309,14 @@ is quantified, it is isolated to a three-station scenario, and it is **not fixed
 model so that a comparison looks better is the one thing this harness exists to prevent, and the
 fix belongs to the ethernet module with its own tests.
 
-## 8. Verdict: 6 pass, 0 fail, 4 inconclusive
+## 8. Verdict: 6 pass, 0 fail, 4 inconclusive (2026-12-11); 4 pass, 0 fail, 6 inconclusive since 2026-12-17
 
 `netlab-validate run eth-coax-collisions`, 2026-12-11, twenty paired seeds, window [5, 30) s,
 after the E-V6 fix. **Section 11 is the before-and-after and what is still open**; the table and
-the commentary below are this case's own reading of the current numbers.
+the commentary below are this case's reading of the numbers as they stood that day.
+**Section 13 is the current one**: the seven-state deference model of 2026-12-17 moved two of
+these lines from `pass` to `inconclusive` inside their bands and left the residual where it was.
+The verdict is `INCONCLUSIVE` under both.
 
 | statistic | offered load | reference | ours | difference | band | verdict |
 |---|---|---|---|---|---|---|
@@ -827,3 +830,57 @@ the reference's than the uncorrected file said. `netlab_validate_tests` passes w
 24 753 assertions), including the band-sizing check in
 `test_case_eth_coax_collisions.cpp`, which is computed from the captured spread and therefore sees
 the new numbers.
+
+## 13. The seven-state deference model, and what it did to this case (2026-12-17)
+
+`eth_defer_v2` was brought from two states to the reference's seven, and the MAC's
+`Ethcoax.Frame Waiting` was wired to it - see `sim/docs/ethernet.md`, "The coax deference process",
+for the machine and `sim/docs/ethernet.md` issue **E-V6** for why the residual below was the
+reason to do it. Nothing in this case changed: not a band, not a seed, not the window, not a
+reduction, not `opnet.ref`. The same command, the same reference file, the development build
+(GCC 15, Debug, ASan+UBSan), 20 paired seeds, window [5, 30) s:
+
+| statistic | load | reference | two states | seven states | band | verdict |
+|---|---|---|---|---|---|---|
+| `Load (bits/sec)` sum | 29.7 % | 1.1960e7 | 1.19332e7 (-0.224 %) | 1.19420e7 (-0.151 %) | 2.696 % | pass -> pass |
+| `Traffic Received (bits/sec)` sum | 29.7 % | 1.19672e7 | 1.20048e7 (+0.314 %) | 1.17552e7 (-1.772 %) | 2.981 % | pass -> **inconclusive** |
+| `Collision Count` sum | 29.7 % | 220.75 | 217.2 (-1.608 %) | 209.75 (-4.983 %) | 7.631 % | inconclusive -> inconclusive |
+| `Transmission Attempts` mean | 29.7 % | 1.14691 | 1.14564 (-0.111 %) | 1.14056 (-0.554 %) | 0.9452 % | pass -> **inconclusive** |
+| `Delay (sec)` mean | 29.7 % | 1.00551 ms | 1.00870 ms (+0.317 %) | 1.00425 ms (-0.126 %) | 1.278 % | pass -> pass |
+| `Load (bits/sec)` sum | 69.2 % | 2.77272e7 | 2.77592e7 (+0.115 %) | 2.75656e7 (-0.583 %) | 1.717 % | pass -> pass |
+| `Traffic Received (bits/sec)` sum | 69.2 % | 2.78836e7 | 2.79564e7 (+0.261 %) | 2.78960e7 (+0.044 %) | 1.855 % | pass -> pass |
+| `Collision Count` sum | 69.2 % | 3752.75 | 3682.5 (-1.872 %) | 3651.45 (-2.699 %) | 3.249 % | inconclusive -> inconclusive |
+| `Transmission Attempts` mean | 69.2 % | 2.08218 | 2.06112 (-1.012 %) | 2.05939 (-1.095 %) | 1.299 % | inconclusive -> inconclusive |
+| `Delay (sec)` mean | 69.2 % | 4.5054 ms | 4.03982 ms (-10.334 %) | 3.95900 ms (-12.128 %) | 10.69 % | inconclusive -> inconclusive |
+
+`summary: 6 pass, 0 fail, 4 inconclusive` became
+`summary: 4 pass, 0 fail, 6 inconclusive`, and the ctest gate's pinned line in
+`sim/modules/validate/CMakeLists.txt` moves with it. The verdict is `INCONCLUSIVE` either way, so
+the case still does not join `netlab_validate_suite`.
+
+**The residual did not close, and it did not widen either.** The loaded frame delay reads -12.13 %
+where it read -10.33 %, and that difference is **inside this measurement's own noise**: at twenty
+seeds our loaded delay has a standard deviation of 0.71 to 1.01 ms on a mean of about 4 ms, so the
+standard error of the mean is around 5 % and the two 95 % confidence intervals -
+[3.706, 4.373] ms before and [3.486, 4.432] ms after - contain each other's point estimates. The
+honest reading is **unchanged, still about a tenth low**, not "worse". Nothing in this case can
+separate a 1.8-percentage-point move from zero, which is itself part of the answer: section 11's
+three candidates are each of this size, so **this case at twenty seeds cannot test them one at a
+time** and the next step has to be either more seeds or a statistic that is not the delay.
+
+**Why two light-point lines slipped from `pass` to `inconclusive`, and why it is not a behaviour
+change.** Both are inside their bands - -1.77 % of a 2.98 % band, -0.55 % of a 0.945 % band - and
+both are at the LIGHT point, where the per-second rate series holds about 25 samples in the window
+so one sample crossing the window edge is worth about 4 %. What moved them is not deference: the
+new wire from the MAC to the deference process puts events in the queue that were not there
+before, every later event's sequence number shifts with it, and our event key breaks same-time ties
+on that sequence. That re-randomises which of two simultaneous events wins, and the light point's
+statistics are the ones sensitive to it. Two checks say the model itself did not lose anything:
+
+* **nothing is dropped.** A six-station segment at the loaded interval, six seeds, 6 s each: the
+  frames every station offers equal the frames its neighbour receives, to within the handful still
+  in flight at the cutoff (0, 0, 0, 1, 2, 2 frames of about 4900). No station stalls and no
+  station exhausts the 16-attempt limit;
+* **the three `[isolation]` geometries still read 1.64 collisions per forced event**, which is the
+  derived value section 10 of these notes used to pin E-V6, and
+  `tests/test_case_eth_coax_collisions.cpp` asserts it on all three.
