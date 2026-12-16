@@ -121,6 +121,20 @@ struct MplsSetup {
     bool rsvp_sim_efficiency = false;
 };
 
+// The seam between the attribute interfaces of attributes.hpp and `MplsSetup`, applied once by
+// `mpls_mgr` when it initialises -- and so for every process of the node, because they share the
+// one setup record. An attribute whose value differs from the default its model declared for it
+// wins over the field `set_mpls_setup` installed; an absent attribute, or one still at its
+// declared default, leaves the setup alone, so a scenario configured in C++ behaves exactly as it
+// did before. Idempotent.
+//
+// Only the node-wide scalars are read. The tables -- `Interface Information`, `FEC
+// Specifications`, `Traffic Trunk Definitions`, the LSP path objects -- are declared so that a
+// tool can see them, and are still installed through `MplsSetup` and `NodeData`.
+namespace attr {
+void apply_attribute_overrides(process::ObjId module, MplsSetup& setup);
+}  // namespace attr
+
 void set_mpls_setup(process::ObjId module, MplsSetup setup);
 void clear_mpls_setups();
 MplsSetup* setup_of(process::ObjId module);

@@ -4,6 +4,7 @@
 #include <format>
 
 #include "netlab/ip/routing_api.hpp"
+#include "netlab/mpls/attributes.hpp"
 #include "netlab/mpls/log.hpp"
 #include "netlab/mpls/processes.hpp"
 
@@ -36,6 +37,8 @@ const process::FsmDef& MplsLdpMgr::fsm() const {
         process::FsmDef d;
         d.model = std::string(model::mpls_ldp_mgr);
         d.initial = "init";
+        // Spec 18.4 `LDP Parameters`.
+        d.attributes = attr::ldp_attribute_defs();
         d.states = {
             {"init", true, "init", "", "initialise state variables"},
             {"init1", false, "init1", "", "six lower-layer-init interrupts, then the registry record"},
@@ -81,6 +84,8 @@ void MplsLdpMgr::bind(process::Binder& b) {
 
 void MplsLdpMgr::init_enter() {
     setup_ = setup_of(module().objid());
+    // Spec 18: this module's own attribute interface, read over its own copy of the setup.
+    if (setup_ != nullptr) attr::apply_attribute_overrides(module().objid(), *setup_);
     shared_ = std::make_unique<LdpShared>();
     shared_->module = module().objid();
     shared_->setup = setup_;

@@ -15,6 +15,8 @@
 #include <vector>
 
 #include "netlab/mpls/cspf.hpp"
+#include "netlab/process/fsm.hpp"
+#include "netlab/process/types.hpp"
 #include "netlab/mpls/ldp.hpp"
 #include "netlab/mpls/types.hpp"
 
@@ -206,5 +208,40 @@ inline constexpr std::string_view lsp_recovery_parameters = "Recovery Parameters
 inline constexpr std::string_view lsp_fast_reroute_configuration = "Fast Reroute Configuration";
 inline constexpr std::string_view lsp_protection_scheme = "Protection Scheme";
 inline constexpr std::string_view lsp_manytoone_backup_scheme = "Many-to-one Backup Scheme";
+
+// ---- this port's own two module attributes ----------------------------------------------------
+// Neither exists in the reference: `rsvp jitter` switches the 0.5 + uniform(0,1) refresh scaling
+// of spec 13.5, and `rsvp sim efficiency` silences the periodic refreshes the way the other
+// protocol modules' efficiency switches do.
+inline constexpr std::string_view rsvp_jitter = "rsvp jitter";
+inline constexpr std::string_view rsvp_sim_efficiency = "rsvp sim efficiency";
+
+// ---- the published attribute interfaces (spec 18) ---------------------------------------------
+// `FsmDef::attributes` of the four MPLS models that carry an attribute interface in the
+// reference, one function each:
+//
+//   `mpls_mgr`      `MPLS Parameters` (18.3) and the seven simulation attributes (18.2). The
+//                   simulation attributes are declared on the manager because the reference
+//                   declares them in no model file at all -- they are read through
+//                   `op_ima_sim_attr_get` from shared support code -- and the manager is this
+//                   module's root process, which is where the other protocol modules declare
+//                   theirs.
+//   `mpls_config`   the `MPLS_Config` node's own attributes (18.1).
+//   `mpls_ldp_mgr`  `LDP Parameters` (18.4).
+//   `rsvp`          `RSVP Protocol Parameters` (18.5) and this port's own two switches.
+//
+// The other four models -- `mpls_discovery_mgr`, `mpls_session_mgr`, `mpls_lsp_mgr` and
+// `mpls_ldp_topo` -- declare nothing, and neither do their `.pr.m` files, so an empty list there
+// is the parity-correct answer and not a gap.
+//
+// `AttrDef` is flat where the tree is nested, so a leaf is declared under the dotted path spec 18
+// names it by, and `Name`, the row-identity column, is left out.
+const std::vector<process::AttrDef>& mgr_attribute_defs();
+const std::vector<process::AttrDef>& config_attribute_defs();
+const std::vector<process::AttrDef>& ldp_attribute_defs();
+const std::vector<process::AttrDef>& rsvp_attribute_defs();
+
+// `apply_attribute_overrides`, the seam between these four interfaces and `MplsSetup`, is
+// declared beside that struct in processes.hpp.
 
 }  // namespace netlab::mpls::attr

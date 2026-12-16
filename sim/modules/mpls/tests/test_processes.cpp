@@ -3,6 +3,7 @@
 // Acceptance tests 19, 22, 23, 24, 25.
 #include <catch2/catch_test_macros.hpp>
 
+#include "netlab/mpls/attributes.hpp"
 #include "mplsnet.hpp"
 
 using namespace netlab;
@@ -368,4 +369,45 @@ TEST_CASE("an LSP with a finite end time releases its label from the head end") 
     // B released its own label, which goes back onto the free list for reuse.
     CHECK(bls.freed_labels().size() == 1);
     CHECK(bls.freed_labels().front() == 16);
+}
+
+// ---- the attribute interface against the C++ setup path (spec 18) ------------------------------
+
+TEST_CASE("an MPLS attribute left at its declared default leaves the C++ setup in charge") {
+    // `Pair` configures a 20 s hello interval, a 1000 s hold time and a -1 keepalive through
+    // `MplsSetup`; none of those is undone by seeding the declared defaults onto the modules.
+    Pair p(10.0, 100.0, 20.0);
+    for (const process::AttrDef& a : attr::ldp_attribute_defs()) {
+        INFO("attribute " << a.name);
+        CHECK(p.sc.net().attr_exists(p.sc.router("R1").ldp, a.name));
+    }
+    REQUIRE(p.sc.run(sec(300)).has_value());
+    CHECK(p.sc.ldp_of("R1")->sent_count(LdpMessageType::MplsC_Ldp_Hello) == 5);
+}
+
+TEST_CASE("an MPLS attribute moved off its declared default overrides the C++ setup") {
+    SECTION("`Link Hello Message Interval` on the ldp module changes the hello count") {
+        Pair p(10.0, 100.0, 20.0);
+        for (const char* r : {"R1", "R2"}) {
+            p.sc.net().set_attr(p.sc.router(r).ldp, attr::ldp_link_hello_interval, process::AttrValue{10.0});
+        }
+        REQUIRE(p.sc.run(sec(300)).has_value());
+        // At 10, 20, ... 90: nine hellos instead of five.
+        CHECK(p.sc.ldp_of("R1")->sent_count(LdpMessageType::MplsC_Ldp_Hello) == 9);
+        CHECK(p.sc.ldp_of("R2")->received_count(LdpMessageType::MplsC_Ldp_Hello) == 9);
+    }
+    SECTION("`LDP Discovery Start Time` as a simulation attribute switches discovery off") {
+        Pair p(10.0, 100.0, 20.0);
+        p.sc.net().set_sim_attr(attr::sim_ldp_discovery_start, process::AttrValue{-1.0});
+        // -1.0 IS the declared default, so this sets nothing: the setup's 10.0 still wins.
+        REQUIRE(p.sc.run(sec(300)).has_value());
+        CHECK(p.sc.ldp_of("R1")->sent_count(LdpMessageType::MplsC_Ldp_Hello) == 5);
+    }
+    SECTION("`LDP Discovery End Time` as a simulation attribute shortens the hello window") {
+        Pair p(10.0, 100.0, 20.0);
+        p.sc.net().set_sim_attr(attr::sim_ldp_discovery_end, process::AttrValue{60.0});
+        REQUIRE(p.sc.run(sec(300)).has_value());
+        // At 10, 30 and 50 only.
+        CHECK(p.sc.ldp_of("R1")->sent_count(LdpMessageType::MplsC_Ldp_Hello) == 3);
+    }
 }

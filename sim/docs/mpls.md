@@ -167,6 +167,47 @@ the LDP transport and the TE bandwidth counter's home.
 * **Two prose fragments of reference documentation** had survived in section 20's log-message
   table and are reworded; the code never contained any.
 
+## The attribute interface
+
+### The published interface, and what an empty one means
+
+`FsmDef::attributes` is the list a model *declares*: the names, types, defaults, units, doc
+strings and symbol maps that `process::Network` seeds onto a module at creation, that
+`Network::attr_symbol` resolves display strings through, that the process editor encodes and
+that the CLI lists. A model with an empty list cannot be configured from the CLI or the
+interface at all.
+
+An empty list is not automatically a gap. A reference `.pr.m` file's string table begins with
+the model's *own* attributes and then the inherited module set (`begsim intrpt`, `doc file`,
+`nd_module`, ... `super priority`); a model whose table starts straight at `begsim intrpt`
+declares nothing of its own, and for that model an empty list here is the parity-correct answer.
+Every model of this module was checked that way against the installed reference.
+
+**The override rule.** Each of these modules already had its configuration as a C++ setup
+struct, and existing scenarios and tests fill it programmatically. Declaring an attribute must
+not break them, so the seam between the two obeys one rule everywhere: *an attribute whose
+current value differs from the default its model declared wins over the setup struct; an
+attribute that is absent, or still at its declared default, leaves the setup alone.* It is
+idempotent, it changes no run that does not set an attribute, and a declared default is always
+the value **this port** falls back to -- never the reference's, where the two differ -- so a
+user who leaves a setting alone gets the behaviour the module has always had. Where a
+reference default differs from the shipped one, the attribute's own doc string says so.
+
+Four of the eight models declare attributes of their own in the reference, and all four now
+declare them here: `mpls_mgr` publishes `MPLS Parameters` (spec 18.3) plus the seven simulation
+attributes of 18.2, `mpls_config` the five `MPLS_Config` attributes of 18.1 and the name the node
+model promotes the trunk table under, `mpls_ldp_mgr` `LDP Parameters` (18.4), and `rsvp` `RSVP
+Protocol Parameters` (18.5) together with this port's own `rsvp jitter` and `rsvp sim
+efficiency`. `mpls_discovery_mgr`, `mpls_session_mgr`, `mpls_lsp_mgr` and `mpls_ldp_topo` declare
+nothing, matching their own model files.
+
+Two details are worth recording. `MPLS Parameters` and `LDP Parameters` each hold a leaf called
+`Status`, and `AttrDef` is flat, so those two are declared and read under their dotted paths;
+every other leaf of spec 18 is unique across the four models and keeps its own name. And the
+three managers of one node hold three separate copies of `MplsSetup`, one under each module's
+object id, so each reads the interface off its own module over its own copy -- which is why an
+`rsvp` attribute has to be set on the `rsvp` module and an LDP one on the `ldp` module.
+
 ## Tests
 
 `netlab_mpls_tests`, 123 cases. The acceptance tests of spec 25 are named after their numbers:

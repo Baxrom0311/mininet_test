@@ -8,6 +8,7 @@ add_library(netlab_atm
     src/stats.cpp
     src/switch.cpp
     src/processes.cpp
+    src/attributes.cpp
     src/proc_switch.cpp
     src/proc_uni.cpp
     src/builder.cpp
@@ -30,6 +31,7 @@ add_executable(netlab_atm_tests
     tests/test_ipoveratm.cpp
     tests/test_udpoveratm.cpp
     tests/test_scenario.cpp
+    tests/test_attributes.cpp
     ../udp/tests/harness.cpp)
 # The IP and UDP modules' own test harnesses are reused as they are, so that the integration is
 # tested against the real ip and udp modules rather than against stubs of them.

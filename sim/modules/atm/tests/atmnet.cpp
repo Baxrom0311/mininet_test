@@ -149,6 +149,13 @@ ScenarioResult run_scenario(const ScenarioConfig& cfg) {
         srcs.push_back(h);
         gens.push_back(gen);
     }
+    for (const auto& [name, value] : cfg.switch_attrs)
+        for (const SwitchNode& sw : sws) net.set_attr(sw.module, name, value);
+    for (const auto& [name, value] : cfg.host_attrs) {
+        net.set_attr(dst.module, name, value);
+        for (const HostNode& h : srcs) net.set_attr(h.module, name, value);
+    }
+
     b.commit();
 
     (void)net.run_until(SimTime::from_seconds(cfg.horizon));
