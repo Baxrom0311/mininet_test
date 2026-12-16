@@ -464,6 +464,10 @@ void McastDispatch::init_enter() {
     node_->module = module;
     node_->node = op_id_parent(module).value_or(kInvalidObjId);
     if (const McastSetup* s = mcast_setup_of(module); s != nullptr) node_->setup = *s;
+    // The attribute interface the two children publish (spec 9.2, 9.3, 15.5) is read here, once,
+    // before anything in the setup has been used: an attribute set away from its declared default
+    // overrides the field a scenario installed in C++.
+    apply_attribute_overrides(module, node_->setup);
     node_->root = self();
     {
         const std::lock_guard<std::mutex> lk(registry_mutex());

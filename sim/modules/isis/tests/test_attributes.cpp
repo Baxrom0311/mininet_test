@@ -1,7 +1,10 @@
 // Attributes, the FSM tables, the logs, the statistics and the simulation-efficiency guard
 // (spec-isis.md sections 3.2, 4, 5, 6, 16, 18, 20; acceptance tests T-28, T-29, T-33).
+#include <algorithm>
 #include <sstream>
 #include <string>
+#include <variant>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -480,5 +483,78 @@ TEST_CASE("T-40: a Retransmit Interval beyond the tick counter's reach is clampe
     // Thirty ticks have been counted, with no overflow and no reset.
     CHECK(fsm->retrans_count > 0);
     CHECK(fsm->retrans_count < static_cast<std::uint32_t>(kMaxRetransmitInterval));
+    CHECK(t.errors().empty());
+}
+
+// ---- the published attribute interface (spec 16) -----------------------------------------------
+
+namespace {
+
+const netlab::process::AttrDef* find_attr(const netlab::process::FsmDef& d, std::string_view name) {
+    for (const netlab::process::AttrDef& a : d.attributes)
+        if (a.name == name) return &a;
+    return nullptr;
+}
+std::int64_t attr_i(const netlab::process::AttrDef& a) { return std::get<std::int64_t>(a.default_value); }
+double attr_d(const netlab::process::AttrDef& a) { return std::get<double>(a.default_value); }
+const std::string& attr_s(const netlab::process::AttrDef& a) { return std::get<std::string>(a.default_value); }
+
+}  // namespace
+
+TEST_CASE("the isis model publishes its attribute interface and the two children publish none") {
+    const netlab::process::FsmDef& root = Isis::table();
+    REQUIRE_FALSE(root.attributes.empty());
+    // The two children carry no attribute of their own, exactly as their `.pr.m` files do not.
+    CHECK(IsisInterfaceFsm::table().attributes.empty());
+    CHECK(IsisNeighborFsm::table().attributes.empty());
+
+    std::vector<std::string> names;
+    for (const netlab::process::AttrDef& a : root.attributes) names.push_back(a.name);
+    std::sort(names.begin(), names.end());
+    CHECK(std::adjacent_find(names.begin(), names.end()) == names.end());
+    for (const netlab::process::AttrDef& a : root.attributes) CHECK_FALSE(a.doc.empty());
+
+    // The defaults `read_config` falls back to (spec 16.1), level by level where the tree is.
+    CHECK(attr_s(*find_attr(root, "System Type")) == "Level-1-2");
+    CHECK(attr_i(*find_attr(root, "Administrative Weight")) == kDefaultAdminWeight);
+    CHECK(attr_i(*find_attr(root, "System ID Length")) == static_cast<std::int64_t>(kDefaultSystemIdLen));
+    CHECK(attr_i(*find_attr(root, "Maximum Area Addresses")) == static_cast<std::int64_t>(kDefaultMaxAreaAddrs));
+    CHECK(attr_s(*find_attr(root, "Circuit Type")) == "Level-1-2");
+    CHECK(attr_s(*find_attr(root, "Interface Type")) == "Point-to-Point");
+    CHECK(attr_d(*find_attr(root, "Timers.Retransmit Interval")) == kDefaultRetransmitInterval);
+    for (std::size_t k = 1; k <= kIntfLevelMax; ++k) {
+        const std::string sfx = ".Level-" + std::to_string(k);
+        INFO("level " << k);
+        REQUIRE(find_attr(root, "Priority" + sfx) != nullptr);
+        CHECK(attr_i(*find_attr(root, "Priority" + sfx)) == kDefaultPriority);
+        CHECK(attr_i(*find_attr(root, "Metrics" + sfx)) == kDefaultMetric);
+        CHECK(attr_d(*find_attr(root, "Timers.Hello Interval" + sfx)) == kDefaultHelloInterval);
+        CHECK(attr_d(*find_attr(root, "Timers.CSNP Interval" + sfx)) == kDefaultCsnpInterval);
+        CHECK(attr_i(*find_attr(root, "Timers.Hello Multiplier" + sfx)) ==
+              static_cast<std::int64_t>(kDefaultHelloMultiplier));
+        CHECK(attr_s(*find_attr(root, "Metric Style" + sfx)) == "Wide");
+        CHECK(attr_d(*find_attr(root, "SPF Calculation Parameters.Minimum Interval" + sfx)) ==
+              kDefaultSpfMinInterval);
+    }
+    // The six simulation attributes of 16.3 and this port's own two (18.3).
+    CHECK(attr_i(*find_attr(root, "Isis_Sim_Efficiency")) == 0);
+    CHECK(attr_i(*find_attr(root, "ISISC_CONF_LOG_LIMIT")) == kLogLimitDefault);
+    CHECK(attr_i(*find_attr(root, "ISISC_LOW_LEV_LOG_LIMIT")) == kLogLimitDefault);
+    CHECK(attr_i(*find_attr(root, "write isis traffic stats")) == 0);
+    CHECK(attr_i(*find_attr(root, "isis record history")) == 0);
+}
+
+TEST_CASE("seeding the declared defaults onto an isis module leaves the configuration unchanged") {
+    IsisNet t;
+    t.add("A", router("1111.1111.1111", {p2p("10.0.0.1")}, Level::L1L2, "49.0001"));
+    for (const netlab::process::AttrDef& a : Isis::table().attributes) {
+        INFO("attribute " << a.name);
+        CHECK(t.net().attr_exists(t.router("A").isis, a.name));
+    }
+    REQUIRE(t.run(sec(11.0)));
+    const System* sys = t.system("A");
+    REQUIRE(sys != nullptr);
+    CHECK(sys->rte_table.admin_weight == kDefaultAdminWeight);
+    CHECK(sys->system_type == Level::L1L2);
     CHECK(t.errors().empty());
 }

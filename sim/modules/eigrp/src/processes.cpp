@@ -60,6 +60,10 @@ const FsmDef& Eigrp::table() {
             {"IMPORT", "IMPORT", "", "", "tr_import_loop"},
         };
         d.state_vars = {"EigrpT_Module_Sv module_memory", "EigrpT_AS_Params* as_params_array"};
+        // Spec 16.1 and 16.3: the whole `EIGRP Parameters` tree plus the simulation attributes.
+        // `read_config` (src/attributes.cpp) is the reader, and every default declared there is
+        // the value it falls back to, so publishing the interface changes no run.
+        d.attributes = attribute_defs();
         d.intrpts.begsim = true;
         // The module's `failure intrpts` and `recovery intrpts` are both "network wide" in the
         // reference, which is how the root learns that a duplex link somewhere else in the

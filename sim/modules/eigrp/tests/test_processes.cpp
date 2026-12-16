@@ -3,6 +3,11 @@
 // acceptance tests 21.6, 21.7, 21.9, 21.33, 21.39).
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <string>
+#include <variant>
+#include <vector>
+
 #include "eigrpnet.hpp"
 
 using namespace netlab::eigrp;
@@ -491,4 +496,92 @@ TEST_CASE("16.2 the per-AS interface tables round-trip through the attribute tre
     CHECK(e->interfaces().at(0).hello_period == 5.0);
     CHECK(e->interfaces().at(0).hold_time == 15.0);
     CHECK(e->interfaces().at(0).split_hor_flag);
+}
+
+// ---- the published attribute interface (spec 16.1, 16.3) ---------------------------------------
+
+namespace {
+
+const netlab::process::AttrDef* find_attr(const netlab::process::FsmDef& d, std::string_view name) {
+    for (const netlab::process::AttrDef& a : d.attributes)
+        if (a.name == name) return &a;
+    return nullptr;
+}
+std::int64_t attr_i(const netlab::process::AttrDef& a) { return std::get<std::int64_t>(a.default_value); }
+double attr_d(const netlab::process::AttrDef& a) { return std::get<double>(a.default_value); }
+const std::string& attr_s(const netlab::process::AttrDef& a) { return std::get<std::string>(a.default_value); }
+
+}  // namespace
+
+TEST_CASE("the eigrp model publishes its attribute interface, and eigrp_as publishes none",
+          "[eigrp][process][attributes]") {
+    const netlab::process::FsmDef& root = Eigrp::table();
+    REQUIRE_FALSE(root.attributes.empty());
+    // The child carries no attribute of its own, exactly as `eigrp_as.pr.m` does not.
+    CHECK(EigrpAs::table().attributes.empty());
+
+    // No name is declared twice: `Network` seeds one default per name onto the module.
+    std::vector<std::string> names;
+    for (const netlab::process::AttrDef& a : root.attributes) names.push_back(a.name);
+    std::sort(names.begin(), names.end());
+    CHECK(std::adjacent_find(names.begin(), names.end()) == names.end());
+    // Every attribute carries a doc string; the interface is what a user reads.
+    for (const netlab::process::AttrDef& a : root.attributes) CHECK_FALSE(a.doc.empty());
+
+    // Spot-check that the declared defaults are the reference's, as spec 16.1 and 16.3 record
+    // them -- these are the values `read_config` falls back to when the attribute is absent.
+    REQUIRE(find_attr(root, attr::hello_interval) != nullptr);
+    CHECK(attr_d(*find_attr(root, attr::hello_interval)) == kDefaultHelloInterval);
+    CHECK(attr_d(*find_attr(root, attr::hold_time)) == kHoldTimeThreeHelloTimes);
+    CHECK(attr_i(*find_attr(root, attr::admin_weight_internal)) == kDefaultAdminInternal);
+    CHECK(attr_i(*find_attr(root, attr::admin_weight_external)) == kDefaultAdminExternal);
+    CHECK(attr_i(*find_attr(root, attr::variance)) == kDefaultVariance);
+    CHECK(attr_i(*find_attr(root, attr::auto_summary)) == 1);
+    CHECK(attr_s(*find_attr(root, attr::router_id)) == "Auto Assigned");
+    CHECK(attr_s(*find_attr(root, attr::start_time)) == "constant (5)");
+    CHECK(attr_i(*find_attr(root, attr::autonomous_system)) == kAsIdSameAsProcessId);
+    CHECK(attr_d(*find_attr(root, attr::k1)) == 1);
+    CHECK(attr_d(*find_attr(root, attr::k2)) == 0);
+    CHECK(attr_d(*find_attr(root, attr::k5)) == 0);
+    // The simulation attributes of 16.3, and the one default that changes every statistic.
+    CHECK(attr_d(*find_attr(root, sim_attr::stop_time)) == kDefaultStopTime);
+    CHECK(attr_i(*find_attr(root, sim_attr::sim_efficiency)) == 1);
+    CHECK(attr_i(*find_attr(root, sim_attr::conf_log_limit)) == kDefaultConfLogLimit);
+    CHECK(attr_s(*find_attr(root, sim_attr::metric_file)) == sim_attr::default_metric_file);
+    // `Hold Time`'s only symbol is the one the reader resolves to three hello times.
+    REQUIRE(find_attr(root, attr::hold_time)->symbols.size() == 1);
+    CHECK(find_attr(root, attr::hold_time)->symbols.front().first == "3 Hello Times");
+}
+
+TEST_CASE("every deviation switch of spec 19 is declared with the default this port ships",
+          "[eigrp][process][attributes]") {
+    const netlab::process::FsmDef& root = Eigrp::table();
+    const Deviations dv{};
+    CHECK(attr_i(*find_attr(root, "sort after update")) == (dv.sort_after_update ? 1 : 0));
+    CHECK(attr_i(*find_attr(root, "query excludes sender only")) == (dv.query_excludes_sender_only ? 1 : 0));
+    CHECK(attr_i(*find_attr(root, "opnet k5 formula")) == 0);
+    CHECK(attr_i(*find_attr(root, "reliable transport")) == 0);
+    CHECK(attr_d(*find_attr(root, "active time seconds")) == dv.active_time);
+    CHECK(attr_d(*find_attr(root, "rtp retransmit timeout")) == dv.rtp_retransmit_timeout);
+    CHECK(attr_i(*find_attr(root, "rtp max retries")) == static_cast<std::int64_t>(dv.rtp_max_retries));
+}
+
+TEST_CASE("a module built from the eigrp model is seeded with the declared defaults, and the "
+          "configuration it reads is unchanged", "[eigrp][process][attributes]") {
+    // Spec 16.1: the declared default of every attribute is the value `read_config` falls back
+    // to, so seeding them onto the module leaves the configuration the model reads untouched.
+    Topology t;
+    NetIface f;
+    f.address = "10.0.0.1";
+    const NetNode& r = t.add("R1", {f});
+    for (const netlab::process::AttrDef& a : Eigrp::table().attributes) {
+        INFO("attribute " << a.name);
+        CHECK(t.net().attr_exists(r.eigrp, a.name));
+    }
+    const NodeConfig seeded = read_config(r.eigrp);
+    CHECK(seeded.stop_time == kDefaultStopTime);
+    CHECK(seeded.conf_log_limit == kDefaultConfLogLimit);
+    CHECK(seeded.deviations.sort_after_update);
+    CHECK_FALSE(seeded.deviations.reliable_transport);
+    CHECK(seeded.deviations.active_time == Deviations{}.active_time);
 }

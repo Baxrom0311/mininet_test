@@ -214,4 +214,23 @@ void register_models(process::Network& net);
 void apply_config(process::Network& net, process::ObjId eigrp_module, const NodeConfig& cfg);
 NodeConfig read_config(process::ObjId eigrp_module);
 
+// The attribute interface of the `eigrp` process model: `FsmDef::attributes`, which is what the
+// CLI (`netlab info`) and the process editor read. Every entry's default is the value
+// `read_config` falls back to when the attribute is absent, so seeding the declared defaults onto
+// a module changes nothing about a run.
+//
+// Three notes on the shape, all of them consequences of `AttrDef` being flat where the reference's
+// tree is nested (sim/docs/eigrp.md section "The attribute interface"):
+//   * a leaf of a compound is declared under its own name, as `rip` declares its interface-row
+//     columns; the nesting lives in the attribute store, which `apply_config` builds;
+//   * `Name`, the row-identity column of every table, is not declared: it identifies a row rather
+//     than configuring anything, and a flat `Name` on the module would be read as the module's;
+//   * the eight simulation attributes are declared here as documentation of the model's interface,
+//     as `rip` declares its own; the model reads them with `op_ima_sim_attr_get`, so they are set
+//     with `Network::set_sim_attr` and not on the module.
+//
+// `eigrp_as`, the per-AS child, declares nothing: the reference's `eigrp_as.pr.m` carries no
+// attribute of its own either, so an empty list there is the parity-correct answer.
+const std::vector<process::AttrDef>& attribute_defs();
+
 }  // namespace netlab::eigrp

@@ -14,6 +14,9 @@
 
 #include "netlab/netaddr/ipv4.hpp"
 #include "netlab/ospf/constants.hpp"
+#include "netlab/ospf/log.hpp"
+#include "netlab/process/fsm.hpp"
+#include "netlab/process/types.hpp"
 
 namespace netlab::ospf {
 
@@ -30,6 +33,8 @@ inline constexpr std::string_view conf_log_limit = "OSPF Configuration Log Messa
 inline constexpr std::string_view protocol_log_limit = "OSPF Protocol Log Message Limit";
 inline constexpr std::string_view results_log_limit = "OSPF Results Log Message Limit";
 inline constexpr std::string_view lowlevel_log_limit = "OSPF Low-Level Log Message Limit";
+// Read by the shared routing-convergence package rather than by OSPF itself (spec 14.5).
+inline constexpr std::string_view routing_activity_idle_timer = "Routing Activity Idle Timer";
 // module attribute (12.2)
 inline constexpr std::string_view parameters = "OSPF Parameters";
 inline constexpr std::string_view processes = "Processes";
@@ -212,12 +217,41 @@ struct OspfSetup {
     // `Routing Activity Idle Timer`, the simulation attribute the shared routing-convergence
     // package reads; its fall-back value is 5 s (spec 14.5, convergence.hpp).
     double routing_activity_idle_timer = kRoutingActivityIdleTimerDefault;
+    // The four notification-log limits of spec 12.1 / 15.1. Until they were attributes nothing
+    // could move them off `kDefaultLogLimit`, which is still what they are.
+    int conf_log_limit = kDefaultLogLimit;
+    int protocol_log_limit = kDefaultLogLimit;
+    int results_log_limit = kDefaultLogLimit;
+    int lowlevel_log_limit = kDefaultLogLimit;
     // `vendor_name` of the IP module: the loopback stub link costs 0 for exactly this string.
     std::string vendor_name;
     // Keeps a bounded in-memory history of state changes, log entries and sent packets for the
     // tests. Off in a simulation run.
     bool record_history = false;
 };
+
+// ---- the published attribute interface (spec 12) ----------------------------------------------
+// `FsmDef::attributes` of `ospf_v2`: every name above with its type, default, units, doc string
+// and symbol map, which is what the CLI (`netlab info`) and the process editor read. The four
+// child models -- `ospf_process`, `ospf_interface_v2`, `ospf_neighbor_v2` and
+// `ospf_virtual_interface_v2` -- declare nothing, and neither do their `.pr.m` files, so an empty
+// list there is the parity-correct answer and not a gap.
+//
+// `AttrDef` is flat where the tree is nested, so a leaf is declared under the dotted path the
+// specification names it by (`SPF Calculation Parameters.Delay`), and `Name`, the row-identity
+// column, is left out.
+const std::vector<process::AttrDef>& attribute_defs();
+
+// The seam between that interface and `OspfSetup`, applied once by the root process when it
+// initialises. An attribute whose value differs from its declared default wins over the field
+// `set_ospf_setup` installed; an absent attribute, or one still at its declared default, leaves
+// the setup alone -- so a scenario configured in C++ behaves exactly as it did before, and one
+// configured from the CLI or the interface is obeyed. Idempotent.
+//
+// Only the module-wide and process-wide scalars are read: the per-interface, per-area,
+// per-virtual-link and per-external-route tables are declared so that a tool can see them, and
+// are still installed through `OspfSetup`'s own vectors (sim/docs/ospf.md).
+void apply_attribute_overrides(process::ObjId module, OspfSetup& setup);
 
 // The declared defaults, so a test can assert them without building a node.
 InterfaceConfig default_interface_config();

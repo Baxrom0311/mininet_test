@@ -511,4 +511,180 @@ NodeConfig read_config(ObjId eigrp_module) {
     return cfg;
 }
 
+
+// ---- the attribute interface (spec 16.1, 16.3) -------------------------------------------------
+// One entry per configurable name, with the type and the default `read_config` above falls back
+// to. Where the two could drift apart they are written from the same constant.
+
+namespace {
+
+using Symbols = std::vector<std::pair<std::string, double>>;
+
+AttrDef a_int(std::string_view name, std::int64_t v, std::string_view units, std::string_view doc,
+              Symbols syms = {}) {
+    return AttrDef{std::string(name), AttrValue{v}, std::string(units), std::string(doc), std::move(syms)};
+}
+AttrDef a_dbl(std::string_view name, double v, std::string_view units, std::string_view doc,
+              Symbols syms = {}) {
+    return AttrDef{std::string(name), AttrValue{v}, std::string(units), std::string(doc), std::move(syms)};
+}
+AttrDef a_str(std::string_view name, std::string_view v, std::string_view units, std::string_view doc,
+              Symbols syms = {}) {
+    return AttrDef{std::string(name), AttrValue{std::string(v)}, std::string(units), std::string(doc),
+                   std::move(syms)};
+}
+
+// The eight administrative distances the reference offers for every `Administrative Weight`.
+const Symbols& admin_weight_symbols() {
+    static const Symbols s = {{"20", 20.0},  {"90", 90.0},   {"100", 100.0}, {"110", 110.0},
+                              {"115", 115.0}, {"120", 120.0}, {"170", 170.0}, {"220", 220.0}};
+    return s;
+}
+const Symbols& toggle_symbols() {
+    static const Symbols s = {{"Disabled", 0.0}, {"Enabled", 1.0}};
+    return s;
+}
+
+}  // namespace
+
+const std::vector<AttrDef>& attribute_defs() {
+    static const std::vector<AttrDef> defs = [] {
+        std::vector<AttrDef> d;
+        // -- `Process Parameters` / `Address Family Parameters` (16.1) --------------------------
+        d.push_back(a_int(attr::process_id, kDefaultProcessId, "", "identifies one EIGRP process of the node"));
+        d.push_back(a_str(attr::address_family, "IPv4 - Any", "",
+                          "no simulation effect: only IPv4 is modelled"));
+        d.push_back(a_str(attr::vrf_name, "None", "", "the VRF this process is associated with"));
+        d.push_back(a_str(attr::router_id, "Auto Assigned", "",
+                          "dotted quad, or `Auto Assigned` to take IP's router id"));
+        d.push_back(a_str(attr::start_time, "constant (5)", "seconds",
+                          "distribution the first Hello's time is drawn from; an outcome <= 0 becomes 5 s"));
+        d.push_back(a_int(attr::autonomous_system, kAsIdSameAsProcessId, "",
+                          "the AS this process runs under",
+                          {{"Same as Process ID", static_cast<double>(kAsIdSameAsProcessId)}}));
+        d.push_back(a_int(attr::auto_summary, 1, "", "summarise at a major-network boundary", toggle_symbols()));
+        d.push_back(a_str(attr::active_time, "Disabled", "minutes",
+                          "no simulation effect unless the `sia timer` deviation is set"));
+        d.push_back(a_int(attr::variance, kDefaultVariance, "",
+                          "multiplier on the feasible distance for unequal-cost load sharing",
+                          {{"1", 1.0}, {"2", 2.0}, {"3", 3.0}}));
+        d.push_back(a_str(attr::traffic_share, "Balanced", "",
+                          "`Balanced` shares in inverse proportion to metric, `Minimum` uses the best path only"));
+        d.push_back(a_str(attr::multipath_routes_threshold, "Unlimited", "", "no simulation effect"));
+        d.push_back(a_str(attr::passive_interfaces, "None", "",
+                          "interfaces that run EIGRP but send no Hello"));
+        d.push_back(a_str(attr::holddown, "Disabled", "seconds", "no simulation effect"));
+        d.push_back(a_str(attr::maximum_hops, "", "", "no simulation effect"));
+        d.push_back(a_str(attr::type_of_service, "", "", "no simulation effect; Cisco requires 0"));
+        d.push_back(a_dbl(attr::k1, 1, "", "weight of bandwidth in the composite metric"));
+        d.push_back(a_dbl(attr::k2, 0, "", "weight of load in the composite metric"));
+        d.push_back(a_dbl(attr::k3, 1, "", "weight of delay in the composite metric"));
+        d.push_back(a_dbl(attr::k4, 0, "", "weight of reliability in the composite metric"));
+        d.push_back(a_dbl(attr::k5, 0, "", "reliability divisor of the composite metric; 0 removes the term"));
+        d.push_back(a_str(attr::neighbors, "None", "", "no simulation effect"));
+        d.push_back(a_int(attr::stub, 0, "",
+                          "no simulation effect unless the `stub routing` deviation is set", toggle_symbols()));
+        d.push_back(a_str(attr::default_information, "Not Configured", "", "read by no code path"));
+        d.push_back(a_int(attr::redistribution, 0, "", "redistribute other protocols into this AS",
+                          toggle_symbols()));
+        d.push_back(a_int(attr::admin_weight_internal, kDefaultAdminInternal, "",
+                          "administrative distance of an internal EIGRP route", admin_weight_symbols()));
+        d.push_back(a_int(attr::admin_weight_external, kDefaultAdminExternal, "",
+                          "administrative distance of an external EIGRP route", admin_weight_symbols()));
+        d.push_back(a_str(attr::admin_weight_prefix, "None", "",
+                          "per-prefix administrative distances; containment in configured order, last match wins"));
+        d.push_back(a_str(attr::route_filters, "None", "",
+                          "`<in>/<out>`: the access lists applied to received and sent routes"));
+        d.push_back(a_str(attr::offset_lists, "None", "",
+                          "metric offsets applied per access list and direction"));
+        d.push_back(a_str(attr::network_information, "None", "", "no simulation effect"));
+        // -- `Interface Information` row (16.1, 16.2) -------------------------------------------
+        d.push_back(a_str(attr::status, "Disabled", "",
+                          "whether this interface runs EIGRP; driven by IP's `Routing Protocol(s)`"));
+        d.push_back(a_dbl(attr::hello_interval, kDefaultHelloInterval, "seconds",
+                          "Hello period; a per-AS table is written as `<as>:<value>` rows"));
+        d.push_back(a_dbl(attr::hold_time, kHoldTimeThreeHelloTimes, "seconds",
+                          "neighbour hold time; a per-AS table is written as `<as>:<value>` rows",
+                          {{"3 Hello Times", kHoldTimeThreeHelloTimes}}));
+        d.push_back(a_dbl(attr::bandwidth_percent, 50.0, "%", "no simulation effect"));
+        d.push_back(a_int(attr::split_horizon, 1, "",
+                          "suppress a route on the interface it was learnt on", toggle_symbols()));
+        d.push_back(a_str(attr::summary_addresses, "None", "", "manual aggregates advertised on this interface"));
+        d.push_back(a_int(attr::authentication, 0, "", "no simulation effect", toggle_symbols()));
+        d.push_back(a_str(attr::mode, "None", "", "no simulation effect; `MD5` is the only other value"));
+        d.push_back(a_str(attr::key_chain, "None", "", "no simulation effect"));
+        d.push_back(a_int(attr::next_hop_self, 1, "", "no simulation effect", toggle_symbols()));
+        d.push_back(a_str(attr::ases, "", "", "which ASes send updates on this interface"));
+        d.push_back(a_dbl(attr::delay, -1.0, "tens of microseconds",
+                          "interface delay; -1 takes it from the data-rate table of spec 7.5",
+                          {{"Default", -1.0}}));
+        d.push_back(a_dbl(attr::bandwidth, -1.0, "kbit/sec",
+                          "interface bandwidth; -1 takes the interface's own data rate", {{"Default", -1.0}}));
+        d.push_back(a_dbl(attr::load, -1.0, "", "interface load, 0..255", {{"Default", -1.0}}));
+        d.push_back(a_dbl(attr::reliability, -1.0, "", "interface reliability, 0..255", {{"Default", -1.0}}));
+        d.push_back(a_str(attr::subinterface_information, "None", "", "no simulation effect"));
+        d.push_back(a_str(attr::aggregate_interfaces, "None", "", "no simulation effect"));
+        // -- simulation attributes (16.3) --------------------------------------------------------
+        d.push_back(a_int(sim_attr::sim_efficiency, static_cast<std::int64_t>(SimEffMode::Enabled), "",
+                          "simulation attribute: 0 disables it and pushes the stop time to +inf",
+                          toggle_symbols()));
+        d.push_back(a_dbl(sim_attr::stop_time, kDefaultStopTime, "seconds",
+                          "simulation attribute: with efficiency on, every EIGRP activity ceases here"));
+        d.push_back(a_str(sim_attr::metric_file, sim_attr::default_metric_file, "",
+                          "simulation attribute: the data-rate -> delay table of spec 7.5"));
+        d.push_back(a_int(sim_attr::conf_log_limit, kDefaultConfLogLimit, "",
+                          "simulation attribute: cap on configuration log entries"));
+        d.push_back(a_int(sim_attr::protocol_log_limit, kDefaultProtocolLogLimit, "",
+                          "simulation attribute: read, and reaches no log handle in the reference"));
+        d.push_back(a_int(sim_attr::results_log_limit, kDefaultResultsLogLimit, "",
+                          "simulation attribute: cap on results log entries"));
+        d.push_back(a_int(sim_attr::low_level_log_limit, kDefaultLowLevelLogLimit, "",
+                          "simulation attribute: read, and reaches no log handle in the reference"));
+        d.push_back(a_str(sim_attr::export_import, "None", "",
+                          "simulation attribute: `Import` sends the root process to its inert state"));
+        // -- the deviation switches of spec 19, which the root reads off the module itself -------
+        const Deviations dv{};
+        auto flag = [&d](std::string_view name, bool v, std::string_view doc) {
+            d.push_back(a_int(name, v ? 1 : 0, "", doc, toggle_symbols()));
+        };
+        flag("opnet k5 formula", dv.opnet_k5_formula, "19.1: reproduce the reference's K5 expression");
+        flag("opnet all zero k test", dv.opnet_all_zero_k_test, "19.2: leave K1 out of the all-zero test");
+        flag("opnet tie feasibility", dv.opnet_tie_feasibility, "19.3: prune with `RD > FD`");
+        flag("sort after update", dv.sort_after_update, "19.4: keep the destination lists sorted");
+        flag("withdraw fib on active", dv.withdraw_fib_on_active, "19.5: withdraw the FIB entry when going active");
+        flag("query excludes sender only", dv.query_excludes_sender_only,
+             "19.7: a query excludes the sender, not its interface");
+        flag("opnet keep successor count", dv.opnet_keep_successor_count_on_dual_complete,
+             "19.8: do not reset the successor count at DUAL completion");
+        flag("opnet stale query neighbor", dv.opnet_stale_query_neighbor, "19.9: leave `query_neighbor` stale");
+        flag("sia timer", dv.sia_timer, "19.10: arm a stuck-in-active timer");
+        d.push_back(a_dbl("active time seconds", dv.active_time, "seconds",
+                          "19.10: the stuck-in-active timeout, read only with `sia timer` set"));
+        flag("split horizon all paths", dv.split_horizon_all_paths,
+             "19.11: apply split horizon to queries and every triggered update");
+        flag("opnet module wide auto summary", dv.opnet_module_wide_auto_summary,
+             "19.12: one `Auto Summary` for the whole module");
+        flag("opnet head insert redistributed", dv.opnet_head_insert_redistributed,
+             "19.13: insert a redistributed destination at the head");
+        flag("rfc external tlv", dv.rfc_external_tlv, "19.16: emit RFC 7868's external TLV type");
+        flag("opnet redist reliability 255", dv.opnet_redist_reliability_255,
+             "19.17: hard-code reliability to 255 on redistribution");
+        flag("opnet recovery metric zero", dv.opnet_recovery_metric_zero,
+             "19.18: install the recovered route with metric 0");
+        flag("reliable transport", dv.reliable_transport, "19.22: enable RTP (sequence numbers, acks, retries)");
+        d.push_back(a_dbl("rtp retransmit timeout", dv.rtp_retransmit_timeout, "seconds",
+                          "19.22: retransmission period, read only with `reliable transport` set"));
+        d.push_back(a_int("rtp max retries", static_cast<std::int64_t>(dv.rtp_max_retries), "",
+                          "19.22: retries before the adjacency is reset"));
+        flag("stub routing", dv.stub_routing, "19.25: implement RFC 7868 stub routing");
+        flag("opnet summary ext data", dv.opnet_summary_ext_data, "19.28: reproduce the inverted external-data test");
+        flag("opnet summary replace no upward", dv.opnet_summary_replace_no_upward,
+             "19.36: skip the upward re-selection on the update path");
+        flag("opnet recovery head insert", dv.opnet_recovery_head_insert,
+             "19.38: insert the recovered connected route at the head");
+        return d;
+    }();
+    return defs;
+}
+
 }  // namespace netlab::eigrp

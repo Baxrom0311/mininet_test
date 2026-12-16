@@ -13,12 +13,25 @@
 // the model stores them, so `Query Interval / 4` truncates.
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "netlab/netaddr/ipv4.hpp"
 #include "netlab/multicast/types.hpp"
 
 namespace netlab::multicast {
+
+// ---- the attribute names (spec 9.2, 9.3, 15.5) ------------------------------------------------
+// The reference's own names, for the two attributes a scenario can set on the module and the two
+// simulation attributes. They are constants so that the declaration in `FsmDef::attributes` and
+// the reader can never drift apart.
+namespace attr_name {
+inline constexpr std::string_view igmp_parameters = "IGMP Parameters";
+inline constexpr std::string_view robustness_variable = "Robustness Variable";
+inline constexpr std::string_view unsolicited_report_interval = "Unsolicited Report Interval";
+inline constexpr std::string_view igmp_sim_efficiency = "IGMP Sim Efficiency";
+inline constexpr std::string_view pim_sm_sim_efficiency = "PIM-SM Sim Efficiency";
+}  // namespace attr_name
 
 // ---- host side (spec 9.2) --------------------------------------------------------------------
 struct IgmpHostAttrs {
