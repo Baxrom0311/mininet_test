@@ -4,6 +4,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <memory>
+#include <set>
+#include <string>
+#include <variant>
+#include <vector>
+
 #include "appnet.hpp"
 #include "netlab/apps/dist.hpp"
 
@@ -201,4 +207,72 @@ TEST_CASE("Application Config, Profile Config and Task Config parse their attrib
     CHECK(sc.env().advantage_factor("Mobility across geographical area") == 10);
     CHECK(sc.env().advantage_factor("Hard-to-reach locations") == 20);
     CHECK(sc.env().advantage_factor("not in the table") == 0);
+}
+
+// ---- the published attribute interface ---------------------------------------------------------
+// Three of the module's 25 models declare an attribute of their own in the reference's model
+// files, and they are `application_config`, `profile_config` and `task_config`; a fourth,
+// `gna_clsvr_mgr`, plus `simple_source`, `bursty_source` and `tpal_v3`, already carried theirs.
+// Every other model is empty here *and* in the reference, so an empty list is the parity-correct
+// answer and not a gap.
+
+TEST_CASE("the three configuration models publish exactly the attribute their model file declares",
+          "[config][attributes]") {
+    const auto one = [](const process::FsmDef& d, std::string_view name) {
+        REQUIRE(d.attributes.size() == 1);
+        CHECK(d.attributes.front().name == name);
+        CHECK(std::get<std::string>(d.attributes.front().default_value) == "None");
+        CHECK_FALSE(d.attributes.front().doc.empty());
+    };
+    one(application_config_table(), "Application Definitions");
+    // The reference names this one `Profile Specification` on the module and promotes it into
+    // the node model as `Profile Configuration`.
+    one(profile_config_table(), "Profile Specification");
+    one(task_config_table(), "Task Specification");
+}
+
+TEST_CASE("a profile table written under either name is read", "[config][attributes]") {
+    SECTION("the promoted name `Profile Configuration`, which this port has always written") {
+        testing::Scenario sc;
+        const ObjId profcfg = add_profile_config(sc.net());
+        write_profiles(sc.net(), profcfg, sample_profiles());
+        REQUIRE(sc.net().run_until(SimTime::from_seconds(1)));
+        CHECK(sc.env().profile_names().size() == sample_profiles().size());
+    }
+    SECTION("the reference's own module name `Profile Specification`") {
+        testing::Scenario sc;
+        const ObjId profcfg = add_profile_config(sc.net());
+        // The same rows, under the name the model now declares.
+        auto comp = sc.net().add_compound(profcfg, "Profile Specification");
+        REQUIRE(comp);
+        auto row = sc.net().add_row(*comp);
+        REQUIRE(row);
+        sc.net().set_attr(*row, "Profile Name", process::AttrValue{std::string("p_attr")});
+        sc.net().set_attr(*row, "Start Time", process::AttrValue{std::string("constant (1)")});
+        REQUIRE(sc.net().run_until(SimTime::from_seconds(1)));
+        auto p = sc.env().profile("p_attr");
+        REQUIRE(p);
+        CHECK(p->start_time == "constant (1)");
+    }
+}
+
+TEST_CASE("exactly seven of the module's 25 models declare an attribute of their own",
+          "[config][attributes]") {
+    // The seven are the seven whose reference model file declares one; every other model's
+    // string table starts at the inherited module set, so an empty list is the parity answer.
+    const std::set<std::string> with_attrs = {"application_config", "profile_config", "task_config",
+                                              "gna_clsvr_mgr",      "simple_source",  "bursty_source",
+                                              "tpal_v3"};
+    testing::Scenario sc;
+    const std::vector<std::string> models = sc.net().models().names();
+    REQUIRE(models.size() == 25);
+    std::set<std::string> found;
+    for (const std::string& name : models) {
+        const process::ProcessFactory* f = sc.net().models().find(name);
+        REQUIRE(f != nullptr);
+        const std::unique_ptr<process::Process> p = (*f)();
+        REQUIRE(p != nullptr);
+        if (!p->fsm().attributes.empty()) found.insert(name);
+    }
+    CHECK(found == with_attrs);
 }

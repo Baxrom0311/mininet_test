@@ -127,6 +127,32 @@ notification codes posted at each of the three sites of §6.8) and, behind the m
 `isis record history`, a per-PDU trace with the time, type, interface, size and sequence number.
 Neither is ever read for a decision.
 
+## The attribute interface
+
+### The published interface, and what an empty one means
+
+`FsmDef::attributes` is the list a model *declares*: the names, types, defaults, units, doc
+strings and symbol maps that `process::Network` seeds onto a module at creation, that
+`Network::attr_symbol` resolves display strings through, that the process editor encodes and
+that the CLI lists. A model with an empty list cannot be configured from the CLI or the
+interface at all.
+
+An empty list is not automatically a gap. A reference `.pr.m` file's string table begins with
+the model's *own* attributes and then the inherited module set (`begsim intrpt`, `doc file`,
+`nd_module`, ... `super priority`); a model whose table starts straight at `begsim intrpt`
+declares nothing of its own, and for that model an empty list here is the parity-correct answer.
+Every model of this module was checked that way against the installed reference.
+
+`isis` declares the whole `IS-IS Parameters` tree, with the per-level leaves spelled out one
+level at a time (`Timers.Hello Interval.Level-1`, `Timers.Hello Interval.Level-2`, and so on),
+the six simulation attributes -- including `ISISC_RESULTS_LOG_LIMIT`, whose reference default of
+25 is a copy of the previous row rather than the 128 its description gives -- and this port's own
+two module attributes, `write isis traffic stats` and `isis record history`. `read_config` and
+`read_sim_attrs` are the readers and every declared default is the value they already fell back
+to, so publishing the interface changed no run.
+
+`isis_interface_fsm` and `isis_neighbor_fsm` declare nothing, matching their own model files.
+
 ## Tests
 
 `netlab_isis_tests`, 122 cases, 1511 assertions. Unit tests for the identifier comparisons and NET parsing, every

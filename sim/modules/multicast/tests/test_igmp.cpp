@@ -594,3 +594,68 @@ TEST_CASE("29.11: a failed node's IGMP stops querying and stops writing statisti
     CHECK(sent_samples("R") > samples_before);
     CHECK(host->reports_sent() > reports_before);
 }
+
+// ---- the attribute interface against the C++ setup path (spec 9.2, 9.3, 15.5) -----------------
+
+TEST_CASE("an IGMP host attribute left alone keeps the C++ setup, and one that is set overrides it") {
+    // The baseline is acceptance 10 above: robustness 2 and a 10 s unsolicited report interval
+    // give two reports, at t = 40 and t = 50. Every run below stops at 75 s, before the
+    // router's 80 s general query would draw a third report out of the host.
+    SECTION("no attribute at all: the setup struct decides, as it always has") {
+        TopologyA t;
+        t.app("H1", {AppRequest{40.0, a4("225.1.1.1"), 0, 1000, false}});
+        t.net.run(75.0);
+        McastNode* h = t.net.data("H1");
+        REQUIRE(h != nullptr);
+        CHECK(h->setup.igmp_host.robustness == IgmpHostAttrs{}.robustness);
+        CHECK(igmp_sends(*h, IgmpType::MembershipReport, a4("225.1.1.1")).size() == 2);
+    }
+    SECTION("an attribute set to its own declared default leaves the setup alone") {
+        TopologyA t;
+        t.net.net->set_attr(t.net.nodes.at("H1").mcast, attr_name::robustness_variable,
+                            AttrValue{static_cast<std::int64_t>(IgmpHostAttrs{}.robustness)});
+        t.app("H1", {AppRequest{40.0, a4("225.1.1.1"), 0, 1000, false}});
+        t.net.run(75.0);
+        McastNode* h = t.net.data("H1");
+        REQUIRE(h != nullptr);
+        CHECK(h->setup.igmp_host.robustness == 2);
+        CHECK(igmp_sends(*h, IgmpType::MembershipReport, a4("225.1.1.1")).size() == 2);
+    }
+    SECTION("`Robustness Variable` moved off its default is obeyed: three repeats, not one") {
+        TopologyA t;
+        t.net.net->set_attr(t.net.nodes.at("H1").mcast, attr_name::robustness_variable, AttrValue{std::int64_t{4}});
+        t.app("H1", {AppRequest{40.0, a4("225.1.1.1"), 0, 1000, false}});
+        t.net.run(75.0);
+        McastNode* h = t.net.data("H1");
+        REQUIRE(h != nullptr);
+        CHECK(h->setup.igmp_host.robustness == 4);
+        const std::vector<SimTime> sends = igmp_sends(*h, IgmpType::MembershipReport, a4("225.1.1.1"));
+        REQUIRE(sends.size() == 4);
+        CHECK(sends[0] == SimTime::from_seconds(40.0));
+        CHECK(sends[3] == SimTime::from_seconds(70.0));
+    }
+    SECTION("`Unsolicited Report Interval` moved off its default sets the gap") {
+        TopologyA t;
+        t.net.net->set_attr(t.net.nodes.at("H1").mcast, attr_name::unsolicited_report_interval, AttrValue{3.0});
+        t.app("H1", {AppRequest{40.0, a4("225.1.1.1"), 0, 1000, false}});
+        t.net.run(75.0);
+        McastNode* h = t.net.data("H1");
+        REQUIRE(h != nullptr);
+        CHECK(h->setup.igmp_host.unsolicited_report_interval == 3.0);
+        const std::vector<SimTime> sends = igmp_sends(*h, IgmpType::MembershipReport, a4("225.1.1.1"));
+        REQUIRE(sends.size() == 2);
+        CHECK(sends[1] == SimTime::from_seconds(43.0));
+    }
+    SECTION("`IGMP Sim Efficiency` set to Disabled overrides a setup that enabled it") {
+        // The fixture built every node with efficiency ON; the simulation attribute turns it off,
+        // so the join produces the periodic pair again instead of the single report.
+        TopologyA t(true);
+        t.net.net->set_sim_attr(attr_name::igmp_sim_efficiency, AttrValue{std::int64_t{0}});
+        t.app("H1", {AppRequest{40.0, a4("225.1.1.1"), 0, 1000, false}});
+        t.net.run(75.0);
+        McastNode* h = t.net.data("H1");
+        REQUIRE(h != nullptr);
+        CHECK_FALSE(h->setup.igmp_sim_efficiency);
+        CHECK(igmp_sends(*h, IgmpType::MembershipReport, a4("225.1.1.1")).size() == 2);
+    }
+}

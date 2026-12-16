@@ -9,6 +9,7 @@
 // configuration must give bit-identical results for any partition count and any thread count.
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "netlab/atm/builder.hpp"
@@ -52,6 +53,11 @@ struct ScenarioConfig {
     // partitions to work at the same time, and therefore what actually tests determinism.
     SimTime end_lookahead{};
     std::vector<Flow> flows{Flow{}};
+    // Attributes set on every switch module, and on every host module, after the scenario is
+    // built and before the run. Used by the attribute-interface tests to drive a setting through
+    // the published interface instead of through `SwitchOptions` / `HostOptions`.
+    std::vector<std::pair<std::string, process::AttrValue>> switch_attrs;
+    std::vector<std::pair<std::string, process::AttrValue>> host_attrs;
 };
 
 struct FlowResult {

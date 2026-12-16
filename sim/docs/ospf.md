@@ -188,6 +188,42 @@ which the contract requires us to reproduce exactly. A clean run therefore means
 and the run is clean today. Anything the tool reports that is a *sentence* is a violation to
 paraphrase.
 
+## 4b. The attribute interface
+
+`FsmDef::attributes` is the list a model *declares*: the names, types, defaults, units, doc
+strings and symbol maps that `process::Network` seeds onto a module at creation, that
+`Network::attr_symbol` resolves display strings through, that the process editor encodes and
+that the CLI lists. A model with an empty list cannot be configured from the CLI or the
+interface at all.
+
+An empty list is not automatically a gap. A reference `.pr.m` file's string table begins with
+the model's *own* attributes and then the inherited module set (`begsim intrpt`, `doc file`,
+`nd_module`, ... `super priority`); a model whose table starts straight at `begsim intrpt`
+declares nothing of its own, and for that model an empty list here is the parity-correct answer.
+Every model of this module was checked that way against the installed reference.
+
+**The override rule.** This module already had its configuration as a C++ setup struct, and
+existing scenarios and tests fill it programmatically. Declaring an attribute must not break
+them, so the seam between the two obeys one rule: *an attribute whose current value differs from
+the default its model declared wins over the setup struct; an attribute that is absent, or still
+at its declared default, leaves the setup alone.* It is idempotent, it changes no run that does
+not set an attribute, and a declared default is always the value **this port** falls back to --
+never the reference's, where the two differ -- so a user who leaves a setting alone gets the
+behaviour the module has always had. Where a reference default differs from the shipped one,
+the attribute's own doc string says so.
+
+Only `ospf_v2` declares attributes of its own in the reference, and it declares them here:
+the simulation attributes of §12.1 (including the four log limits and `Routing Activity Idle
+Timer`), the four compound roots of §12.2, the whole process row of §12.3, the interface row of
+§12.4 and the area, summarization, virtual-link and external-route leaves of §12.5 and §12.6.
+`ospf_process`, `ospf_interface_v2`, `ospf_neighbor_v2` and `ospf_virtual_interface_v2` declare
+nothing, matching their own model files.
+
+What the interface overrides is the module-wide and process-wide scalars; the per-interface,
+per-area, per-virtual-link and per-external-route tables stay `OspfSetup`-driven, because their
+row semantics would have to be invented rather than observed. Declaring the four log limits also
+gave `Journal::set_limit` its first caller: before this change the limits were unreachable.
+
 ## 5. Tests
 
 `netlab_ospf_tests`, 150 cases. Three harnesses:

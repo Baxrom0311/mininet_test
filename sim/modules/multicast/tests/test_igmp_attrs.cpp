@@ -2,7 +2,14 @@
 // (spec 9.2, 9.4, 9.5, 22.7).
 #include <catch2/catch_test_macros.hpp>
 
+#include <variant>
+#include <vector>
+
+#include "netlab/multicast/custom_mrp.hpp"
+#include "netlab/multicast/igmp.hpp"
 #include "netlab/multicast/igmp_attrs.hpp"
+#include "netlab/multicast/node.hpp"
+#include "netlab/multicast/pim.hpp"
 
 using namespace netlab::multicast;
 using netlab::netaddr::Ipv4Address;
@@ -207,4 +214,33 @@ TEST_CASE("static membership groups travel with the resolved timers (spec 9.5)")
     REQUIRE(t.membership_groups.size() == 2);
     CHECK(t.membership_groups[0] == a4("225.2.2.2"));
     CHECK(t.membership_groups[1] == a4("225.3.3.3"));
+}
+
+// ---- the published attribute interface (spec 9.2, 9.3, 15.5) -----------------------------------
+
+TEST_CASE("the two models with a reference attribute interface publish it, the other four do not") {
+    const std::vector<netlab::process::AttrDef>& host = igmp_host_attribute_defs();
+    REQUIRE(host.size() == 3);
+    CHECK(host[0].name == attr_name::robustness_variable);
+    CHECK(std::get<std::int64_t>(host[0].default_value) == IgmpHostAttrs{}.robustness);
+    CHECK(host[1].name == attr_name::unsolicited_report_interval);
+    CHECK(std::get<double>(host[1].default_value) == IgmpHostAttrs{}.unsolicited_report_interval);
+    CHECK(host[1].units == "seconds");
+    CHECK(host[2].name == attr_name::igmp_sim_efficiency);
+    CHECK(std::get<std::int64_t>(host[2].default_value) == 1);
+    CHECK(host[2].symbols.size() == 2);
+    for (const netlab::process::AttrDef& a : host) CHECK_FALSE(a.doc.empty());
+
+    const std::vector<netlab::process::AttrDef>& pim = pim_sm_attribute_defs();
+    REQUIRE(pim.size() == 1);
+    CHECK(pim[0].name == attr_name::pim_sm_sim_efficiency);
+    CHECK(std::get<std::int64_t>(pim[0].default_value) == 1);
+
+    CHECK(IgmpHost::table().attributes.size() == 3);
+    CHECK(PimSm::table().attributes.size() == 1);
+    // The four models whose reference `.pr.m` declares no attribute of its own.
+    CHECK(McastDispatch::table().attributes.empty());
+    CHECK(IgmpRouterIface::table().attributes.empty());
+    CHECK(IgmpRouterGroup::table().attributes.empty());
+    CHECK(CustomMrp::table().attributes.empty());
 }

@@ -8,6 +8,7 @@
 // see a realistic arrival pattern.
 #include <format>
 
+#include "netlab/atm/attributes.hpp"
 #include "netlab/atm/processes.hpp"
 
 namespace netlab::atm {
@@ -20,6 +21,9 @@ const process::FsmDef& AtmUniProcess::fsm() const {
     static const process::FsmDef def = [] {
         process::FsmDef d;
         d.model = std::string(model::atm_uni);
+        // atm.md section 15: the port queue block, the mapping switch, the
+        // reassembly timeout and the two AAL5 trailer octets.
+        d.attributes = attr::uni_attribute_defs();
         d.initial = "init";
         d.states = {
             {"init", true, "init", "", "the port, the connections and the reassembly contexts"},
@@ -68,6 +72,11 @@ bool AtmUniProcess::cond_from_line() {
 void AtmUniProcess::init_enter() {
     setup_ = host_setup_of(module().network(), module().objid());
     if (setup_ == nullptr) return;
+    // As in `atm_switch`: the published interface is read over the setup before it is used.
+    if (HostSetup adjusted = *setup_; true) {
+        attr::apply_uni_overrides(module().objid(), adjusted);
+        setup_ = std::make_shared<const HostSetup>(std::move(adjusted));
+    }
     // The formats are registered before the run, by `register_models` (which `AtmBuilder` and the
     // scenario loader both call). This executive used to call `register_formats` again, and that
     // is a latent data race: `init_enter` runs as a begin-simulation EVENT, so two hosts in

@@ -76,6 +76,8 @@ const FsmDef& PimSm::table() {
             {"IDLE", "IDLE", "default", "pim_error", "tr_invalid"},
         };
         d.intrpts.endsim = true;
+        // Spec 15.5: `PIM-SM Sim Efficiency`, the one attribute `ip_pim_sm.pr.m` declares.
+        d.attributes = pim_sm_attribute_defs();
         d.doc = "PIM sparse mode: neighbours, DR election, the multicast route table, join/prune, "
                 "register, data forwarding and SPT switchover";
         return d;

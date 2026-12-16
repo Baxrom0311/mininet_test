@@ -6,6 +6,7 @@
 #include <format>
 
 #include "netlab/ip/routing_api.hpp"
+#include "netlab/mpls/attributes.hpp"
 #include "netlab/mpls/log.hpp"
 #include "netlab/mpls/processes.hpp"
 
@@ -21,6 +22,9 @@ const process::FsmDef& Rsvp::fsm() const {
         process::FsmDef d;
         d.model = std::string(model::rsvp);
         d.initial = "init1";
+        // Spec 18.5 `RSVP Protocol Parameters`, plus this port's own `rsvp jitter` and
+        // `rsvp sim efficiency`.
+        d.attributes = attr::rsvp_attribute_defs();
         d.states = {
             {"init1", true, "init1", "", "state variables and the registry record"},
             {"init2", false, "", "init2_exit", "wait for the IP or MPLS notification"},
@@ -78,6 +82,8 @@ void Rsvp::bind(process::Binder& b) {
 // ---- 13.5 initialisation ---------------------------------------------------------------------
 void Rsvp::init1_enter() {
     setup_ = setup_of(module().objid());
+    // Spec 18: this module's own attribute interface, read over its own copy of the setup.
+    if (setup_ != nullptr) attr::apply_attribute_overrides(module().objid(), *setup_);
     if (setup_ != nullptr) nd_ = setup_->data;
     rsvp_status_ = false;
     fmt_ = module().network().formats().find(r::kRsvpFormat);

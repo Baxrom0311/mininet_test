@@ -869,6 +869,56 @@ the queue-delay jitter and the EFCI threshold.
 | F17 | cell loss ratio | discarded over **offered**, where "offered" is counted once per cell by the node that injects it, in counters global to the whole simulation |
 | F18 | IP over ATM | IP-interface-over-AAL5 with configured PVC/SVC/PVX; ATMARP is an example model with a static table; LANE is a separate suite; CDVT defaults to 1.0 s |
 
+## 15a. The attribute interface
+
+`FsmDef::attributes` is the list a model *declares*: the names, types, defaults, units, doc
+strings and symbol maps that `process::Network` seeds onto a module at creation, that
+`Network::attr_symbol` resolves display strings through, that the process editor encodes and
+that the CLI lists. A model with an empty list cannot be configured from the CLI or the
+interface at all.
+
+An empty list is not automatically a gap. A reference `.pr.m` file's string table begins with
+the model's *own* attributes and then the inherited module set (`begsim intrpt`, `doc file`,
+`nd_module`, ... `super priority`); a model whose table starts straight at `begsim intrpt`
+declares nothing of its own, and for that model an empty list here is the parity-correct answer.
+Every model of this module was checked that way against the installed reference.
+
+**The override rule.** This module already had its configuration as a C++ setup struct, and
+existing scenarios and tests fill it programmatically. Declaring an attribute must not break
+them, so the seam between the two obeys one rule: *an attribute whose current value differs from
+the default its model declared wins over the setup struct; an attribute that is absent, or still
+at its declared default, leaves the setup alone.* It is idempotent, it changes no run that does
+not set an attribute, and a declared default is always the value **this port** falls back to --
+never the reference's, where the two differ -- so a user who leaves a setting alone gets the
+behaviour the module has always had. Where a reference default differs from the shipped one,
+the attribute's own doc string says so.
+
+`atm_switch` and `atm_uni` are this port's own split of the reference's ATM layer, so neither
+has a `.pr.m` counterpart whose attribute list could be matched row for row -- which is why both
+shipped with an empty list for so long. The individual leaves do exist, on the reference's ATM
+layer model, and both models now publish the scalars of their setup struct:
+
+* `atm_switch`: `VP Lookup Delay` and `VC Lookup Delay` (§5), and the port queue block --
+  `Size`, `Queuing Scheme`, `EFCI Threshold` and the four CLP discard thresholds (§7).
+* `atm_uni`: the same port queue block, plus `strict vc mapping`, `reassembly timeout`,
+  `aal5 cpcs uu` and `aal5 cpi`.
+
+Every name the reference also uses is spelled exactly as the reference spells it; the four the
+reference has no counterpart for are spelled in this port's own lower-case style, as `write isis
+traffic stats` and `rsvp jitter` are elsewhere. The reference's third `Queuing Scheme` setting,
+`Priority Queuing`, is not declared because this port does not implement it.
+
+What is **not** published: the tables -- ports, connections, terminations, per-connection
+weights -- and the stream indices, which are module wiring rather than user configuration. A
+scenario that wants one port of a switch configured differently from the rest still says so
+through `SwitchSetup`; the declared port block is the default for every port, which is the
+semantic the reference's own `Port Buffer Configuration` has.
+
+Four of the shipped queue defaults differ from the reference's, and each attribute's doc string
+names the reference's value: the buffer is 1000 cells rather than 10000, the EFCI threshold 80%
+rather than 50%, CLP0PPD 100% rather than 87.5% and CLP1PPD 95% rather than 50%. The declared
+default is the shipped one, so no existing run moves.
+
 ## 16. What is **not** implemented
 
 Said as plainly as what is.

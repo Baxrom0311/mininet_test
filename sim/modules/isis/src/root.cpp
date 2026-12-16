@@ -51,6 +51,10 @@ const FsmDef& Isis::table() {
             // misconfigured node cannot destroy a whole run (sim/docs/isis.md).
             {"Stop", "Stop", "default", "", "tr_stop"},
         };
+        // Spec 16: the whole `IS-IS Parameters` tree, the six simulation attributes and this
+        // port's two own module attributes. `read_config` / `read_sim_attrs` (src/config.cpp) are
+        // the readers, and every declared default is the value they fall back to.
+        d.attributes = attribute_defs();
         d.intrpts.begsim = true;
         d.state_vars = {"IsisT_System* isis_system_ptr", "double isis_start_time",
                         "List* isis_intrpt_info_lptr", "Evhandle isis_lsp_gen_evh1/2",

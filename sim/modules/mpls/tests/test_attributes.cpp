@@ -4,12 +4,17 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <set>
+#include <string>
+#include <variant>
+#include <vector>
 
 #include "netlab/mpls/attributes.hpp"
 #include "netlab/mpls/cspf.hpp"
 #include "netlab/mpls/log.hpp"
 #include "netlab/mpls/node.hpp"
+#include "netlab/mpls/processes.hpp"
 #include "netlab/mpls/stats.hpp"
 
 using namespace netlab;
@@ -400,4 +405,80 @@ TEST_CASE("the LSP attribute names the code reads are all present") {
     CHECK(names.count("Explicit Routes") == 1);
     CHECK(names.count("Recovery Parameters") == 1);
     CHECK(names.count("Label Operation") == 1);
+}
+
+// ---- the published attribute interface (spec 18) -----------------------------------------------
+
+namespace {
+
+const process::AttrDef* find_in(const std::vector<process::AttrDef>& v, std::string_view name) {
+    for (const process::AttrDef& a : v)
+        if (a.name == name) return &a;
+    return nullptr;
+}
+void check_well_formed(const std::vector<process::AttrDef>& v) {
+    REQUIRE_FALSE(v.empty());
+    std::vector<std::string> names;
+    for (const process::AttrDef& a : v) {
+        CHECK_FALSE(a.doc.empty());
+        names.push_back(a.name);
+    }
+    std::sort(names.begin(), names.end());
+    CHECK(std::adjacent_find(names.begin(), names.end()) == names.end());
+}
+
+}  // namespace
+
+TEST_CASE("the four models with a reference attribute interface publish it, the other four do not") {
+    check_well_formed(attr::mgr_attribute_defs());
+    check_well_formed(attr::config_attribute_defs());
+    check_well_formed(attr::ldp_attribute_defs());
+    check_well_formed(attr::rsvp_attribute_defs());
+    CHECK(MplsMgr{}.fsm().attributes.size() == attr::mgr_attribute_defs().size());
+    CHECK(MplsConfig{}.fsm().attributes.size() == attr::config_attribute_defs().size());
+    CHECK(MplsLdpMgr{}.fsm().attributes.size() == attr::ldp_attribute_defs().size());
+    CHECK(Rsvp{}.fsm().attributes.size() == attr::rsvp_attribute_defs().size());
+    // The four models whose `.pr.m` carries no attribute of its own.
+    CHECK(MplsDiscoveryMgr{}.fsm().attributes.empty());
+    CHECK(MplsSessionMgr{}.fsm().attributes.empty());
+    CHECK(MplsLspMgr{}.fsm().attributes.empty());
+    CHECK(MplsLdpTopo{}.fsm().attributes.empty());
+}
+
+TEST_CASE("the declared defaults are the ones spec 18 records") {
+    const std::vector<process::AttrDef>& mgr = attr::mgr_attribute_defs();
+    CHECK(std::get<double>(find_in(mgr, attr::sim_ldp_discovery_start)->default_value) == -1.0);
+    CHECK(std::get<double>(find_in(mgr, attr::sim_ldp_discovery_end)->default_value) == 250.0);
+    CHECK(std::get<double>(find_in(mgr, attr::sim_lsp_start)->default_value) == 150.0);
+    CHECK(std::get<double>(find_in(mgr, attr::sim_cspf_retry)->default_value) == 45.0);
+    CHECK(std::get<std::int64_t>(find_in(mgr, attr::sim_config_log_limit)->default_value) == 64);
+    CHECK(std::get<std::int64_t>(find_in(mgr, attr::sim_ldp_log_limit)->default_value) == 128);
+    CHECK(std::get<std::int64_t>(find_in(mgr, "MPLS Parameters.Status")->default_value) == 0);
+    CHECK(std::get<std::string>(find_in(mgr, attr::label_space_allocation)->default_value) ==
+          attr::label_space_global);
+    CHECK(std::get<std::string>(find_in(mgr, attr::fast_reroute_status)->default_value) == attr::frr_use_lsp);
+    CHECK(std::get<double>(find_in(mgr, attr::retry_timer_attr)->default_value) == 120.0);
+
+    const std::vector<process::AttrDef>& ldp = attr::ldp_attribute_defs();
+    CHECK(std::get<std::int64_t>(find_in(ldp, "LDP Parameters.Status")->default_value) == 0);
+    CHECK(std::get<double>(find_in(ldp, attr::ldp_link_hello_interval)->default_value) == 20.0);
+    CHECK(std::get<double>(find_in(ldp, attr::ldp_link_hello_hold_time)->default_value) == 1000000.0);
+    // Both session timers arrive as -1.0, from the symbol and not from the numeric slot.
+    CHECK(std::get<double>(find_in(ldp, attr::ldp_keepalive_interval)->default_value) == -1.0);
+    CHECK(std::get<double>(find_in(ldp, attr::ldp_hold_time)->default_value) == -1.0);
+    CHECK(find_in(ldp, attr::ldp_keepalive_interval)->symbols.front().first ==
+          attr::symbol_no_keepalive_messages);
+
+    const std::vector<process::AttrDef>& rsvp = attr::rsvp_attribute_defs();
+    CHECK(std::get<double>(find_in(rsvp, attr::rsvp_waiting_time)->default_value) == 1.0);
+    CHECK(std::get<double>(find_in(rsvp, attr::rsvp_refresh_interval)->default_value) == 30.0);
+    CHECK(std::get<double>(find_in(rsvp, attr::rsvp_lifetime_multiplier)->default_value) == 3.0);
+    CHECK(std::get<double>(find_in(rsvp, attr::rsvp_blockade_multiplier)->default_value) == 1.0);
+    CHECK(std::get<std::string>(find_in(rsvp, attr::rsvp_max_reservable_bw)->default_value) == "100%");
+    CHECK(std::get<std::int64_t>(find_in(rsvp, attr::rsvp_iface_status)->default_value) == 0);
+    // The symbol `4` maps to 3.0, as in the reference.
+    const auto& syms = find_in(rsvp, attr::rsvp_lifetime_multiplier)->symbols;
+    REQUIRE(syms.size() == 4);
+    CHECK(syms.back().first == "4");
+    CHECK(syms.back().second == 3.0);
 }

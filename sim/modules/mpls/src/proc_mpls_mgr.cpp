@@ -8,6 +8,7 @@
 #include <format>
 
 #include "netlab/ip/routing_api.hpp"
+#include "netlab/mpls/attributes.hpp"
 #include "netlab/mpls/log.hpp"
 #include "netlab/mpls/processes.hpp"
 
@@ -22,6 +23,9 @@ const process::FsmDef& MplsMgr::fsm() const {
         process::FsmDef d;
         d.model = std::string(model::mpls_mgr);
         d.initial = "init";
+        // Spec 18.3 `MPLS Parameters`, plus the seven simulation attributes of 18.2 (which the
+        // reference declares in no model file and reads through op_ima_sim_attr_get).
+        d.attributes = attr::mgr_attribute_defs();
         d.states = {
             {"init", true, "init", "", "state variables, the notification log and the static LSPs"},
             {"pre_init_wait", false, "pre_init_wait", "", "one zero-delay self interrupt"},
@@ -121,6 +125,10 @@ void MplsMgr::stats_out(const Nhlfe& n, std::uint64_t bits, SimTime delay) {
 void MplsMgr::init_enter() {
     setup_ = setup_of(module().objid());
     if (setup_ == nullptr) return;
+    // Spec 18: the attribute interface the four MPLS models publish is read over the setup here,
+    // once, before anything in it has been used. An attribute still at its declared default
+    // changes nothing, which is what keeps every C++-configured scenario behaving as before.
+    attr::apply_attribute_overrides(module().objid(), *setup_);
     nd_ = setup_->data;
     if (nd_ == nullptr) return;
     nd_->module = module().objid();

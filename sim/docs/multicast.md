@@ -221,6 +221,40 @@ written as one consolidated entry per (kind, text) with its occurrence count at 
 * Acceptance test 51 compares a digest of every send, route table and delivery across 1, 2 and 4
   partitions crossed with 1, 2, 4 and 8 threads.
 
+## 10a. The attribute interface
+
+`FsmDef::attributes` is the list a model *declares*: the names, types, defaults, units, doc
+strings and symbol maps that `process::Network` seeds onto a module at creation, that
+`Network::attr_symbol` resolves display strings through, that the process editor encodes and
+that the CLI lists. A model with an empty list cannot be configured from the CLI or the
+interface at all.
+
+An empty list is not automatically a gap. A reference `.pr.m` file's string table begins with
+the model's *own* attributes and then the inherited module set (`begsim intrpt`, `doc file`,
+`nd_module`, ... `super priority`); a model whose table starts straight at `begsim intrpt`
+declares nothing of its own, and for that model an empty list here is the parity-correct answer.
+Every model of this module was checked that way against the installed reference.
+
+**The override rule.** This module already had its configuration as a C++ setup struct, and
+existing scenarios and tests fill it programmatically. Declaring an attribute must not break
+them, so the seam between the two obeys one rule: *an attribute whose current value differs from
+the default its model declared wins over the setup struct; an attribute that is absent, or still
+at its declared default, leaves the setup alone.* It is idempotent, it changes no run that does
+not set an attribute, and a declared default is always the value **this port** falls back to --
+never the reference's, where the two differ -- so a user who leaves a setting alone gets the
+behaviour the module has always had. Where a reference default differs from the shipped one,
+the attribute's own doc string says so.
+
+Two of the six models declare attributes of their own in the reference, and both declare them
+here: `ip_igmp_host` publishes `Robustness Variable` and `Unsolicited Report Interval` together
+with the `IGMP Sim Efficiency` simulation attribute, and `ip_pim_sm` publishes `PIM-SM Sim
+Efficiency`. `ip_igmp_rte_intf`, `ip_igmp_rte_grp` and `ip_custom_mrp` declare nothing, matching
+their own model files; `ip_mcast_dispatch` is this port's own split of the reference's dispatch
+module and has no counterpart.
+
+`McastDispatch::init_enter` is where the interface is read, over the `McastSetup` a scenario
+installed, before anything in it has been used.
+
 ## 11. Tests
 
 `netlab_multicast_tests`, 173 cases:

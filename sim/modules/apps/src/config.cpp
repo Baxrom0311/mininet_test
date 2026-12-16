@@ -575,6 +575,14 @@ bool rbool(const Network& net, ObjId o, std::string_view n, bool def) {
     return def;
 }
 // Rows of a compound attribute `name` of `owner`.
+// The three root attributes of the configuration models, under the reference's own module-level
+// names (spec 9 and the `.nd.m` promotions: `profile config.Profile Specification` is promoted as
+// `Profile Configuration`, `task config.Task Specification` keeps its name).
+constexpr std::string_view kAttrApplicationDefinitions = "Application Definitions";
+constexpr std::string_view kAttrProfileSpecification = "Profile Specification";
+constexpr std::string_view kAttrProfileConfigurationPromoted = "Profile Configuration";
+constexpr std::string_view kAttrTaskSpecification = "Task Specification";
+
 std::vector<ObjId> rows(const Network& net, ObjId owner, std::string_view name) {
     std::vector<ObjId> v;
     auto a = net.attr(owner, name);
@@ -804,7 +812,13 @@ void parse_voice_tables(const Network& net, ObjId module, AppsEnv& env) {
 }
 
 void parse_profile_configuration(const Network& net, ObjId module, AppsEnv& env) {
-    for (ObjId row : rows(net, module, "Profile Configuration")) {
+    // The reference names this attribute `Profile Specification` on the `profile_config` MODULE
+    // and promotes it into the node model as `Profile Configuration`; this port has always read
+    // the promoted name off the module. The declared interface uses the reference's own module
+    // name, so both are accepted and a configuration written either way is read (sim/docs/apps.md).
+    std::vector<ObjId> profile_rows = rows(net, module, kAttrProfileSpecification);
+    if (profile_rows.empty()) profile_rows = rows(net, module, kAttrProfileConfigurationPromoted);
+    for (ObjId row : profile_rows) {
         ProfileDef p;
         p.name = rstr(net, row, "Profile Name");
         if (p.name.empty() || p.name == "Enter Profile Name...") continue;
@@ -835,7 +849,7 @@ void parse_profile_configuration(const Network& net, ObjId module, AppsEnv& env)
 }
 
 void parse_task_specification(const Network& net, ObjId module, AppsEnv& env) {
-    for (ObjId row : rows(net, module, "Task Specification")) {
+    for (ObjId row : rows(net, module, kAttrTaskSpecification)) {
         TaskDef t;
         t.name = rstr(net, row, "Task Name");
         if (t.name.empty()) continue;
@@ -928,7 +942,14 @@ const FsmDef& application_config_table() {
                     StateDef{"parse2", false, "parse2", "", "parse the voice and MOS tables"}};
         d.transitions = {TransitionDef{"parse", "parse2", "default", "", "tr_0"}};
         d.intrpts.begsim = true;
-        d.attributes = {process::AttrDef{"Application Definitions", AttrValue{std::int64_t{0}}, "", "", {}}};
+        // `application_config.pr.m` declares exactly one attribute of its own. It used to be
+        // declared here with an integer default and no documentation; the reference's default is
+        // the string `None` and the interface is what a user reads.
+        d.attributes = {process::AttrDef{std::string(kAttrApplicationDefinitions),
+                                        AttrValue{std::string("None")}, "",
+                                        "the applications of this network: each a name and one row per "
+                                        "supported application type, with that type's own parameters",
+                                        {}}};
         return d;
     }();
     return def;
@@ -944,6 +965,14 @@ const FsmDef& profile_config_table() {
         d.transitions = {TransitionDef{"init1", "init2", "default", "", "tr_0"},
                          TransitionDef{"init2", "parse", "default", "", "tr_1"}};
         d.intrpts.begsim = true;
+        // `profile_config.pr.m` declares exactly one attribute of its own, and this is it.
+        d.attributes = {process::AttrDef{std::string(kAttrProfileSpecification),
+                                        AttrValue{std::string("None")}, "",
+                                        "the profiles of this network: each a name, an operation mode, a "
+                                        "start time, a duration, a repetition pattern and a list of "
+                                        "applications. Promoted into the node model as `Profile "
+                                        "Configuration`, which this model also accepts.",
+                                        {}}};
         return d;
     }();
     return def;
@@ -957,6 +986,13 @@ const FsmDef& task_config_table() {
         d.states = {StateDef{"init", false, "init", "", "parse the task specification"}};
         d.transitions = {};
         d.intrpts.begsim = true;
+        // `task_config.pr.m` declares exactly one attribute of its own, and this is it.
+        d.attributes = {process::AttrDef{std::string(kAttrTaskSpecification),
+                                        AttrValue{std::string("None")}, "",
+                                        "the custom tasks of this network: each a name and a list of "
+                                        "phases, with a source, a destination, the traffic in each "
+                                        "direction and the condition that ends the phase",
+                                        {}}};
         return d;
     }();
     return def;

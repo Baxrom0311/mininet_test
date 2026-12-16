@@ -62,6 +62,10 @@ const FsmDef& IgmpHost::table() {
             {"LEAVE", "IDLE", "", "", "tr_5"},
             {"ERROR", "IDLE", "", "", "tr_6"},
         };
+        // Spec 9.2 and 9.3: `IGMP Parameters` plus the `IGMP Sim Efficiency` simulation
+        // attribute, the only attribute interface the reference's `ip_igmp_host.pr.m` declares.
+        // `apply_attribute_overrides` (src/igmp_attrs.cpp) is what reads them into `McastSetup`.
+        d.attributes = igmp_host_attribute_defs();
         d.doc = "the IGMP host side: group memberships, reports, leaves and query answers";
         return d;
     }();

@@ -451,4 +451,201 @@ SimAttrs read_sim_attrs() {
     return a;
 }
 
+
+// ---- the published attribute interface (spec 16) ----------------------------------------------
+
+namespace {
+
+using Symbols = std::vector<std::pair<std::string, double>>;
+
+AttrDef a_int(std::string_view name, std::int64_t v, std::string_view units, std::string_view doc,
+              Symbols syms = {}) {
+    return AttrDef{std::string(name), AttrValue{v}, std::string(units), std::string(doc), std::move(syms)};
+}
+AttrDef a_dbl(std::string_view name, double v, std::string_view units, std::string_view doc,
+              Symbols syms = {}) {
+    return AttrDef{std::string(name), AttrValue{v}, std::string(units), std::string(doc), std::move(syms)};
+}
+AttrDef a_str(std::string_view name, std::string_view v, std::string_view units, std::string_view doc,
+              Symbols syms = {}) {
+    return AttrDef{std::string(name), AttrValue{std::string(v)}, std::string(units), std::string(doc),
+                   std::move(syms)};
+}
+const Symbols& toggle_symbols() {
+    static const Symbols s = {{"Disabled", 0.0}, {"Enabled", 1.0}};
+    return s;
+}
+const Symbols& level_symbols() {
+    static const Symbols s = {{"Level-1", 1.0}, {"Level-2", 2.0}, {"Level-1-2", 3.0}};
+    return s;
+}
+
+}  // namespace
+
+const std::vector<AttrDef>& attribute_defs() {
+    static const std::vector<AttrDef> defs = [] {
+        std::vector<AttrDef> d;
+        // -- `Processes` row (16.1) -------------------------------------------------------------
+        d.push_back(a_str("Process Tag", "", "", "names this set of IS-IS attributes; no simulation effect"));
+        // -- `Process Parameters` (16.1) ---------------------------------------------------------
+        d.push_back(a_str("Startup Parameters.Start Time", "constant (0.0)", "seconds",
+                          "distribution the start time is drawn from; an outcome below 10 s is clamped up"));
+        d.push_back(a_str("Startup Parameters.Overload Bit", "Disabled", "", "no simulation effect"));
+        d.push_back(a_str("Startup Parameters.Overload Timeout", "N/A", "seconds", "no simulation effect"));
+        d.push_back(a_str("Startup Parameters.Overload Suppress", "None", "", "no simulation effect"));
+        d.push_back(a_str("Network Entity Title", "", "",
+                          "one row of `Network Entity Titles`: the area address and system id of this router"));
+        d.push_back(a_str("System Type", "Level-1-2", "", "which levels this router runs", level_symbols()));
+        d.push_back(a_int("Administrative Weight", kDefaultAdminWeight, "",
+                          "administrative distance IS-IS installs routes with",
+                          {{"20", 20.0}, {"90", 90.0}, {"100", 100.0}, {"110", 110.0},
+                           {"115", 115.0}, {"120", 120.0}, {"170", 170.0}, {"220", 220.0}}));
+        d.push_back(a_str("Administrative Weight (Prefix)", "None", "",
+                          "per-prefix administrative distances; each row is an address and a wildcard"));
+        d.push_back(a_str("IP Address", "", "", "the address column of an `Administrative Weight (Prefix)` row"));
+        d.push_back(a_str("Wildcard", "0.0.0.0", "",
+                          "the wildcard column of an `Administrative Weight (Prefix)` row"));
+        d.push_back(a_int("Hello Padding", 1, "",
+                          "pads a Hello to the full MTU; an option bit nothing in the model tests",
+                          toggle_symbols()));
+        d.push_back(a_int("Sticky DR", 0, "", "no simulation effect", toggle_symbols()));
+        d.push_back(a_str("Partition Handling", "No Special Handling", "", "no simulation effect"));
+        d.push_back(a_dbl("LS PDU Parameters.Zero Age Lifetime", 60.0, "seconds", "no simulation effect"));
+        d.push_back(a_dbl("LS PDU Parameters.Min Generation Interval", kDefaultLspGenInterval, "seconds",
+                          "parsed and never used, as in the reference"));
+        d.push_back(a_int("LS PDU Parameters.Max Size", 1492, "bytes", "no simulation effect"));
+        d.push_back(a_int("Multipath Routes Threshold", 6, "", "no simulation effect"));
+        d.push_back(a_int("System ID Length", static_cast<std::int64_t>(kDefaultSystemIdLen), "bytes",
+                          "length of the system id carried in every PDU"));
+        d.push_back(a_int("Maximum Area Addresses", static_cast<std::int64_t>(kDefaultMaxAreaAddrs), "",
+                          "the `Maximum Area Addresses` field of every PDU"));
+        d.push_back(a_str("Authentication.Area Password", "<Not Set>", "", "no simulation effect"));
+        d.push_back(a_str("Authentication.Domain Password", "<Not Set>", "", "no simulation effect"));
+        d.push_back(a_str("Nonstop Forwarding.Type", "Cisco", "", "no simulation effect"));
+        d.push_back(a_dbl("Nonstop Forwarding.Interface Timer", 10.0, "seconds", "no simulation effect"));
+        d.push_back(a_str("Nonstop Forwarding.Interface Expires", "3 resends", "", "no simulation effect"));
+        d.push_back(a_dbl("Nonstop Forwarding.Lifetime", 60.0, "seconds", "no simulation effect"));
+        d.push_back(a_str("Address Family Configuration.Address Family", "IPv4 - Unicast", "",
+                          "no simulation effect: only IPv4 unicast is modelled"));
+        d.push_back(a_int("Address Family Parameters.Adjacency Check", 1, "",
+                          "no simulation effect", toggle_symbols()));
+        d.push_back(a_int("Address Family Parameters.Default Information Originate", 0, "",
+                          "no simulation effect", toggle_symbols()));
+        d.push_back(a_str("Address Family Parameters.Routes Propagation.Propagate From", "Level 1 to 2", "",
+                          "no simulation effect"));
+        d.push_back(a_str("Address Family Parameters.Routes Propagation.Distribute Access List", "None", "",
+                          "no simulation effect"));
+        d.push_back(a_str("OSType", "IOS XR", "", "no simulation effect"));
+        d.push_back(a_str("Route Filters.Send Filter", "None", "", "no simulation effect"));
+        d.push_back(a_str("Route Filters.Receive Filter", "None", "", "no simulation effect"));
+        d.push_back(a_str("Dynamic Hostname", "Disabled", "", "no simulation effect"));
+        d.push_back(a_str("Address Summarization", "None", "",
+                          "aggregates this router advertises; rows of `Address`, `Subnet Mask`, `Metric`, `Level`"));
+        d.push_back(a_str("Address", "", "", "the address column of an `Address Summarization` row"));
+        d.push_back(a_str("Subnet Mask", "255.255.255.0", "",
+                          "the mask column of an `Address Summarization` row"));
+        d.push_back(a_str("Routing Policies", "None", "", "no simulation effect"));
+        d.push_back(a_str("Route Map / Route Policy", "<Not Set>", "", "no simulation effect"));
+        d.push_back(a_str("Applicable Direction", "In", "", "no simulation effect"));
+        d.push_back(a_str("Priority", "Default", "",
+                          "the priority column of an `SPF Calculation Parameters.Prefix Priority` row; "
+                          "no simulation effect"));
+        d.push_back(a_str("Access List", "None", "", "no simulation effect"));
+        d.push_back(a_int("Tag", 0, "",
+                          "the tag column of a `Prefix Priority` row, and of an interface row; no simulation effect"));
+        // -- `Redistribution` (15.3, 16.1) --------------------------------------------------------
+        d.push_back(a_int("Redistribution", 0, "", "redistribute other protocols into IS-IS", toggle_symbols()));
+        d.push_back(a_dbl("Default Metric", -1, "", "fallback redistribution metric",
+                          {{"Use Default Metric", -1.0}}));
+        d.push_back(a_int("Redistribution Limit.Maximum Prefixes Allowed", 1000, "", "no simulation effect"));
+        d.push_back(a_int("Redistribution Limit.Threshold", 75, "%", "no simulation effect"));
+        d.push_back(a_str("Protocol", "", "", "the source protocol of one `Routing Protocols` row"));
+        d.push_back(a_str("Metric Type", "Internal", "", "no simulation effect"));
+        d.push_back(a_str("Redistribution Type", "", "", "BGP only: which BGP routes are redistributed"));
+        d.push_back(a_int("AS Number", -1, "", "the source EIGRP instance of a redistribution row"));
+        d.push_back(a_str("Route Filter", "None", "", "no simulation effect"));
+        d.push_back(a_str("Target Level", "Level-2", "", "no simulation effect", level_symbols()));
+        d.push_back(a_int("Metric", -1, "", "the metric a redistributed route is advertised with"));
+        // -- `Interface Information` row (16.1, 16.2) ----------------------------------------------
+        d.push_back(a_str("Status", "Enabled", "",
+                          "whether this interface runs IS-IS; driven by IP's `Routing Protocol(s)`"));
+        d.push_back(a_int("Silent Mode", 0, "", "no simulation effect", toggle_symbols()));
+        d.push_back(a_str("Interface Type", "Point-to-Point", "", "`Point-to-Point` or `Broadcast`",
+                          {{"Point-to-Point", 0.0}, {"Broadcast", 1.0}}));
+        d.push_back(a_str("Circuit Type", "Level-1-2", "", "which levels run on this interface",
+                          level_symbols()));
+        d.push_back(a_dbl("Timers.Retransmit Interval", kDefaultRetransmitInterval, "seconds",
+                          "period at which an unacknowledged LSP is retransmitted on a point-to-point link"));
+        d.push_back(a_dbl("Timers.LSP Interval", 33.0, "milliseconds", "no simulation effect"));
+        d.push_back(a_dbl("Timers.Retransmit Throttle Interval", 33.0, "milliseconds", "no simulation effect"));
+        d.push_back(a_str("Mesh Group", "None", "", "no simulation effect"));
+        // The per-level columns: each is a separate attribute per level, as the model reads them.
+        for (std::size_t k = 0; k < kIntfLevelMax; ++k) {
+            const std::string suffix = std::format(".Level-{}", k + 1);
+            const std::string lv = std::format("level {}", k + 1);
+            d.push_back(a_int("Priority" + suffix, kDefaultPriority, "",
+                              "designated-router election priority at " + lv));
+            d.push_back(a_int("Metrics" + suffix, kDefaultMetric, "", "cost of this interface at " + lv));
+            d.push_back(a_dbl("Timers.CSNP Interval" + suffix, kDefaultCsnpInterval, "seconds",
+                              "period between CSNPs sent by the designated router at " + lv));
+            d.push_back(a_dbl("Timers.Hello Interval" + suffix, kDefaultHelloInterval, "seconds",
+                              "Hello period at " + lv));
+            d.push_back(a_int("Timers.Hello Multiplier" + suffix,
+                              static_cast<std::int64_t>(kDefaultHelloMultiplier), "",
+                              "hold time is this many hello intervals at " + lv));
+            d.push_back(a_str("Metric Style" + suffix, "Wide", "",
+                              "narrow (6-bit) or wide (24-bit) metrics at " + lv,
+                              {{"Narrow", static_cast<double>(kMetricStyleNarrow)},
+                               {"Wide", static_cast<double>(kMetricStyleWide)}}));
+            d.push_back(a_dbl("SPF Calculation Parameters.Minimum Interval" + suffix, kDefaultSpfMinInterval,
+                              "seconds", "shortest gap between two SPF runs at " + lv));
+            d.push_back(a_dbl("SPF Calculation Parameters.Initial Wait" + suffix, 5000.0, "milliseconds",
+                              "no simulation effect"));
+            d.push_back(a_dbl("SPF Calculation Parameters.Wait Time Increment" + suffix, 5000.0, "milliseconds",
+                              "no simulation effect"));
+            d.push_back(a_str("SPF Calculation Parameters.Prefix Priority" + suffix, "None", "",
+                              "no simulation effect"));
+            d.push_back(a_dbl("LS PDU Parameters.Max Lifetime" + suffix, 1200.0, "seconds",
+                              "no simulation effect"));
+            d.push_back(a_dbl("LS PDU Parameters.Refresh Interval" + suffix, 900.0, "seconds",
+                              "no simulation effect"));
+            d.push_back(a_str(std::format("LS PDU Parameters.Authentication.Level-{} Password", k + 1),
+                              "<Not Set>", "", "no simulation effect"));
+            d.push_back(a_int("Address Family Parameters.ISPF" + suffix, 0, "", "no simulation effect",
+                              toggle_symbols()));
+            d.push_back(a_str("TE Metrics" + suffix, "IGP Metric", "", "no simulation effect"));
+            d.push_back(a_str("Hello Padding" + suffix, "Enabled", "", "no simulation effect"));
+            d.push_back(a_int("Fastflood Threshold" + suffix, 10, "", "no simulation effect"));
+            d.push_back(a_str("LDP Synchronization" + suffix, "Disabled", "", "no simulation effect"));
+            d.push_back(a_str(std::format("Authentication.Level-{} Password", k + 1), "<Not Set>", "",
+                              "no simulation effect"));
+        }
+        // -- simulation attributes (16.3) ----------------------------------------------------------
+        d.push_back(a_int("Isis_Sim_Efficiency", 0, "",
+                          "simulation attribute: silences IS-IS from `Isis_Stop_Time` onwards",
+                          toggle_symbols()));
+        d.push_back(a_dbl("Isis_Stop_Time", 0, "seconds",
+                          "simulation attribute: read only when efficiency is on"));
+        d.push_back(a_int("ISISC_CONF_LOG_LIMIT", kLogLimitDefault, "",
+                          "simulation attribute: cap on configuration log entries"));
+        d.push_back(a_int("ISISC_PROTO_LOG_LIMIT", kLogLimitDefault, "",
+                          "simulation attribute: cap on protocol log entries"));
+        d.push_back(a_int("ISISC_RESULTS_LOG_LIMIT", kLogLimitDefault, "",
+                          "simulation attribute: its presence enables the handle, and the CONFIGURATION "
+                          "limit's value is what lands in it (the reference's defect, spec 16.3)"));
+        d.push_back(a_int("ISISC_LOW_LEV_LOG_LIMIT", kLogLimitDefault, "",
+                          "simulation attribute: same defect as the results limit"));
+        // -- this port's own two module attributes (18.3) --------------------------------------------
+        d.push_back(a_int("write isis traffic stats", 0, "",
+                          "write the four traffic statistics; off by default so a default run matches a "
+                          "reference capture sample for sample",
+                          toggle_symbols()));
+        d.push_back(a_int("isis record history", 0, "",
+                          "keep a per-PDU history in the system; diagnostics for the tests, off in a run",
+                          toggle_symbols()));
+        return d;
+    }();
+    return defs;
+}
+
 }  // namespace netlab::isis

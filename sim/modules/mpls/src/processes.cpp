@@ -5,6 +5,7 @@
 #include <map>
 #include <mutex>
 
+#include "netlab/mpls/attributes.hpp"
 #include "netlab/mpls/codec.hpp"
 
 namespace netlab::mpls {
@@ -125,6 +126,8 @@ const process::FsmDef& MplsConfig::fsm() const {
         d.initial = "init";
         d.states = {{"init", false, "init", "", "hold the network-wide MPLS configuration"}};
         d.transitions = {};
+        // Spec 18.1: the `MPLS_Config` node's own attributes.
+        d.attributes = attr::config_attribute_defs();
         d.intrpts.begsim = true;
         d.doc = "The MPLS_Config utility node's single processor module.";
         return d;

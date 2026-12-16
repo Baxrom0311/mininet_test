@@ -197,6 +197,17 @@ IsisConfig read_config(process::ObjId isis_module);
 // attribute is present.
 SimAttrs read_sim_attrs();
 
+// The attribute interface of the `isis` process model: `FsmDef::attributes`, which is what the
+// CLI (`netlab info`) and the process editor read. Every default here is the value `read_config`
+// and `read_sim_attrs` fall back to when the attribute is absent, so seeding the declared
+// defaults onto a module changes nothing about a run.
+//
+// `AttrDef` is flat where the tree above is nested, so a leaf is declared under the dotted path
+// `read_config` reads it by (`Timers.Hello Interval.Level-1`), and `Name`, the row-identity
+// column, is left out. `isis_interface_fsm` and `isis_neighbor_fsm` declare nothing, which is
+// also what their `.pr.m` files do.
+const std::vector<process::AttrDef>& attribute_defs();
+
 // `Level-1` / `Level-2` / `Level-1-2` <-> Level, as the attribute's symbol map has it.
 std::string_view level_attr_name(Level l);
 Level level_from_attr(std::string_view s, Level fallback = Level::L1L2);

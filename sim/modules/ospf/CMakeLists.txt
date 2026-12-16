@@ -34,6 +34,7 @@ add_executable(netlab_ospf_tests
     tests/test_convergence.cpp
     tests/test_convergence_stat.cpp
     tests/test_timers.cpp
+    tests/test_attr_interface.cpp
     tests/test_exchange.cpp
     tests/test_lsadb.cpp
     tests/test_spf.cpp

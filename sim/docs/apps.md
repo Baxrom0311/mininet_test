@@ -154,6 +154,36 @@ one for each reassembled packet it receives, the server does the same on arrival
 server's response path counts packets per segment. The segments themselves are visible one layer
 down, in the TPAL session send and receive rates.
 
+## The attribute interface
+
+`FsmDef::attributes` is the list a model *declares*: the names, types, defaults, units, doc
+strings and symbol maps that `process::Network` seeds onto a module at creation, that
+`Network::attr_symbol` resolves display strings through, that the process editor encodes and
+that the CLI lists. A model with an empty list cannot be configured from the CLI or the
+interface at all.
+
+An empty list is not automatically a gap. A reference `.pr.m` file's string table begins with
+the model's *own* attributes and then the inherited module set (`begsim intrpt`, `doc file`,
+`nd_module`, ... `super priority`); a model whose table starts straight at `begsim intrpt`
+declares nothing of its own, and for that model an empty list here is the parity-correct answer.
+Every model of this module was checked that way against the installed reference.
+
+Seven of the module's 25 models declare an attribute of their own in the reference, and all
+seven declare one here: `application_config` (`Application Definitions`), `profile_config`
+(`Profile Specification`), `task_config` (`Task Specification`), `gna_clsvr_mgr`,
+`simple_source`, `bursty_source` and `tpal_v3`. A test walks the whole registry and requires
+that set exactly, so a model that grows or loses an interface cannot do it silently. The other
+18 declare nothing, and neither do their own model files.
+
+One deviation, now recorded rather than silent. The reference names the profile table `Profile
+Specification` on the `profile_config` **module** and promotes it into the node model as `Profile
+Configuration`; this port has always written and read the promoted name on the module. The
+declared interface uses the reference's own module name, because the validation harness compares
+by name, and the reader accepts both: `Profile Specification` first, `Profile Configuration` as
+the fallback. `task_config` needs no such treatment -- `Task Specification` is the name on both
+sides. `Application Definitions` was already declared but with an integer default and no doc
+string; its default is now the string `None`, as in the reference.
+
 ## Tests
 
 `ctest -R netlab_apps_tests` (77 test cases, 1586 assertions), including

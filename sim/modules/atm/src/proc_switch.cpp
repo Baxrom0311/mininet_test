@@ -9,6 +9,7 @@
 // all - with no server there would be no queue to schedule.
 #include <format>
 
+#include "netlab/atm/attributes.hpp"
 #include "netlab/atm/processes.hpp"
 
 namespace netlab::atm {
@@ -21,6 +22,8 @@ const process::FsmDef& AtmSwitchProcess::fsm() const {
     static const process::FsmDef def = [] {
         process::FsmDef d;
         d.model = std::string(model::atm_switch);
+        // atm.md section 15: the two lookup delays and the port queue block.
+        d.attributes = attr::switch_attribute_defs();
         d.initial = "init";
         d.states = {
             {"init", true, "init", "", "ports, connection table, policers and statistics"},
@@ -117,6 +120,13 @@ void AtmSwitchProcess::register_statistics() {
 void AtmSwitchProcess::init_enter() {
     setup_ = switch_setup_of(module().network(), module().objid());
     if (setup_ == nullptr) return;
+    // The published attribute interface is read over the setup here, before anything in it has
+    // been used. An attribute still at its declared default changes nothing, so a scenario
+    // configured in C++ behaves exactly as it did before the interface existed.
+    if (SwitchSetup adjusted = *setup_; true) {
+        attr::apply_switch_overrides(module().objid(), adjusted);
+        setup_ = std::make_shared<const SwitchSetup>(std::move(adjusted));
+    }
     const SimTime now = op_sim_time().value_or(SimTime{});
     for (const SwitchPortConfig& c : setup_->ports) (void)sw_.add_port(c);
     sw_.set_delays(setup_->delays);

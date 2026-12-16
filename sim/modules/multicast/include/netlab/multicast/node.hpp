@@ -376,6 +376,25 @@ public:
     void count_discard(DiscardReason r);
 };
 
+// ---- the published attribute interfaces (spec 9.2, 9.3, 15.5) --------------------------------
+// `FsmDef::attributes` of the two multicast models that carry an attribute interface in the
+// reference. `ip_igmp_host.pr.m` declares `IGMP Parameters` (its two children `Robustness
+// Variable` and `Unsolicited Report Interval`) plus the simulation attribute `IGMP Sim
+// Efficiency`; `ip_pim_sm.pr.m` declares the single simulation attribute `PIM-SM Sim
+// Efficiency`. The other four models of this module -- `ip_igmp_rte_intf`, `ip_igmp_rte_grp`,
+// `ip_custom_mrp` and this port's own `ip_mcast_dispatch` -- declare nothing, and neither do
+// their `.pr.m` files, so an empty list there is the parity-correct answer and not a gap.
+const std::vector<process::AttrDef>& igmp_host_attribute_defs();
+const std::vector<process::AttrDef>& pim_sm_attribute_defs();
+
+// The seam between the attribute interface above and `McastSetup`, applied once by the root
+// process when it initialises. An attribute whose value differs from its declared default wins
+// over the field `set_mcast_setup` installed; an absent attribute, or one still at its declared
+// default, leaves the setup alone. So a scenario that configures the module in C++ behaves
+// exactly as before, and one that sets the attribute from the CLI or the interface is obeyed.
+// Idempotent: applying it twice makes no further change.
+void apply_attribute_overrides(process::ObjId module, McastSetup& setup);
+
 // ---- configuration registry (set before the run) ---------------------------------------------
 // The registry is written while a run is in progress -- a node registers its module data when its
 // root process initialises, which happens on the owning partition's thread -- so every accessor

@@ -53,6 +53,9 @@ const FsmDef& OspfRoot::table() {
         };
         d.state_vars = {"OspfT_Module_Data module_data", "OspfT_Process_Data process_data_array[]",
                         "int as_count", "int ospf_router_ip_outstrm"};
+        // Spec 12: the whole `OSPF Parameters` tree and the nine simulation attributes.
+        // `apply_attribute_overrides` (src/config.cpp) reads them over `OspfSetup` in `Init`.
+        d.attributes = attribute_defs();
         d.intrpts.begsim = true;
         // Spec 3: the root process has FAILURE_OR_RECOVERY arcs, so the module's failure and
         // recovery interrupts are enabled (the `Import_rte_table` state disables them again).
@@ -128,6 +131,15 @@ void OspfRoot::init_enter() {
     data_->node = node_;
     data_->node_name = op_ima_obj_hname_get(node_).value_or("router");
     if (std::optional<OspfSetup> s = ospf_setup_of(module_); s.has_value()) data_->setup = std::move(*s);
+    // Spec 12: the attribute interface this model publishes is read over the setup, once, before
+    // anything in it has been used. An attribute still at its declared default changes nothing.
+    apply_attribute_overrides(module_, data_->setup);
+    data_->journal.set_limit(LogSub::ModelConfigurationError, data_->setup.conf_log_limit);
+    data_->journal.set_limit(LogSub::ModelConfigurationWarning, data_->setup.conf_log_limit);
+    data_->journal.set_limit(LogSub::ProtocolError, data_->setup.protocol_log_limit);
+    data_->journal.set_limit(LogSub::ProtocolWarning, data_->setup.protocol_log_limit);
+    data_->journal.set_limit(LogSub::UnexpectedResults, data_->setup.results_log_limit);
+    data_->journal.set_limit(LogSub::KpInvocationError, data_->setup.lowlevel_log_limit);
     data_->sim_efficiency = data_->setup.sim_efficiency;
     data_->stop_time = data_->setup.stop_time;
     data_->vendor_name = data_->setup.vendor_name;
