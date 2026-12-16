@@ -53,3 +53,23 @@ TEST_CASE("regenerate sample.json", "[.][regen]") {
     f << json::to_json(nlmtest::make_sample_model()) << "\n";
     REQUIRE(f.good());
 }
+
+TEST_CASE("json carries a module's position, and refuses one the version cannot hold",
+          "[model][json]") {
+    Model m = nlmtest::make_sample_model();
+    m.node_models[0].modules[0].x = 12.5;
+    m.node_models[0].modules[0].y = -7.0;
+    m.node_models[0].modules[0].has_position = true;
+    const auto text = json::to_json(m);
+    const auto back = json::from_json(text);
+    REQUIRE(back.has_value());
+    CHECK(*back == m);
+
+    // The loader's version rule, in the other door. A hand-written JSON is exactly where the
+    // declared minor and the fields can disagree.
+    m.format_minor = 0;
+    const auto refused = json::from_json(json::to_json(m));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().path == "node_models[0].modules[0].has_position");
+    CHECK(refused.error().message.find("predates module positions") != std::string::npos);
+}

@@ -114,6 +114,11 @@ void FsmDiagram::set_machine(process::FsmDef def) {
         keep.transition >= layout_.transitions.size()) {
         keep = DiagramSelection{};
     }
+    if (!move_state_.empty() && layout_.state(move_state_) == nullptr) {
+        const bool was_moving = gesture_ == Gesture::Move;
+        move_refused();
+        if (was_moving) Q_EMIT status_message(QStringLiteral("the state being moved has gone"));
+    }
     if (!connect_from_.empty() && layout_.state(connect_from_) == nullptr) {
         const bool was_drawing = gesture_ == Gesture::Connect;
         cancel_gesture();
@@ -528,7 +533,15 @@ void FsmDiagram::paint_pending(QPainter& p) {
 void FsmDiagram::cancel_gesture() {
     gesture_ = Gesture::None;
     connect_from_.clear();
+    move_state_.clear();
+    move_submitted_ = false;
     viewport()->update();
+}
+
+void FsmDiagram::move_refused() {
+    move_state_.clear();
+    move_submitted_ = false;
+    if (gesture_ == Gesture::Move) gesture_ = Gesture::None;
 }
 
 void FsmDiagram::mousePressEvent(QMouseEvent* event) {
@@ -540,21 +553,60 @@ void FsmDiagram::mousePressEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton) return;
     press_px_ = event->position();
     pointer_px_ = press_px_;
-    const ui::FsmHit hit = ui::hit_test_fsm(layout_, to_model(press_px_), hit_params());
+    press_model_ = to_model(press_px_);
+    const ui::FsmHit hit = ui::hit_test_fsm(layout_, press_model_, hit_params());
+    connect_from_.clear();
+    move_state_.clear();
+    move_submitted_ = false;
+    // WHICH GESTURE THIS IS, decided at the press and not on the first move, so that letting go
+    // of the key halfway through a drag does not change what the drag means. A plain drag of a
+    // state moves it; Shift held draws a transition out of it.
+    const bool wants_connect = (event->modifiers() & Qt::ShiftModifier) != 0;
     switch (hit.kind) {
         case ui::FsmHit::Kind::State:
             select_state(hit.state);
-            connect_from_ = hit.state;  // a drag from here draws a transition
+            if (wants_connect) {
+                connect_from_ = hit.state;
+            } else {
+                move_state_ = hit.state;
+                const ui::FsmStateItem* s = layout_.state(hit.state);
+                move_origin_ = s != nullptr ? s->at : press_model_;
+            }
             break;
         case ui::FsmHit::Kind::Transition:
             select_transition(hit.transition);
-            connect_from_.clear();
             break;
         case ui::FsmHit::Kind::None:
             clear_selection();
-            connect_from_.clear();
             break;
     }
+}
+
+void FsmDiagram::drag_to(QPointF at) {
+    // A gesture does not begin until the pointer has actually gone somewhere: a hand that
+    // trembles between pressing and releasing must not leave an undo entry behind.
+    if (!move_submitted_ && std::abs(at.x() - press_px_.x()) < kDragSlop &&
+        std::abs(at.y() - press_px_.y()) < kDragSlop) {
+        return;
+    }
+    gesture_ = Gesture::Move;
+    // The state the gesture started on is re-looked-up on every move: an edit from another view
+    // can take it away, and a drag of a name that is gone is the canvas's half-drawn link again.
+    const ui::FsmStateItem* s = layout_.state(move_state_);
+    if (s == nullptr) {
+        move_refused();
+        Q_EMIT status_message(QStringLiteral("the state being moved has gone"));
+        return;
+    }
+    const ui::Point now = to_model(at);
+    if (!std::isfinite(now.x) || !std::isfinite(now.y)) return;
+    if (!std::isfinite(move_origin_.x) || !std::isfinite(press_model_.x)) return;
+    const double x = move_origin_.x + (now.x - press_model_.x);
+    const double y = move_origin_.y + (now.y - press_model_.y);
+    if (!std::isfinite(x) || !std::isfinite(y)) return;
+    const bool continuing = move_submitted_;
+    move_submitted_ = true;
+    Q_EMIT move_requested(QString::fromStdString(move_state_), x, y, continuing);
 }
 
 void FsmDiagram::mouseMoveEvent(QMouseEvent* event) {
@@ -567,7 +619,12 @@ void FsmDiagram::mouseMoveEvent(QMouseEvent* event) {
         verticalScrollBar()->setValue(verticalScrollBar()->value() - delta.y());
         return;
     }
-    if ((event->buttons() & Qt::LeftButton) == 0 || connect_from_.empty()) return;
+    if ((event->buttons() & Qt::LeftButton) == 0) return;
+    if (!move_state_.empty()) {
+        drag_to(event->position());
+        return;
+    }
+    if (connect_from_.empty()) return;
     if (gesture_ == Gesture::None) {
         const QPointF moved = pointer_px_ - press_px_;
         if (std::abs(moved.x()) < kDragSlop && std::abs(moved.y()) < kDragSlop) return;
@@ -590,8 +647,14 @@ void FsmDiagram::mouseReleaseEvent(QMouseEvent* event) {
         return;
     }
     if (event->button() != Qt::LeftButton) return;
+    if (gesture_ == Gesture::Move) {
+        cancel_gesture();
+        return;
+    }
     if (gesture_ != Gesture::Connect) {
         connect_from_.clear();
+        move_state_.clear();
+        move_submitted_ = false;
         return;
     }
     const std::string from = connect_from_;

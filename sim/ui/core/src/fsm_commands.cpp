@@ -1,7 +1,11 @@
 #include "netlab/ui/fsm_commands.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
+#include <vector>
+
+#include "netlab/ui/fsm_layout.hpp"  // computed_state_positions, kLayoutCoordLimit
 
 #include "edit_detail.hpp"
 
@@ -213,6 +217,79 @@ EditError SetStateExitExec::edit(process::FsmDef& def) {
     if (it == def.states.end()) return EditError::NoSuchObject;
     if (it->exit_exec == code_) return EditError::NothingToDo;
     it->exit_exec = code_;
+    return EditError::Ok;
+}
+
+// --- MoveState ---------------------------------------------------------------------------
+
+MoveState::MoveState(std::string process_model, std::string state, double x, double y)
+    : FsmCommand(std::move(process_model)), state_(std::move(state)), x_(x), y_(y) {}
+
+std::string MoveState::describe() const { return "move state " + state_; }
+
+EditError MoveState::edit(process::FsmDef& def) {
+    process::StateDef* s = nullptr;
+    for (process::StateDef& candidate : def.states) {
+        if (candidate.name == state_) {
+            s = &candidate;
+            break;
+        }
+    }
+    if (s == nullptr) return EditError::NoSuchObject;
+    if (!std::isfinite(x_) || !std::isfinite(y_)) return EditError::ValueInvalid;
+    x_ = std::clamp(x_, -kLayoutCoordLimit, kLayoutCoordLimit);
+    y_ = std::clamp(y_, -kLayoutCoordLimit, kLayoutCoordLimit);
+    // A press and a release at one place is a move to where the state already is. The state must
+    // already BE placed for that to hold: placing one for the first time at the coordinates it
+    // happened to carry while unplaced is a real edit, because `has_position` changes.
+    if (s->has_position && s->x == x_ && s->y == y_) return EditError::NothingToDo;
+    s->x = x_;
+    s->y = y_;
+    s->has_position = true;
+    return EditError::Ok;
+}
+
+bool MoveState::absorb(const Command& next) {
+    const MoveState* m = dynamic_cast<const MoveState*>(&next);
+    return m != nullptr && merge(*m);
+}
+
+bool MoveState::merge(const MoveState& next) {
+    if (next.pm_ != pm_ || next.state_ != state_) return false;
+    // The table this command is holding stays the one from BEFORE the drag, so one undo goes
+    // back to where the drag started - including back to "not placed at all".
+    x_ = next.x_;
+    y_ = next.y_;
+    return true;
+}
+
+// --- ArrangeFsm --------------------------------------------------------------------------
+
+ArrangeFsm::ArrangeFsm(std::string process_model) : FsmCommand(std::move(process_model)) {}
+
+std::string ArrangeFsm::describe() const { return "arrange " + pm_; }
+
+EditError ArrangeFsm::edit(process::FsmDef& def) {
+    // Computed with nothing stored taken into account, which is what makes this the arrangement
+    // the machine is GIVEN rather than a rearrangement of the one it has.
+    const std::vector<Point> want = computed_state_positions(def);
+    if (want.size() != def.states.size()) return EditError::NoSuchObject;
+    arranged_ = 0;
+    bool changes = false;
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const process::StateDef& s = def.states[i];
+        if (!s.has_position || s.x != want[i].x || s.y != want[i].y) {
+            changes = true;
+            break;
+        }
+    }
+    if (!changes) return EditError::NothingToDo;
+    for (std::size_t i = 0; i < def.states.size(); ++i) {
+        def.states[i].x = want[i].x;
+        def.states[i].y = want[i].y;
+        def.states[i].has_position = true;
+    }
+    arranged_ = def.states.size();
     return EditError::Ok;
 }
 

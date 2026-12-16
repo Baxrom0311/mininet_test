@@ -564,3 +564,47 @@ TEST_CASE("a hundred sessions: edit, undo, redo, reload, repaint", "[process][re
     CHECK(widgets_after == widgets_before);
     CHECK(f.document().history_bytes() <= f.document().history_budget());
 }
+
+// =============================================================================================
+// 9. WHAT ONE STEP OF A DRAG COSTS, NOW THAT A DRAG IS AN EDIT
+// =============================================================================================
+TEST_CASE("one step of a state drag is one edit and not several", "[process][review]") {
+    // A drag used to cost a repaint: there was no position to change, so a mouse-move while the
+    // button was down redrew a preview line and nothing else. Since
+    // `sim/docs/model-authoring.md` 4a a plain drag MOVES a state, so every step of it submits a
+    // `ui::MoveState`, and in this editor that is the expensive kind of command: an `FsmCommand`
+    // reverts by restoring the whole previous state table, and on a 201-state machine that table
+    // is not small. What is measured here is that a step costs ONE edit's worth of that and not
+    // three - a step that re-encoded the table twice, or that pushed an entry per mouse event,
+    // would show up as a multiple rather than as noise.
+    Fixture f(star_of(200, true));
+    f.diagram()->select_state("hub");
+    QApplication::processEvents();
+
+    const double paint = median_ms(5, [&f] { repaint(f.diagram()->viewport()); });
+    int n = 0;
+    const double edit = median_ms(5, [&f, &n] {
+        REQUIRE(f.host().submit(std::make_unique<ui::MoveState>(
+                    "src_proc", "hub", 10.0 * ++n, 0.0)) == ui::EditError::Ok);
+    });
+    const QPoint at = f.pixel_of("hub");
+    press(f.sheet(), at);
+    move_to(f.sheet(), at + QPoint(12, 0));  // the first step, which opens the entry
+    int k = 0;
+    const double step = median_ms(5, [&f, at, &k] { move_to(f.sheet(), at + QPoint(14 + ++k, 3)); });
+    release(f.sheet(), at + QPoint(30, 3));
+
+    std::printf("\n[process review, %s] a 201-state machine, dragging the hub:"
+                "\n  one repaint          %8.2f ms"
+                "\n  one MoveState        %8.2f ms"
+                "\n  one step of the drag %8.2f ms\n",
+                kBuild, paint, edit, step);
+    // The bound is the edit, loosely: a step IS an edit now and may not pretend otherwise, but it
+    // must not be several. `+ 5.0` so an edit too cheap to time does not make the bound zero.
+    CHECK(step < edit * 3.0 + 5.0);
+    // And the whole drag is still one entry, however many steps it took.
+    CHECK(f.document().can_undo());
+    REQUIRE(f.host().undo());
+    // Back to the five commands this case submitted by hand, not to one per mouse event.
+    CHECK(f.document().history_bytes() <= f.document().history_budget());
+}

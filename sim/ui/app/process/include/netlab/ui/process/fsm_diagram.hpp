@@ -12,10 +12,16 @@
 // would be a second copy of a layout that is already a pure function of the machine, and it
 // would have to be rebuilt after every edit.
 //
-// A drag from one state to another is how a transition is drawn. That gesture is free here
-// precisely because the layout is computed: there is no position for a drag to change, so the
-// most natural pointer gesture on a diagram is not already taken. See `sim/docs/ui-process.md`
-// section 3.
+// A STATE CAN NOW BE DRAGGED, because a state has a position of its own
+// (`process::StateDef::x`/`::y`, encoded at `fsm_version` 3 - `sim/docs/model-authoring.md` 4a).
+// A plain drag moves it; SHIFT held draws a transition, which is the gesture that used to be
+// plain. The same split as the node diagram's, and for the same reason: a position can only be
+// reached by dragging, while a transition can also be drawn from the editor's own panel.
+//
+// This view still owns no geometry and submits no command. It emits `move_requested` with the
+// position the pointer has reached and whether the gesture is already under way; `ProcessEditor`
+// turns that into `ui::MoveState` through `submit` or `submit_coalescing`, which is what makes a
+// whole drag one undo entry.
 #pragma once
 
 #include <QAbstractScrollArea>
@@ -81,6 +87,11 @@ public:
     // --- selection ------------------------------------------------------------------------
 
     const DiagramSelection& selection() const { return sel_; }
+    // The state the pointer is dragging, empty when none. The editor calls `move_refused` when a
+    // `ui::MoveState` it submitted was not applied, which ends the gesture rather than leaving
+    // the pointer apparently dragging something that is not moving.
+    const std::string& moving() const { return move_state_; }
+    void move_refused();
     void select_state(const std::string& name);
     void select_transition(std::size_t index);
     void clear_selection();
@@ -111,8 +122,13 @@ public:
 
 Q_SIGNALS:
     void selection_changed();
-    // A drag from one state to another: the editor turns it into `ui::AddTransition`.
+    // A shift-drag from one state to another: the editor turns it into `ui::AddTransition`.
     void connect_requested(const QString& from, const QString& to);
+    // A plain drag of a state. `x` and `y` are where its centre should go, in layout units;
+    // `continuing` is false for the FIRST command of the gesture and true for every later one,
+    // which is exactly the `submit` / `submit_coalescing` distinction. Only this view knows where
+    // a gesture began, which is why the flag comes from here and not from the editor.
+    void move_requested(const QString& state, double x, double y, bool continuing);
     // A double click on empty space.
     void add_state_requested();
     // A double click on a state: the editor puts the cursor in its name field.
@@ -135,7 +151,7 @@ protected:
     void scrollContentsBy(int dx, int dy) override;
 
 private:
-    enum class Gesture : std::uint8_t { None = 0, Connect, Pan };
+    enum class Gesture : std::uint8_t { None = 0, Connect, Pan, Move };
 
     void recompute(bool keep_view);
     void update_scrollbars();
@@ -143,6 +159,7 @@ private:
     void paint_states(QPainter& p);
     void paint_pending(QPainter& p);
     void cancel_gesture();
+    void drag_to(QPointF at);
     bool state_has_warning(const std::string& name) const;
     void set_selection(DiagramSelection s);
 
@@ -170,6 +187,13 @@ private:
     // The state a connect gesture started on, by NAME, re-looked-up on every move and dropped
     // when it stops being there - the rule the canvas's half-drawn link had to learn.
     std::string connect_from_;
+    // The move gesture, held by name and re-looked-up on every move for the same reason.
+    // `move_origin_` is where the circle was when the gesture started, so the state follows the
+    // pointer by the distance it has travelled rather than jumping its centre under the pointer.
+    std::string move_state_;
+    ui::Point move_origin_;
+    ui::Point press_model_;
+    bool move_submitted_ = false;
     QPoint pan_from_;
     QFont badge_font_;
 };

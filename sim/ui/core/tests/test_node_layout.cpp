@@ -6,8 +6,11 @@
 // tree, with no display and no Qt.
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -535,4 +538,239 @@ TEST_CASE("a cyclic stack's ruler does not contradict the boxes drawn under it",
     // happened to reach, and the field that closes the cycle is marked so the view can say it.
     CHECK(l.total.bits == 0);
     CHECK(l.fields[1].cyclic);
+}
+
+// --- stored positions -----------------------------------------------------------------------
+//
+// `sim/docs/model-authoring.md` 4a: a module carries the position it is drawn at, and this
+// layout is the STARTING arrangement rather than the only answer. These are the properties that
+// sentence has to mean something.
+
+namespace {
+
+// `sample()` with `name` placed at (x, y).
+model::Model placed(const char* name, double x, double y) {
+    model::Model m = sample();
+    for (model::Module& mod : m.node_models[0].modules) {
+        if (mod.name == name) {
+            mod.x = x;
+            mod.y = y;
+            mod.has_position = true;
+        }
+    }
+    return m;
+}
+
+}  // namespace
+
+TEST_CASE("a node model nobody has placed lays out exactly as it always did", "[node_layout]") {
+    const model::Model m = sample();
+    const ui::NodeLayout stored = ui::layout_of_node_model(m, "station");
+    const ui::NodeLayout computed =
+        ui::layout_of_node_model(m, "station", {}, ui::LayoutMode::Computed);
+    // Not merely equivalent: the same layout. Nothing about reading positions changes the answer
+    // for a model that carries none, which is what a document written by an older build gets.
+    CHECK(stored.modules == computed.modules);
+    CHECK(stored.wires == computed.wires);
+    CHECK(stored.bounds == computed.bounds);
+    CHECK(stored.placed == 0);
+    CHECK(stored.unplaced == 6);
+    for (const ui::ModuleBox& b : stored.modules) CHECK_FALSE(b.placed);
+}
+
+TEST_CASE("a placed module is drawn where the model says", "[node_layout]") {
+    const model::Model m = placed("queue", -300.0, 480.0);
+    const ui::NodeLayout l = ui::layout_of_node_model(m, "station");
+    const ui::ModuleBox* q = box_of(l, "queue");
+    REQUIRE(q != nullptr);
+    CHECK(q->placed);
+    // The stored coordinate is the CENTRE of the box.
+    CHECK(q->centre().x == Approx(-300.0));
+    CHECK(q->centre().y == Approx(480.0));
+    CHECK(l.placed == 1);
+    CHECK(l.unplaced == 5);
+    // The band stays - it is the module's KIND and not where it happens to be - while the column
+    // is only what the engine would have used.
+    CHECK(q->band == 2);
+    // The wires follow it: geometry has one source and it is this layout.
+    const ui::WireRoute* w = wire_of(l, "queue_tx");
+    REQUIRE(w != nullptr);
+    CHECK(w->a.x >= q->box.x0);
+    CHECK(w->a.x <= q->box.x1);
+    // And a click lands on it where it now is, not where it was.
+    CHECK(ui::module_at(l, ui::Point{-300.0, 480.0}) == std::optional<std::string>("queue"));
+}
+
+TEST_CASE("unplaced modules keep their own arrangement, below the placed ones", "[node_layout]") {
+    model::Model m = placed("tx", 0.0, 0.0);
+    // `rx` is placed too, a long way down; `gen`, `proc`, `queue` and `drain` are not.
+    for (model::Module& mod : m.node_models[0].modules) {
+        if (mod.name == "rx") {
+            mod.x = 240.0;
+            mod.y = 900.0;
+            mod.has_position = true;
+        }
+    }
+    const ui::NodeLayout l = ui::layout_of_node_model(m, "station");
+    CHECK(l.placed == 2);
+    CHECK(l.unplaced == 4);
+    const double lowest_placed = std::max(box_of(l, "tx")->box.y1, box_of(l, "rx")->box.y1);
+    for (const ui::ModuleBox& b : l.modules) {
+        if (b.placed) continue;
+        // Below everything the author placed: a module nobody has put anywhere is visible, in a
+        // block of its own, and never on top of a neighbour.
+        CHECK(b.box.y0 > lowest_placed);
+    }
+    // The block keeps the engine's own arrangement inside it: `proc` is still left of `queue`
+    // and still above `drain`.
+    CHECK(box_of(l, "proc")->box.x1 < box_of(l, "queue")->box.x0);
+    CHECK(box_of(l, "proc")->box.y0 < box_of(l, "drain")->box.y0);
+}
+
+TEST_CASE("a placed neighbour does not move an unplaced module's own column", "[node_layout]") {
+    // The column counter advances for every module, placed or not, so dragging `proc` does not
+    // slide `queue` left into the gap it left behind.
+    const ui::NodeLayout before = ui::layout_of_node_model(sample(), "station");
+    const model::Model after_model = placed("proc", 1000.0, 1000.0);
+    const ui::NodeLayout after = ui::layout_of_node_model(after_model, "station");
+    CHECK(box_of(before, "queue")->column == box_of(after, "queue")->column);
+}
+
+TEST_CASE("a module added to an arranged node model is placed by the engine", "[node_layout]") {
+    model::Model m = sample();
+    for (std::size_t i = 0; i < m.node_models[0].modules.size(); ++i) {
+        model::Module& mod = m.node_models[0].modules[i];
+        mod.x = static_cast<double>(i) * 40.0;
+        mod.y = 0.0;
+        mod.has_position = true;
+    }
+    // The state an `AddModule` leaves behind: everything placed but the new one.
+    m.node_models[0].modules.push_back(module_of("extra", model::ModuleKind::Queue));
+    const ui::NodeLayout l = ui::layout_of_node_model(m, "station");
+    CHECK(l.placed == 6);
+    CHECK(l.unplaced == 1);
+    const ui::ModuleBox* extra = box_of(l, "extra");
+    REQUIRE(extra != nullptr);
+    CHECK_FALSE(extra->placed);
+    // Visible, under the arrangement, and nowhere near column 2 of a 200-wide band.
+    for (const ui::ModuleBox& b : l.modules) {
+        if (b.placed) CHECK(extra->box.y0 > b.box.y1);
+    }
+    // There is never a module being drawn whose geometry is unknown: every box has an extent.
+    for (const ui::ModuleBox& b : l.modules) {
+        CHECK(b.box.x1 > b.box.x0);
+        CHECK(b.box.y1 > b.box.y0);
+    }
+}
+
+TEST_CASE("a non-finite stored coordinate leaves the module to the layout engine",
+          "[node_layout][hostile]") {
+    model::Model m = placed("queue", std::numeric_limits<double>::quiet_NaN(), 10.0);
+    ui::NodeLayout l = ui::layout_of_node_model(m, "station");
+    const ui::ModuleBox* q = box_of(l, "queue");
+    REQUIRE(q != nullptr);
+    CHECK_FALSE(q->placed);
+    CHECK(std::isfinite(q->box.x0));
+    CHECK(std::isfinite(q->box.y0));
+    CHECK(std::isfinite(l.bounds.x0));
+    CHECK(std::isfinite(l.bounds.x1));
+    // And it is still clickable, which is the reason it is laid out rather than culled: this
+    // diagram is the only handle a module has.
+    CHECK(ui::module_at(l, q->centre()) == std::optional<std::string>("queue"));
+
+    m = placed("queue", 1.0, std::numeric_limits<double>::infinity());
+    l = ui::layout_of_node_model(m, "station");
+    CHECK_FALSE(box_of(l, "queue")->placed);
+    CHECK(std::isfinite(l.bounds.y1));
+}
+
+TEST_CASE("a finite coordinate a very long way out is clamped, not dropped",
+          "[node_layout][hostile]") {
+    const model::Model m = placed("queue", 1e300, -1e300);
+    const ui::NodeLayout l = ui::layout_of_node_model(m, "station");
+    const ui::ModuleBox* q = box_of(l, "queue");
+    REQUIRE(q != nullptr);
+    CHECK(q->placed);
+    CHECK(q->centre().x == Approx(ui::kLayoutCoordLimit));
+    CHECK(q->centre().y == Approx(-ui::kLayoutCoordLimit));
+    // Which is what keeps the rest of the diagram reachable: the bounds stay inside what a
+    // scroll bar can address instead of spanning 1e300.
+    CHECK(std::abs(l.bounds.x1) < ui::kLayoutCoordLimit * 1.1);
+    CHECK(std::abs(l.bounds.y0) < ui::kLayoutCoordLimit * 1.1);
+    // The module is at the far edge of what a pointer can reach, and can be dragged back.
+    CHECK(ui::module_at(l, q->centre()) == std::optional<std::string>("queue"));
+}
+
+TEST_CASE("the computed arrangement is what Arrange would store", "[node_layout]") {
+    const model::Model m = sample();
+    const std::vector<ui::Point> want = ui::computed_module_positions(m, "station");
+    const ui::NodeLayout l = ui::layout_of_node_model(m, "station", {}, ui::LayoutMode::Computed);
+    REQUIRE(want.size() == l.modules.size());
+    for (std::size_t i = 0; i < want.size(); ++i) CHECK(want[i] == l.modules[i].centre());
+    // Asked of a node model whose modules are all placed somewhere else, it still answers with
+    // the arrangement rather than with what is stored - that is what makes it an Arrange.
+    model::Model arranged = m;
+    for (model::Module& mod : arranged.node_models[0].modules) {
+        mod.x = 5.0;
+        mod.y = 5.0;
+        mod.has_position = true;
+    }
+    CHECK(ui::computed_module_positions(arranged, "station") == want);
+    CHECK(ui::computed_module_positions(m, "nothing").empty());
+}
+
+TEST_CASE("a two-hundred-module node model is readable once it is arranged", "[node_layout]") {
+    // The case section 4a is FOR: three modules per port plus a switching processor. The
+    // computed band layout is correct and unreadable - two hundred columns, 33 000 units wide,
+    // four boxes on screen at the zoom the editor opens at. Arranged by hand into a fan it is a
+    // diagram a person can work in, and this is that arithmetic with nothing hand-waved.
+    model::Model m;
+    m.name = "switch_doc";
+    model::ProcessModel pm;
+    pm.name = "sw";
+    m.process_models.push_back(pm);
+    model::NodeModel nm;
+    nm.name = "switch64";
+    constexpr int kPorts = 64;
+    for (int i = 0; i < kPorts; ++i) {
+        const std::string n = std::to_string(i);
+        nm.modules.push_back(module_of(("rx_" + n).c_str(), model::ModuleKind::Receiver));
+        nm.modules.push_back(module_of(("tx_" + n).c_str(), model::ModuleKind::Transmitter));
+        nm.modules.push_back(module_of(("q_" + n).c_str(), model::ModuleKind::Queue));
+    }
+    nm.modules.push_back(module_of("fabric", model::ModuleKind::Processor, "sw"));
+    m.node_models.push_back(nm);
+    REQUIRE(nm.modules.size() == 193);
+
+    const ui::NodeLayout band = ui::layout_of_node_model(m, "switch64");
+    const double band_width = band.bounds.x1 - band.bounds.x0;
+    // 64 columns of receivers at 166 units of pitch: wide enough that a 900-pixel pane shows a
+    // handful of them, which is the unreadability the decision names.
+    CHECK(band_width > 10000.0);
+
+    // Now place them the way an author would: ports down both sides, the fabric in the middle.
+    for (int i = 0; i < kPorts; ++i) {
+        const double row = static_cast<double>(i) * 60.0;
+        for (model::Module& mod : m.node_models[0].modules) {
+            if (mod.name == "rx_" + std::to_string(i)) { mod.x = -400.0; mod.y = row; mod.has_position = true; }
+            if (mod.name == "tx_" + std::to_string(i)) { mod.x = 400.0; mod.y = row; mod.has_position = true; }
+            if (mod.name == "q_" + std::to_string(i)) { mod.x = 0.0; mod.y = row; mod.has_position = true; }
+        }
+    }
+    for (model::Module& mod : m.node_models[0].modules) {
+        if (mod.name == "fabric") { mod.x = 0.0; mod.y = -200.0; mod.has_position = true; }
+    }
+    const ui::NodeLayout fan = ui::layout_of_node_model(m, "switch64");
+    CHECK(fan.placed == 193);
+    CHECK(fan.unplaced == 0);
+    const double fan_width = fan.bounds.x1 - fan.bounds.x0;
+    const double fan_height = fan.bounds.y1 - fan.bounds.y0;
+    CHECK(fan_width < 1000.0);
+    CHECK(fan_height < 4200.0);
+    // Twelve times narrower, and the ports are a column each rather than a row of 64.
+    CHECK(band_width / fan_width > 10.0);
+    // Every one of the 193 boxes is still addressable: the whole point of arranging it.
+    for (const ui::ModuleBox& b : fan.modules) {
+        CHECK(ui::module_at(fan, b.centre()) == std::optional<std::string>(b.name));
+    }
 }

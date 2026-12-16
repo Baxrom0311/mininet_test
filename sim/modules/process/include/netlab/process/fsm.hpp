@@ -49,6 +49,22 @@ struct StateDef {
     // be edited to say "no code" in a product where almost no model has any.
     std::string enter_code{};
     std::string exit_code{};
+    // WHERE THE EDITOR DRAWS IT: the centre of the state's circle, in the process editor's layout
+    // units. Nothing in the engine reads these either - a position is presentation, and it is in
+    // the model for the reason `sim/docs/model-authoring.md` 4a gives, which is that an author's
+    // arrangement of a machine of any size is knowledge no layout algorithm has.
+    //
+    // `has_position` false means "nobody has placed this state", and that is a state with a
+    // meaning rather than a missing value: `ui::layout_fsm` places such a state itself, so a
+    // state added to a machine somebody arranged by hand is laid out by the engine while its
+    // neighbours keep what they were given. Every model compiled into this build leaves all
+    // three alone, and so does every document written before state-table version 3.
+    //
+    // AT THE END, for the reason the code blocks above are at the end: positional aggregate
+    // initialisation.
+    double x{};
+    double y{};
+    bool has_position{};
 };
 
 struct TransitionDef {

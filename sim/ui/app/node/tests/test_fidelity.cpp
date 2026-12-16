@@ -295,12 +295,16 @@ TEST_CASE("every gesture either editor offers is one undo entry that puts the mo
              ne->attribute_table()->selectRow(1);
              ne->action_clear_attr()->trigger();
          }},
-        {"connect two modules by dragging",
+        {"connect two modules by shift-dragging",
          [&] {
              ne->src_index_box()->setValue(5);
              ne->dst_index_box()->setValue(4);
-             drag(diagram->viewport(), f.pixel_of("gen"), f.pixel_of("drain"), 10);
+             connect_drag(diagram->viewport(), f.pixel_of("gen"), f.pixel_of("drain"), 10);
          }},
+        {"move a module by dragging it",
+         [&] { drag(diagram->viewport(), f.pixel_of("queue"), f.pixel_of("queue") + QPoint(60, 40), 10); }},
+        {"arrange the node model automatically",
+         [&] { ne->action_arrange()->trigger(); }},
         {"disconnect a connection in the middle of the list",
          [&] {
              ne->connection_table()->selectRow(2);
@@ -390,13 +394,31 @@ TEST_CASE("a gesture that changes nothing leaves no undo entry", "[fidelity]") {
         click_point(f.diagram()->viewport(), f.pixel_of("mac"));
         pump();
     }
-    SECTION("a drag that ends in the box it started in") {
+    SECTION("a drag inside the slop, which is a click that wobbled") {
         const QPoint at = f.pixel_of("mac");
         drag(f.diagram()->viewport(), at, at + QPoint(3, 2), 6);
         pump();
     }
-    SECTION("a drag that lands on nothing") {
-        drag(f.diagram()->viewport(), f.pixel_of("mac"), QPoint(2, 2), 6);
+    SECTION("a connect drag that ends in the box it started in") {
+        const QPoint at = f.pixel_of("mac");
+        connect_drag(f.diagram()->viewport(), at, at + QPoint(3, 2), 6);
+        pump();
+    }
+    SECTION("a connect drag that lands on nothing") {
+        connect_drag(f.diagram()->viewport(), f.pixel_of("mac"), QPoint(2, 2), 6);
+        pump();
+    }
+    SECTION("a module dragged away and back to where it started") {
+        const QPoint at = f.pixel_of("mac");
+        press(f.diagram()->viewport(), at);
+        for (int i = 1; i <= 6; ++i) move_to(f.diagram()->viewport(), at + QPoint(i * 7, 0));
+        for (int i = 6; i >= 0; --i) move_to(f.diagram()->viewport(), at + QPoint(i * 7, 0));
+        release(f.diagram()->viewport(), at);
+        pump();
+        // One undo entry DOES exist here and it has to come back to exactly where it was, so
+        // this section undoes it rather than claiming the model never changed.
+        REQUIRE(f.document().can_undo());
+        f.host().undo();
         pump();
     }
     SECTION("a field dragged back to where it started") {

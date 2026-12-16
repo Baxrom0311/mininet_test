@@ -267,13 +267,22 @@ inline void double_click(QWidget* w, QPoint at) {
 // A drag: press, a run of moves, release. `steps` is how many mouse-move events the gesture
 // emits, which is how many undo entries an editor without a one-gesture-one-command rule would
 // leave behind.
-inline void drag(QWidget* w, QPoint from, QPoint to, int steps = 8) {
-    press(w, from);
+//
+// `mods` are the modifiers held AT THE PRESS, because that is where the view decides what the
+// gesture is: a plain drag of a module moves it and Shift held draws a connection.
+inline void drag(QWidget* w, QPoint from, QPoint to, int steps = 8,
+                 Qt::KeyboardModifiers mods = Qt::NoModifier) {
+    press(w, from, mods);
     for (int i = 1; i <= steps; ++i) {
         move_to(w, QPoint(from.x() + (to.x() - from.x()) * i / steps,
                           from.y() + (to.y() - from.y()) * i / steps));
     }
     release(w, to);
+}
+
+// The drag that draws a wire, spelled out so that a test says what gesture it is making.
+inline void connect_drag(QWidget* w, QPoint from, QPoint to, int steps = 8) {
+    drag(w, from, to, steps, Qt::ShiftModifier);
 }
 
 inline const model::NodeModel* node_model_of(const model::Model& m, const std::string& name) {

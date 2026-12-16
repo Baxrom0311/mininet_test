@@ -74,6 +74,8 @@ ProcessEditor::ProcessEditor(DocumentHost& host, QWidget* parent) : Editor(host,
                QKeySequence(), &ProcessEditor::on_move_earlier);
     add_action(QStringLiteral("Try this transition later"), QStringLiteral("process.later"),
                QKeySequence(), &ProcessEditor::on_move_later);
+    add_action(QStringLiteral("Arrange automatically"), QStringLiteral("process.arrange"),
+               QKeySequence(), &ProcessEditor::on_arrange);
     add_action(QStringLiteral("Zoom in"), QStringLiteral("process.zoom_in"), QKeySequence(),
                [this] { diagram_->zoom_in(); });
     add_action(QStringLiteral("Zoom out"), QStringLiteral("process.zoom_out"), QKeySequence(),
@@ -101,6 +103,7 @@ ProcessEditor::ProcessEditor(DocumentHost& host, QWidget* parent) : Editor(host,
     diagram_ = new FsmDiagram(this);
     connect(diagram_, &FsmDiagram::selection_changed, this, &ProcessEditor::on_diagram_selection);
     connect(diagram_, &FsmDiagram::connect_requested, this, &ProcessEditor::on_connect);
+    connect(diagram_, &FsmDiagram::move_requested, this, &ProcessEditor::on_move);
     connect(diagram_, &FsmDiagram::add_state_requested, this, &ProcessEditor::on_add_state);
     connect(diagram_, &FsmDiagram::delete_requested, this, &ProcessEditor::on_delete);
     connect(diagram_, &FsmDiagram::state_activated, this, &ProcessEditor::on_state_activated);
@@ -739,6 +742,45 @@ void ProcessEditor::on_connect(const QString& from, const QString& to) {
                  QStringLiteral(", with no condition - it is tried last and always holds"))) {
         if (was < diagram_->machine().transitions.size()) diagram_->select_transition(was);
     }
+}
+
+void ProcessEditor::on_move(const QString& state, double x, double y, bool continuing) {
+    if (pm_.empty()) return;
+    auto command = std::make_unique<ui::MoveState>(pm_, state.toStdString(), x, y);
+    // THE FIRST command of the gesture goes through `submit` and every later one through
+    // `submit_coalescing`, which is what makes a whole drag ONE undo entry - and, here, one
+    // previous state table kept rather than one per mouse event. The view is what knows which
+    // this is, because only the view knows where the gesture began.
+    const EditError e = continuing ? submit_coalescing(std::move(command)) : submit(std::move(command));
+    last_error_ = e;
+    if (e == EditError::Ok || e == EditError::NothingToDo) return;
+    // The drag ends rather than reporting the same refusal on every mouse event after it.
+    diagram_->move_refused();
+    say(QStringLiteral("not moved: ") + QString::fromLatin1(ui::describe(e)));
+}
+
+void ProcessEditor::on_arrange() {
+    if (pm_.empty() || diagram_->machine().states.empty()) {
+        say(QStringLiteral("there is nothing to arrange"));
+        return;
+    }
+    const std::size_t count = diagram_->machine().states.size();
+    auto command = std::make_unique<ui::ArrangeFsm>(pm_);
+    const EditError e = submit(std::move(command));
+    last_error_ = e;
+    if (e == EditError::NothingToDo) {
+        say(QStringLiteral("every state is already where the layout would put it"));
+        return;
+    }
+    if (e != EditError::Ok) {
+        say(QStringLiteral("not arranged: ") + QString::fromLatin1(ui::describe(e)));
+        return;
+    }
+    // It throws away an author's arrangement, so it says so and says what takes it back. One
+    // undo restores the previous state table exactly.
+    say(QStringLiteral("arranged %1 states from the state the machine starts in outwards, "
+                       "replacing the positions they had. Undo brings those back.")
+            .arg(count));
 }
 
 void ProcessEditor::on_state_activated(const QString& name) {

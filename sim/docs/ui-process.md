@@ -48,12 +48,13 @@ space selects nothing. A state wins over a transition that ends on it, for the r
 gives for a node winning over its links: the circle is what the user is aiming at. Escape clears
 the selection. A click is never an edit (section 7, and 25 rounds of it in the gesture suite).
 
-**Drawing a transition** is a DRAG from one state to another - press on the source, release on the
-target, including the same state for a self-transition. This is the natural gesture on a diagram
-and it is free here precisely because of the geometry decision in section 3: there is no position
-for a drag to change, so dragging is not already taken. A gesture shorter than three pixels is a
-click, so a trembling hand draws nothing; a release over empty space says "a transition has to end
-on a state" and edits nothing; Escape abandons the gesture where it stands.
+**Drawing a transition** is a SHIFT-DRAG from one state to another - Shift held at the press on
+the source, release on the target, including the same state for a self-transition. It was a plain
+drag until 2026-12-17, when a state gained a position of its own and a plain drag became the move
+(section 3); Shift is read at the press, so letting go of the key halfway through does not change
+what the gesture is. A gesture shorter than three pixels is a click, so a trembling hand draws
+nothing; a release over empty space says "a transition has to end on a state" and edits nothing;
+Escape abandons the gesture where it stands.
 
 **Adding a state** is `Insert`, the `New state` action, or a double click on empty space. The new
 state is called `st_N` for the first free N, is UNFORCED, and its name is selected in the panel
@@ -79,27 +80,58 @@ scroll bars, and `Zoom in` / `Zoom out` / `1:1` / `Zoom to fit` as actions. The 
 **Nothing in this directory raises a modal dialog at all** - not one, on any path. There is no
 file, no library and no long-running job here, so there is nothing to ask about.
 
-## 3. THE GEOMETRY DECISION: the layout is computed, and nothing is dragged
+## 3. GEOMETRY: where a state is drawn
 
-> **SUPERSEDED on 2026-12-14 by `model-authoring.md` section 4a.** This section decided that the
-> layout is computed and that nothing is dragged. That verdict has been reversed: state positions
-> are stored in the model, and `ui::layout_fsm` becomes the arrangement a machine is given when it
-> has none — at creation, or on reading a state table that carries no coordinates.
->
-> Everything this section says about *how* `layout_fsm` works is still accurate and still runs, and
-> its four numbered reasons are still the reasons the computed layout is kept as the starting
-> arrangement rather than deleted. Only the verdict that nothing may be dragged is out of date.
->
-> Note what this section already said: the open question it listed first was exactly this one. The
-> premise it rested on — that no model in existence carries an x or a y — stops holding the moment
-> a user can create a process model, which is what the authoring path does.
+**A state carries its own position, and the breadth-first layering is the arrangement a machine is
+given when it has none.** Decided 2026-12-14 in `model-authoring.md` section 4a, built 2026-12-17;
+4a.1 there is what was built and section 6 item 6 there is the reasoning for the unit, the clamp,
+the per-state flag and the `Arrange automatically` command. In this editor that means:
 
-The document format carries **no geometry for a state machine**. `model::ProcessModel` is a name, a
-description, attributes, a `Value` state table, packet-format references and extensions;
-`sim/ui/core/include/netlab/ui/fsm_codec.hpp` adds no coordinates to the encoding. So either the
-layout is computed, or the format gains geometry.
+| | |
+|---|---|
+| stored | `process::StateDef::x`, `::y`, `::has_position` — the centre of the circle, in layout units (pixels at 1:1), state table **`fsm_version` 3** |
+| the gesture | a **plain drag** of a state moves it; **Shift+drag** draws a transition, which is the gesture that used to be plain |
+| the command | `ui::MoveState`, coalesced by `DocumentHost::submit_coalescing` so one drag is one undo entry — and one stored state table, not one per mouse event |
+| giving up an arrangement | `Arrange automatically` (`process.arrange`) → `ui::ArrangeFsm`, one undo entry that restores every previous position, including which states had none |
+| a state with no position | laid out by the layering below, in a block **under** everything that is placed |
 
-**This editor computes it.** `ui::layout_fsm(def)` is a pure function of the machine: states are
+`FsmDiagram` still **never sees a `model::Model` and never submits a command** (section 5). A drag
+leaves the view as a `move_requested(state, x, y, continuing)` signal; `ProcessEditor` is what turns
+it into a command, and `continuing` — which only the view knows, because only the view knows where
+the gesture began — is what chooses `submit` for the first and `submit_coalescing` for the rest. If
+the editor's command is refused, it calls `FsmDiagram::move_refused()` and the gesture ends, rather
+than reporting the same refusal on every mouse-move for the rest of the drag.
+
+The rest of this section is **how the layering works**, which is unchanged and still runs: it is
+what a newly created machine is given, what a state table at `fsm_version` 1 or 2 is given on the
+way in (`ui::Document::open`, counted by `arranged_on_open()`), what fills the gaps under a
+hand-arranged machine, and what `Arrange automatically` stores. It is not a fallback and it is not
+dead code. **There is never a state being drawn whose geometry is unknown.**
+
+### 3.0 What this section decided first, and why the verdict was reversed
+
+Kept because its five numbered reasons are the reasons the layering survives as the *starting*
+arrangement, because its pricing of option (b) is what the reversal paid, and because it is worth
+recording that the open item it listed first was exactly this one. Its premise — that no model in
+existence carries an x or a y — stopped holding the moment a user could create a process model.
+
+Reason 1 below ("an arrangement that is a lie") is the one that decided how this was built: a drag
+is a **command**, so the arrangement survives `document_changed`, the save, and the reload. Reason 3
+is the one that was paid: a coordinate now comes out of a document, so the view and the layout carry
+the guards it names, and 4a.1 lists where. Reasons 2, 4 and 5 are untouched — every process model
+authored in C++ still has no x or y and is still laid out by this engine; the layout is still a pure
+function, now of the machine's stored positions as well as its shape; and determinism is unchanged,
+because a position is part of the machine.
+
+The document format carried **no geometry for a state machine**, and the state table it is now in is
+the one `sim/ui/core/include/netlab/ui/fsm_codec.hpp` writes: `model::ProcessModel` itself is still
+a name, a description, attributes, a `Value` state table, packet-format references and extensions.
+Option (b2), geometry in `ProcessModel::extensions`, was **not** taken.
+
+### 3.1 How the layering works
+
+`ui::layout_fsm(def)` is a pure function of the machine — of its stored positions and, for every
+state that has none, of this: states are
 laid out in the layers of a breadth-first walk from the state the machine starts in, following
 transitions in declaration order, columns left to right and rows centred within a column; a cluster
 the initial state cannot reach is laid out to the right of everything that can; a layer taller than
@@ -107,7 +139,7 @@ twelve spills into a second column. Transitions are quadratic curves between the
 circles, bowed to a side chosen by the two state names so that `a -> b` and `b -> a` do not lie on
 top of each other, and bowed further for each further transition between the same pair.
 
-Why this and not stored coordinates:
+### 3.2 Why a computed layout first, as it was argued in 2026-12-13
 
 1. **A diagram that cannot be rearranged is better than one whose arrangement is a lie.** The
    alternative that costs nothing - let the user drag, do not save it - gives an arrangement that
@@ -134,6 +166,8 @@ Why this and not stored coordinates:
    rearrange it. `test_fsm_layout.cpp` asserts `layout_fsm(def) == layout_fsm(def)` and that a
    machine that has been through the codec's round trip lays out identically.
 
+### 3.3 What the version bump cost, as priced before it was made
+
 **What option (b) would have cost.** Geometry could go in `ProcessModel::extensions` (a
 `NamedValue` list the format already carries and the writer already round-trips) or in a new field
 of the state table at `fsm_version` 2. Either way:
@@ -159,6 +193,27 @@ canonical-bytes change, and a layout engine that is still needed. It is listed a
 item in section 9, because it is the right thing to do eventually and it should be done as its own
 piece of work, with the encoding's version bump and its round-trip test, rather than smuggled in
 with the first editor.
+
+**What it actually cost, 2026-12-17.** Every item in that list came true as written, which is why
+it is still here rather than paraphrased:
+
+- the decoder does accept versions 1 and 2 and does lay those machines out itself, so the layering
+  of 3.1 exists anyway — and is reached by far more than a migration, because it is also what a new
+  machine, a new state and `Arrange automatically` use;
+- **the bytes of every `.nlm` holding a process model did change**, because every state is written
+  with `x`, `y` and `has_position` whether or not anyone dragged anything. That is the version bump:
+  `kFsmEncodingVersion` 3, `kFsmEncodingVersionMin` 1, read the old and write the new, and a
+  version-3 table that is missing one of the three is **refused and not patched**, which is the rule
+  version 2 established for the code fields;
+- moving a state is an edit with an undo entry and a modified flag. What it is **not** is a
+  function of the window: nothing in this editor writes a position except a drag and
+  `ArrangeFsm`, so two people who merely look at a machine at different window sizes still produce
+  identical files. `test_fsm_commands.cpp` asserts the canonical bytes of an arranged machine;
+- the second source of truth was avoided by making the layering the *source* of the stored
+  positions rather than a parallel answer: `ui::computed_state_positions` is what `ArrangeFsm`
+  stores and what `Document::open` fills the gaps with, so there is one engine and one convention.
+  A renamed or deleted state takes its position with it, because the position is a field of
+  `StateDef` and not a side-car keyed by name — which is the whole of why (b2) was refused.
 
 ## 4. Transition order is semantics, and this is how it is shown
 
@@ -708,11 +763,11 @@ written against them asserts, for a path this editor cannot reach. It is item 7 
 
 ## 11. What is NOT done
 
-1. **No stored geometry, so no hand-arranged diagram.** Section 3 is the decision and what the
-   alternative costs. For a machine of more than about twenty states a human arrangement is better
-   than any automatic one, and the way to get there is `fsm_version` 2 (or `ProcessModel::
-   extensions`) as its own piece of work, with the version bump, the fallback layout for version 1,
-   and the canonical-bytes question answered deliberately.
+1. ~~**No stored geometry, so no hand-arranged diagram.**~~ **Done, 2026-12-17**, as section 3
+   now describes: a state carries `x`, `y` and `has_position`, the state table is at `fsm_version`
+   3, a plain drag moves and is one undo entry, and `Arrange automatically` is the way back. It was
+   done as its own piece of work with the version bump and its round-trip test, which is what this
+   item asked for. What is still open is the arrangement itself being *good*, which is item 2.
 2. **The automatic layout is a breadth-first ranking and nothing cleverer.** It never overlaps two
    states and it never puts a transition under a state it does not touch, but it does not minimise
    crossings, and a machine whose transitions mostly go backwards reads as a lot of long curves. A
@@ -861,13 +916,17 @@ document did not hold. That is the one rule section 6 states, broken. The two ar
 - **Hostile tables.** A state table that is not a compound, one nested 200 deep, a `fsm_version`
   this build does not read, two states of one name, an endpoint that is not a state, a machine with
   no states at all and 8000 transitions out of one state: each is shown rather than refused, none
-  hangs, and none is made unsaveable by an edit. The layout cannot produce a NaN coordinate because
-  it is computed from column indices (section 3, reason 3), and the view clamps before every cast
-  to a pixel.
-- **The geometry decision.** Nothing was added to the on-disk encoding: `fsm_codec.hpp` and
-  `fsm_codec.cpp` are untouched by this editor's commits, so no file written before it reads
-  differently and the bytes of every existing `.nlm` are what they were. That is section 3 kept,
-  not merely argued.
+  hangs, and none is made unsaveable by an edit. The layout could not produce a NaN coordinate at
+  all while it was computed from column indices (section 3, reason 3), and the view clamps before
+  every cast to a pixel.
+- **The geometry decision, as it stood in 2026-12-13.** Nothing was added to the on-disk encoding:
+  `fsm_codec.hpp` and `fsm_codec.cpp` were untouched by this editor's commits, so no file written
+  before it read differently and the bytes of every existing `.nlm` were what they were. **That
+  changed on 2026-12-17**: `fsm_version` is 3, every state carries `x`, `y` and `has_position`, and
+  so the bytes of every document holding a process model changed. Section 3.3 is the price as it
+  was quoted before the change and what it turned out to be; versions 1 and 2 still read, with
+  every state unplaced, and a drag is now one of the shapes the two guards above defend against -
+  `test_process_robustness.cpp` carries a NaN position and a 1e300 position out of a document.
 - **Section 8.5.** The two named symbols are in `netlab-studio`, and the negative control
   reproduces exactly: a text file is refused by name with exit 2. The symbol COUNT in 8.5 is of the
   optimised binary; the development build has 359, so that figure is a property of the build and

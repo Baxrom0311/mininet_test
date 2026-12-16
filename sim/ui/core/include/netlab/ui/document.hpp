@@ -102,6 +102,12 @@ public:
     std::expected<void, model::Error> save();
     std::expected<void, model::Error> save_as(const std::string& path);
 
+    // How many modules were given a starting arrangement when this document was opened, because
+    // the file carried no position for them (`sim/docs/model-authoring.md` 4a). Zero for a
+    // document written by this build, and zero for a document that was never read from a file. A
+    // view can say so; a test asserts it. It is NOT a modification - see `open`.
+    std::size_t arranged_on_open() const { return arranged_on_open_; }
+
     // A document is "clean" when what is on disk matches what is in memory. Undoing back to the
     // point the document was last saved at makes it clean again rather than leaving it modified,
     // which is what a user means by undoing their way back to where they started.
@@ -136,6 +142,7 @@ private:
     // How many commands deep the stack was when the document was last saved. `-1` means the
     // document has never been saved and never matched a file.
     std::ptrdiff_t saved_depth_ = 0;
+    std::size_t arranged_on_open_ = 0;
 };
 
 }  // namespace netlab::ui
