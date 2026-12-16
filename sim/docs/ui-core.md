@@ -28,6 +28,7 @@ What it is responsible for:
 | the document | `document.hpp` | the model, its path, modified state, the undo stack, continuous validation, the selection |
 | the command stack | `command.hpp` | `Command`, `EditError`, the invariant that a refused command changes nothing |
 | project edits | `commands.hpp` | nodes, links, subnets, attributes |
+| definitions | `definition_commands.hpp` | making, removing and renaming process models, node models and packet formats |
 | node-model edits | `node_model_commands.hpp` | modules, their kinds and process models, the wiring |
 | process edits | `fsm_commands.hpp`, `fsm_codec.hpp` | states, transitions, the evaluation order, and the state-table encoding |
 | packet-format edits | `packet_commands.hpp` | the field list, the widths, the ruler |
@@ -86,6 +87,7 @@ an afternoon of work is ordinary; one that runs out of memory because of them is
 | `KindInvalid` | this kind of module or field cannot do what the edit asks |
 | `InUse` | something else still refers to it, and the edit would leave that dangling |
 | `ValueInvalid` | a width, a duration or a statistic mode outside what the format can carry |
+| `DefinitionInvalid` | the whole definition offered — a process model, a node model, a packet format — carries something the file format refuses. The command's `problem()` says what, in the loader's own words and with its own path (`attributes[1].enum_values: enum needs at least one value`), because the check *was* the loader's: section 2.2 |
 | `DuplicateDefault` | a state may have only one default transition out of it |
 
 The rule for *what* is refused: **a command refuses what the format or the engine refuses, and
@@ -147,6 +149,35 @@ editor passes through), and a name-matching undo captured it too and pointed it 
 object. That is silent data loss in the one place it matters most, because an override carries
 the value a scenario runs with.
 
+### 2.1.2 Where a delete cascades, and where it refuses
+
+Added with the creation commands (section 3.5 of `sim/docs/model-authoring.md`), because a
+definition is the first thing in this layer whose delete could reach into an editor the user is not
+looking at. The rule the layer now holds to, both halves of it:
+
+**A delete cascades INSIDE the editor the gesture happened in.** `DeleteNode` takes the links that
+end on the node; `DeleteModule` takes the connections that end on the module and clears the link
+endpoints that named it; `DeleteState` takes the transitions into and out of the state. In each of
+those the user is looking at what the delete costs, and the command reports it
+(`links_removed()`, `connections_removed()`, `endpoints_cleared()`).
+
+**A delete REFUSES when what refers to it lives somewhere else.** `DeleteProcessModel`,
+`DeleteNodeModel` and `DeletePacketFormat` answer `InUse` while anything names the definition, with
+`blocked_by()` naming the first referrer in words ("the module 'proc' of node model 'station'") and
+`references()` counting them all. The alternative was considered and refused: a cascade would have
+to edit documents out of sight of the gesture, and in two of the three cases it could not even
+leave a valid document behind. A module that runs a process model cannot simply have the
+reference cleared — the validator requires a processor to name one — so the cascade would have to
+delete modules or change their kinds; a `Packet` field cannot have an empty `format_ref` at all, so
+the cascade would have to delete fields of other headers; and deleting a node model would mean
+deleting every node built from it with its links and its scenario overrides, which is a canvas-wide
+edit (`DeleteObjects`) that a user asks for on the canvas where they can see it. Refusing is one
+step away from what the user wants and loses nothing: change what refers to it, then delete.
+
+This is the same judgement `SetModuleKind` already made for `InUse`, and the same one `DeleteState`
+made for the initial state: where the choice belongs to the user, the command says what is in the
+way instead of choosing.
+
 ### 2.2 The catalogue
 
 Project editor (`commands.hpp`, written in the first commit of this layer):
@@ -158,6 +189,57 @@ Project editor (`commands.hpp`, written in the first commit of this layer):
 | `AddSubnet`, `MoveSubnet`, `Reparent` | `Model::subnets`, the `subnet`/`parent` of what moves | `Reparent` walks the parent chain, so a subnet cannot be moved below itself; `MoveSubnet` is `MoveNode`'s shape for a subnet icon, collapse of a drag included (added by the canvas, `sim/docs/ui-canvas.md` 6) |
 | `DeleteObjects` | `Model::nodes` and `Model::links` together | the delete of a SELECTION, as one command: a `DeleteLink` for each named link and then a `DeleteNode` for each named node, reverted backwards so every entry returns to its own index. A name the model does not hold is skipped; nothing named being there at all is `NoSuchObject` with the model untouched. It exists because a command per object costs the whole document's price per object - a revalidation, a prune and a notification to every editor - which is minutes for a sheet-sized selection (added by the canvas's cost review, `sim/docs/ui-canvas.md` 3.6 and 8.2) |
 | `SetAttr`, `ClearAttr` | the `attrs` of a node or a link | |
+
+Definitions (`definition_commands.hpp`, section 3.5 of `sim/docs/model-authoring.md`):
+
+| command | refuses |
+|---|---|
+| `AddProcessModel`, `AddNodeModel`, `AddPacketFormat` | a name the format cannot carry (`NameInvalid`); a name the document already uses for a definition of that kind (`NameInUse`); and anything in the definition itself that the loader refuses (`DefinitionInvalid`, with `problem()`) |
+| `DeleteProcessModel` | `InUse` while any module of any node model runs it — `blocked_by()` names the module and its node model, `references()` counts them |
+| `DeleteNodeModel` | `InUse` while any node is built from it |
+| `DeletePacketFormat` | `InUse` while a field of another header carries it or a process model names it; its own fields are not counted, so a format that (invalidly) carries itself can still be removed |
+| `RenameProcessModel` | a taken name — and it follows into every module that runs it **and into the name inside its own state table** |
+| `RenameNodeModel` | a taken name — and it follows into every node built from it |
+| `RenamePacketFormat` | a taken name — and it follows into the `format_ref` of every field that carries it and into every process model that names it |
+
+* **The definition itself is validated by the loader, not by a copy of its rules here.** A creation
+  command takes a whole definition, so it can be handed an enum attribute with no values, a 37-bit
+  float, or a module of a kind that cannot run the process model it names. Restating all of that
+  would be a second copy of the format's rules, and the copy in `packet_commands.cpp` already has
+  to be kept in step by hand. So each `Add` calls `model::validate_process_model`,
+  `model::validate_node_model` or `model::validate_packet_format` — added to `sim/modules/model` by
+  this change and implemented by the very functions `model::validate` runs over a document, so
+  there is one copy of each rule and it is the loader's. `problem()` carries the loader's own path
+  and wording, which is strictly more than an `EditError` value can say. `tests/test_definition_commands.cpp`
+  asserts both directions: a refused definition is one `model::validate` refuses when it is put in
+  the document by hand, and an accepted one leaves a document that validates (and, in one case,
+  that writes and loads back equal).
+* **A rename answers for the name it writes; an add answers for everything it introduces.** So a
+  rename checks only `detail::check_name` (which is deliberately blind to UTF-8, so a half-typed
+  name is reported by continuous validation rather than making a keystroke disappear), while an add
+  runs the loader's whole check, non-UTF-8 name included. Running the definition validator on a
+  rename would refuse the rename because of a problem elsewhere in a definition the user is
+  part-way through building.
+* **A rename onto the name it already has is `NothingToDo`**, not `Ok`: a dialog whose text was not
+  changed before OK was pressed is not an edit, and `Ok` would cost an undo entry, the redo branch,
+  the modified flag and a revalidation for it. The older `RenameNode` and `RenameModule` still
+  answer `Ok` there (section 8 item 13).
+* **A process model's name is also inside its own state table**, and a rename moves it there too
+  (`retarget_fsm_model`, `fsm_codec.hpp`). This is not tidiness: `process::load_model` registers an
+  authored model under `FsmDef::model` and `netmodel` instantiates a module by looking its
+  `process_model` up in that registry **by name**, so a rename that left the table saying the old
+  name would produce a document that validates, saves, loads — and whose module finds no model at
+  run time. Nothing the loader checks could catch it, because a state table is an opaque `Value`
+  tree to `model::validate`. The field is edited in place rather than through a decode and a
+  re-encode, so a table this build cannot decode still gets its name moved and a version-1 table is
+  not silently rewritten as version 2 by an edit that was only asked to move a name.
+* **`AddProcessModel(name)` writes a state table rather than leaving the default empty compound**,
+  for the same reason: an empty compound decodes to an empty `FsmDef` whose `model` is the empty
+  string, and the first `AddState` on it re-encodes exactly that — so a model authored from scratch
+  would register itself under no name at all. See section 8 item 16 for the half of this that is
+  still open.
+* There is **no `AddLinkModel`**: `ImportLinkModel` puts one in the document and section 8 item 5
+  still holds, a link model being a form over four scalars rather than an editor.
 
 Node editor (`node_model_commands.hpp`):
 
@@ -448,8 +530,10 @@ is about what a run produces; this is about when a window repaints.
 
 ## 7. Tests
 
-`netlab_ui_core_tests`, one ctest suite, **131 test cases / 6822 assertions** at this
-revision - the canvas and its two reviews added six commands and queries between them: the
+`netlab_ui_core_tests`, one ctest suite, **206 test cases / 7594 assertions** at this revision,
+measured in the development build (Debug, ASan+UBSan, GCC 15.2.0) of 2026-12-17; 31 of those cases
+are the creation commands' (`tests/test_definition_commands.cpp`). Before them it was 131 cases /
+6822 assertions - the canvas and its two reviews added six commands and queries between them: the
 scope-aware geometry, `MoveSubnet` and `NothingToDo` from the editor itself, the subnet's hit
 shape from its fidelity review, and `DeleteObjects` and `scope_chain_of` from its cost review -
 the two reviews of 2026-12-11 added 32 cases between them, the correctness review 13
@@ -460,11 +544,19 @@ inside the other, a node model with four modules wired in both directions, a pac
 carries another, a link that names the modules at its ends, and two scenarios. A test on a model
 where every list has one entry passes with an undo that appends, which is why this one does not.
 
-Three things the tests check beyond apply/revert/compare-equal:
+Four things the tests check beyond apply/revert/compare-equal:
 
 * **The claims about the loader are checked against the loader.** The first case runs
   `model::validate` on the sample, and several cases validate (and write, and re-load) the model
   after an edit — so "this is the format's rule" is not a comment but an assertion.
+* **A creation command is checked against the loader in BOTH directions.** Every definition
+  `tests/test_definition_commands.cpp` expects to be refused is also pushed into the document by
+  hand and run through `model::validate`, which must refuse it too; every definition expected to be
+  accepted is one the validator passes afterwards, and one of them is written to a file and loaded
+  back and required to compare equal. That is what "refusing exactly what the loader refuses, no
+  more and no less" means as a test rather than as a claim — including a case for a definition that
+  exercises every corner of the type system at once (an enum with a default, a derived attribute, a
+  ranged double with units, extensions, and a full state table) which the editor must NOT refuse.
 * **The FSM seam is checked against the engine**, by compiling a round-tripped machine and running
   it (section 3).
 * **The awkward edits are checked, in `tests/test_review_fidelity.cpp`**: a delete whose object
@@ -555,6 +647,25 @@ Honestly, and in the order someone will miss them:
     *different* one of that name looks to the caller like "already there" and quietly leaves the
     document's own definition in place. Found by the project canvas, which imports on placement
     (`sim/docs/ui-canvas.md` 9, item 17).
+
+16. **An FSM edit on a process model whose state table is empty still writes `model: ""`.**
+    `AddProcessModel` writes the name into the table it creates, so a process model created through
+    this layer is right from the start and `RenameProcessModel` keeps it right. A process model
+    that arrives some other way with the default empty compound — `ImportNodeModel` from a library,
+    a hand-written file, a document from before this change — gets `model: ""` from its first
+    `AddState`, because `FsmCommand::apply` encodes exactly the `FsmDef` it decoded. The fix is one
+    line in `FsmCommand::apply` (fill `def.model` from the process model's own name when it is
+    empty) and it is deliberately NOT in this change: it rewrites the state table of every such
+    model on the next edit, which is a decision for the process editor's own wave and wants its own
+    test. What makes it worth writing down is what it costs — `process::load_model` registers an
+    authored model under `FsmDef::model`, so a machine authored on top of an imported model would
+    register under the empty string and no module would find it.
+
+17. **No creation command for link models, scenarios or subnets.** 3.5 asked for the three kinds
+    that have editors. A scenario is edited by `scenario_commands.hpp` and created by nothing; a
+    link model has `ImportLinkModel` and no `AddLinkModel`; and item 1 above is the subnet half of
+    the same gap. None of them is harder than what is here — they were left out to keep one change
+    to one subject.
 
 ## 9. Cost, hostile input and lifetime
 

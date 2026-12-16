@@ -96,4 +96,21 @@ std::expected<process::FsmDef, FsmCodecError> decode_fsm(const model::Value& tab
 // own complaint only.
 std::expected<process::FsmDef, FsmCodecError> decode_fsm(const model::ProcessModel& pm);
 
+// Moves the process-model NAME a state table carries from `from` to `to`, in place, and says
+// whether it found it there. False when the table is not a compound, carries no `model` field,
+// or carries a different name - all of which leave it untouched.
+//
+// WHY A RENAME HAS TO DO THIS. `FsmDef::model` is not a label: `process::load_model` registers an
+// authored model under it and `netmodel` instantiates a module by looking its `process_model` up
+// in that registry by name. A rename that moved `ProcessModel::name` and every module's
+// reference and left the state table saying the old name would produce a document that validates,
+// saves and loads, and whose authored model registers under a name nothing asks for - the module
+// then finds no model at run time. Nothing the loader checks would catch it, because a state
+// table is an opaque `Value` tree to `model::validate`.
+//
+// It edits the one field rather than decoding and re-encoding the machine, for two reasons: a
+// table this build cannot decode still gets its name moved, and a version-1 table is not silently
+// rewritten as version 2 by an edit that was only supposed to change a name.
+bool retarget_fsm_model(model::Value& table, const std::string& from, const std::string& to);
+
 }  // namespace netlab::ui

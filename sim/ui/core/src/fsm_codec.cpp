@@ -400,4 +400,15 @@ std::expected<process::FsmDef, FsmCodecError> decode_fsm(const model::ProcessMod
     return decode_fsm(pm.state_table);
 }
 
+bool retarget_fsm_model(model::Value& table, const std::string& from, const std::string& to) {
+    if (table.kind != ValueKind::Compound) return false;
+    for (model::NamedValue& nv : table.fields) {
+        if (nv.name != "model") continue;
+        if (nv.value.kind != ValueKind::String || nv.value.s != from) return false;
+        nv.value.s = to;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace netlab::ui

@@ -338,11 +338,52 @@ text about a generated file the user never saw is not usable; the same error att
 whose enter block has the typo is. It is listed as its own phase for that reason and must not be
 folded into 3.3.
 
-### 3.5 Creating models
+### 3.5 Creating models — BUILT
 
 `AddProcessModel`, `AddNodeModel`, `AddPacketFormat`, with the delete and rename forms, in
 `sim/ui/core`, validated the way every other command in that layer is: refusing exactly what the
 loader refuses.
+
+All nine are in `sim/ui/core/include/netlab/ui/definition_commands.hpp`, with
+`tests/test_definition_commands.cpp` (31 cases) beside them; the catalogue entry and the reasoning
+are `sim/docs/ui-core.md` 2.1.2 and 2.2. Four things were decided while building it, and they are
+decisions rather than typing:
+
+1. **"Refusing exactly what the loader refuses" was taken literally, so the rules are not restated
+   here at all.** A creation command takes a WHOLE definition and can therefore be handed anything a
+   dialog can build. `sim/modules/model` gained three per-definition entry points —
+   `validate_process_model`, `validate_node_model`, `validate_packet_format` — implemented by the
+   very functions `model::validate` runs over a document, against a context model that supplies the
+   references. The command checks the name and its uniqueness (the two things only it can know) and
+   hands the rest to the loader; a refusal is `EditError::DefinitionInvalid` and `problem()` carries
+   the loader's own path and wording. A second copy of the width rules or the attribute-schema rules
+   in the editor would have drifted, and the copy that already exists in `packet_commands.cpp` is
+   the evidence.
+
+2. **Deleting a referenced definition is refused, not cascaded.** `InUse`, with `blocked_by()`
+   naming the first referrer in words and `references()` counting them. A cascade would have to edit
+   documents out of sight of the gesture, and in two of the three cases could not leave a valid
+   document behind at all — a processor must name a process model, and a `Packet` field must name a
+   format. `sim/docs/ui-core.md` 2.1.2 is the full argument and states the other half of the rule: a
+   delete still cascades inside the editor the gesture happened in.
+
+3. **A rename of a process model moves the name inside its own state table**, through
+   `retarget_fsm_model`. This phase is the reason it matters: `process::load_model` registers an
+   authored model under `FsmDef::model` and `netmodel` instantiates a module by looking its
+   `process_model` up in that registry by name, so a rename that moved `ProcessModel::name` and
+   every module's reference and left the table alone would produce a document that validates, saves
+   and loads, and whose authored model registers under a name nothing asks for. The loader cannot
+   catch it: a state table is an opaque `Value` tree to `model::validate`.
+
+4. **`AddProcessModel(name)` writes the name into the empty machine it creates**, for the same
+   reason. The default `state_table` is an empty compound, which decodes to an `FsmDef` whose
+   `model` is the empty string, and the first `AddState` re-encodes exactly that — so a model
+   authored from scratch in the process editor would have registered itself under no name at all.
+   The remaining half of this (a process model that arrives from a library or an older document) is
+   written down as item 16 of `sim/docs/ui-core.md` section 8 rather than fixed here.
+
+Not done in this phase: the Qt side. These are command-layer objects with no menu item on them yet,
+and 3.6's windows are where a user will reach them.
 
 ### 3.6 The code editor: a block is opened, read and changed in its own window
 

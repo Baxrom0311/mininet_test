@@ -101,6 +101,23 @@ inline EditError check_name(std::string_view n) {
     return EditError::Ok;
 }
 
+// What a value tree costs to keep: its own nodes, the strings in them, and the vectors they
+// hold. The walk is bounded by the nesting the loader allows (32), and a state table this layer
+// encoded is four deep.
+//
+// It is here rather than beside its first caller because two command sets now hold a `Value` big
+// enough to matter to the history budget: an `FsmCommand` keeps a process model's whole previous
+// state table (334 KiB on a 200-state machine), and a delete of a process model keeps the model
+// itself, state table included. Both measure it the same way, which is the point of one copy.
+inline std::size_t value_bytes(const model::Value& v) {
+    std::size_t total = sizeof(model::Value) + v.s.capacity();
+    for (const model::Value& item : v.items) total += value_bytes(item);
+    for (const model::NamedValue& nv : v.fields) {
+        total += sizeof(model::NamedValue) + nv.name.capacity() + value_bytes(nv.value);
+    }
+    return total;
+}
+
 // True when `candidate` is `root` or lies below it in the subnet tree. Walks the parent chain
 // rather than comparing names once, because a one-level check lets A be moved into B while B
 // sits under A, which loses both of them from every view that descends from the top.

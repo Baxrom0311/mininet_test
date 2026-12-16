@@ -3,6 +3,7 @@
 # defect in what an edit DOES can then never hide behind the widget that did it.
 add_library(netlab_ui_core
   src/commands.cpp
+  src/definition_commands.cpp
   src/document.cpp
   src/fsm_codec.cpp
   src/fsm_commands.cpp
@@ -22,6 +23,7 @@ target_link_libraries(netlab_ui_core PUBLIC netlab_model netlab_process PRIVATE 
 
 add_executable(netlab_ui_core_tests
   tests/test_commands.cpp
+  tests/test_definition_commands.cpp
   tests/test_document.cpp
   tests/test_fsm_codec.cpp
   tests/test_fsm_commands.cpp
