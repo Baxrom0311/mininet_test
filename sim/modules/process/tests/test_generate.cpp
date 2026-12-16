@@ -5,6 +5,8 @@
 // test, it needs a toolchain, and asserting it here would make this suite refuse to run on a
 // machine with no compiler for the sake of a property the compiler itself proves.
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -183,11 +185,33 @@ TEST_CASE("a #line puts a compiler's diagnostic on the author's own line") {
     auto r = generate(d, opt);
     REQUIRE(r.has_value());
 
-    // Every author block opens with a #line naming the model, and closes by handing the compiler
-    // back our own file - without which every diagnostic AFTER a block would be reported against
-    // the author's file at a line it does not have.
-    CHECK(count_of(r->source, "#line 1 \"models/my_mac.nlm\"") >= 6);
+    // Every author block opens with a #line naming THAT BLOCK, and closes by handing the
+    // compiler back our own file - without which every diagnostic AFTER a block would be
+    // reported against the author's file at a line it does not have.
     CHECK(count_of(r->source, "\"<generated>\"") >= 6);
+    for (std::string_view tag :
+         {std::string_view("models/my_mac.nlm/header"),
+          std::string_view("models/my_mac.nlm/state_vars"),
+          std::string_view("models/my_mac.nlm/temp_vars"),
+          std::string_view("models/my_mac.nlm/function"),
+          std::string_view("models/my_mac.nlm/diagnostic"),
+          std::string_view("models/my_mac.nlm/termination"),
+          std::string_view("models/my_mac.nlm/INIT.enter"),
+          std::string_view("models/my_mac.nlm/idle.enter"),
+          std::string_view("models/my_mac.nlm/idle.exit"),
+          std::string_view("models/my_mac.nlm/tr_again.cond"),
+          std::string_view("models/my_mac.nlm/tr_again.exec")}) {
+        INFO(tag);
+        // emitted exactly once, as a #line file name...
+        CHECK(count_of(r->source, std::string("#line 1 \"") + std::string(tag) + "\"") == 1);
+        // ...and resolvable back to its block, which is the lookup 3.4 does on a diagnostic.
+        const BlockSpan* s = r->map.by_tag(tag);
+        REQUIRE(s != nullptr);
+        CHECK(s->tag == tag);
+    }
+    // A name we never emitted resolves to nothing rather than to the nearest block.
+    CHECK(r->map.by_tag("models/my_mac.nlm/idle.cond") == nullptr);
+    CHECK(r->map.by_tag("models/my_mac.nlm") == nullptr);
 
     // The map resolves a generated line back to the block and the line the author typed.
     const std::vector<std::string> ls = lines_of(r->source);
@@ -229,6 +253,14 @@ TEST_CASE("a #line puts a compiler's diagnostic on the author's own line") {
     }
 }
 
+TEST_CASE("an empty origin falls back to the model's own name, as the header promises") {
+    auto r = generate(authored());  // GenOptions{} - no origin
+    REQUIRE(r.has_value());
+    CHECK(has(r->source, "#line 1 \"my_mac/INIT.enter\""));
+    CHECK(r->map.by_tag("my_mac/function") != nullptr);
+    CHECK_FALSE(has(r->source, "<model>"));
+}
+
 TEST_CASE("line directives can be switched off, and then nothing else changes about the blocks") {
     GenOptions off;
     off.line_directives = false;
@@ -237,6 +269,8 @@ TEST_CASE("line directives can be switched off, and then nothing else changes ab
     REQUIRE(with.has_value());
     REQUIRE(without.has_value());
     CHECK_FALSE(has(without->source, "#line"));
+    // The tag is still recorded with the span: it names the block, not the directive.
+    CHECK(without->map.by_tag("my_mac/tr_again.cond") != nullptr);
     CHECK(has(without->source, "return seen < 10;"));
     CHECK(without->map.spans.size() == with->map.spans.size());
 }
@@ -302,6 +336,47 @@ TEST_CASE("a model with no name is refused, and an unnamed state too") {
     CHECK(generate(d).error().code == GenErrc::EmptyStateName);
 }
 
+TEST_CASE("the extreme integers have literals a compiler accepts") {
+    FsmDef d;
+    d.model = "m";
+    d.states.push_back(st("a"));
+    AttrDef lo;
+    lo.name = "lo";
+    lo.default_value = AttrValue{std::numeric_limits<std::int64_t>::min()};
+    d.attributes.push_back(lo);
+    AttrDef hi;
+    hi.name = "hi";
+    hi.default_value = AttrValue{std::numeric_limits<std::int64_t>::max()};
+    d.attributes.push_back(hi);
+
+    auto r = generate(d);
+    REQUIRE(r.has_value());
+    // -9223372036854775808 is not a literal - it is unary minus on a constant too large for any
+    // signed type, which GCC makes an error under -Werror. The max has no such problem.
+    CHECK_FALSE(has(r->source, "-9223372036854775808"));
+    CHECK(has(r->source, "-9223372036854775807LL - 1"));
+    CHECK(has(r->source, "9223372036854775807"));
+}
+
+TEST_CASE("a model whose name is one the generator itself emits is renamed, not left to clash") {
+    // `diagnostic` and `terminate` are methods the class declares; `process` is the namespace
+    // alias emitted beside it. All three are hard compile errors if a model is allowed to keep
+    // the name as its class.
+    CHECK(identifier_of("diagnostic") == "diagnostic_");
+    CHECK(identifier_of("terminate") == "terminate_");
+    CHECK(identifier_of("process") == "process_");
+
+    FsmDef d;
+    d.model = "diagnostic";
+    d.states.push_back(st("a"));
+    auto r = generate(d);
+    REQUIRE(r.has_value());
+    CHECK(r->class_name == "diagnostic_");
+    CHECK(has(r->source, "class diagnostic_ final"));
+    // The REGISTRY key is still the author's own name - only the class was renamed.
+    CHECK(has(r->source, "(\"diagnostic\");"));
+}
+
 TEST_CASE("the generator is a pure function: the same model gives the same bytes") {
     const FsmDef d = authored();
     auto a = generate(d);
@@ -321,7 +396,95 @@ TEST_CASE("a model that carries no code at all still generates, and binds nothin
     d.states.push_back(s);
     auto r = generate(d);
     REQUIRE(r.has_value());
-    // bind() is emitted and empty: the model's executives are bound by its own C++, not by us.
-    CHECK(has(r->source, "void plain::bind(process::Binder& b) {\n}"));
+    // bind() is emitted with `(void)b;` so it compiles clean under -Werror=unused-parameter, and
+    // binds no generated method: the model's executives are bound by its own C++, not by us.
+    CHECK(has(r->source, "void plain::bind(process::Binder& b) {\n    (void)b;\n}"));
+    CHECK_FALSE(has(r->source, "b.exec("));
+    CHECK_FALSE(has(r->source, "b.cond("));
     CHECK(r->map.spans.empty());
+}
+
+TEST_CASE("duplicate exact state or coded-transition names are refused, code-less transitions may repeat") {
+    {
+        FsmDef d;
+        d.model = "m";
+        d.states.push_back(st("idle"));
+        d.states.push_back(st("idle"));
+        auto r = generate(d);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().code == GenErrc::NameCollision);
+    }
+    {
+        FsmDef d;
+        d.model = "m";
+        d.states.push_back(st("a"));
+        TransitionDef t0;
+        t0.from = "a";
+        t0.to = "a";
+        t0.name = "tr_0";
+        t0.condition_code = "return true;";
+        TransitionDef t1 = t0;
+        d.transitions.push_back(t0);
+        d.transitions.push_back(t1);
+        auto r = generate(d);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().code == GenErrc::NameCollision);
+    }
+    {
+        FsmDef d;
+        d.model = "m";
+        d.states.push_back(st("a"));
+        TransitionDef t0;
+        t0.from = "a";
+        t0.to = "a";
+        t0.name = "tr_0";
+        TransitionDef t1 = t0;
+        d.transitions.push_back(t0);
+        d.transitions.push_back(t1);
+        CHECK(generate(d).has_value());
+    }
+}
+
+TEST_CASE("integer-valued and non-finite double attributes stay doubles in the emitted table") {
+    FsmDef d;
+    d.model = "m";
+    d.states.push_back(st("a"));
+
+    auto add_dbl = [&](std::string name, double val) {
+        AttrDef a;
+        a.name = std::move(name);
+        a.default_value = AttrValue{val};
+        d.attributes.push_back(std::move(a));
+    };
+    add_dbl("one", 1.0);
+    add_dbl("neg_zero", -0.0);
+    add_dbl("nan_val", std::numeric_limits<double>::quiet_NaN());
+    add_dbl("inf_val", std::numeric_limits<double>::infinity());
+    add_dbl("ninf_val", -std::numeric_limits<double>::infinity());
+
+    auto r = generate(d);
+    REQUIRE(r.has_value());
+    CHECK(has(r->source, "process::AttrValue{1.0}"));
+    CHECK(has(r->source, "process::AttrValue{-0.0}"));
+    CHECK(has(r->source, "process::AttrValue{std::numeric_limits<double>::quiet_NaN()}"));
+    CHECK(has(r->source, "process::AttrValue{std::numeric_limits<double>::infinity()}"));
+    CHECK(has(r->source, "process::AttrValue{-std::numeric_limits<double>::infinity()}"));
+    CHECK_FALSE(has(r->source, "process::AttrValue{1}"));
+}
+
+TEST_CASE("variable declarations ending with a semicolon do not get a double semicolon") {
+    FsmDef d;
+    d.model = "m";
+    d.states.push_back(st("a"));
+    d.state_vars = {"int seen;", "int plain_decl", "  ", "double rate;   "};
+    d.temp_vars = {"int tmp;"};
+
+    auto r = generate(d);
+    REQUIRE(r.has_value());
+    CHECK(has(r->source, "    int seen;\n"));
+    CHECK(has(r->source, "    int plain_decl;\n"));
+    CHECK(has(r->source, "    double rate;\n"));
+    CHECK(has(r->source, "    int tmp;\n"));
+    CHECK_FALSE(has(r->source, ";;"));
+    CHECK_FALSE(has(r->source, "    ;\n"));
 }

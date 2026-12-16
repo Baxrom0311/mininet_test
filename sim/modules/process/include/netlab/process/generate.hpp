@@ -65,10 +65,20 @@ struct BlockSpan {
     std::string owner;
     std::size_t first_line = 0;  // 1-based line in the emitted unit
     std::size_t line_count = 0;  // lines of the author's text, 0 for an empty block (not emitted)
+    // The file name this block's `#line` directive gives the compiler: `<origin>/<owner>.<slug>`,
+    // or `<origin>/<slug>` for a model-wide block. It is per BLOCK and not per model on purpose -
+    // a compiler quotes this name back in its diagnostic, so the diagnostic itself says which
+    // block it is about, and the line it quotes is already the author's own line within it.
+    // `LineMap` cannot answer that question when the directives are on, because the directive is
+    // exactly what stops the compiler reporting generated line numbers.
+    std::string tag;
 };
 
 struct LineMap {
     std::vector<BlockSpan> spans;
+    // The block a compiler's quoted file name refers to, or nullptr for a name we did not emit.
+    // This is the lookup 3.4 uses when `line_directives` is on; `at` is the one for when it is off.
+    const BlockSpan* by_tag(std::string_view tag) const;
     // The block containing 1-based `line` of the emitted unit, or nullptr for a line of ours.
     const BlockSpan* at(std::size_t line) const;
     // The author's 1-based line within that block. 0 when `line` belongs to no block.
@@ -101,8 +111,9 @@ struct GenOptions {
     // Namespace the class is emitted into. Authored models are kept out of `netlab::` proper so
     // that an author's own name can never collide with ours.
     std::string name_space = "netlab::authored";
-    // Emitted as the `#line` file name for every author block. The editor's own path for the
-    // model; a compiler quotes it back and 3.4 matches on it. Empty = the model name.
+    // The stem of the `#line` file name for every author block - the editor's own path for the
+    // model. Each block appends its own owner and kind to it, so a compiler's diagnostic names
+    // the block and not just the model. Empty = the model's own name.
     std::string origin;
     // `#line` directives are what make a diagnostic point at the author's line. Off only for a
     // test that wants to read the emitted text without them.

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <set>
 #include <string>
@@ -31,7 +32,11 @@ constexpr auto kKeywords = std::to_array<std::string_view>({
     "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
     // Not keywords, but ours: a generated member with one of these names would hide or clash
     // with something `Process` already has.
-    "fsm", "bind", "table", "self", "engine", "rng"});
+    "fsm", "bind", "table", "self", "engine", "rng",
+    // ... and the three the generator emits into the very scopes a model name lands in. A model
+    // called `diagnostic` would declare `struct diagnostic { void diagnostic(); }`, a model
+    // called `process` would clash with the `namespace process =` alias emitted beside it.
+    "diagnostic", "terminate", "process"});
 
 bool ident_start(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
@@ -92,12 +97,17 @@ public:
     // Emits an author block verbatim and records where it landed. Returns the span so the caller
     // can push it; an empty block emits nothing and reports line_count 0.
     BlockSpan author(BlockKind kind, std::string owner, std::string_view text,
-                     const GenOptions& opt, std::size_t author_first_line) {
-        BlockSpan span{kind, std::move(owner), 0, 0};
+                     const GenOptions& opt, std::string tag) {
+        BlockSpan span{kind, std::move(owner), 0, 0, std::move(tag)};
         if (text.empty()) return span;
         if (opt.line_directives) {
-            line("#line " + std::to_string(author_first_line) + " " +
-                 quote(opt.origin.empty() ? "<model>" : opt.origin));
+            // The file name is the BLOCK, not the model. Every block would otherwise open at
+            // `#line 1` of one file, so a diagnostic reported as `my_mac.nlm:1:16` could not be
+            // attributed to any of them - and `LineMap`, which is keyed on the GENERATED line,
+            // cannot help either, because the directive is exactly what stops the compiler
+            // reporting generated lines. With the tag in the name, the compiler itself says
+            // which block, and the line it quotes is already the author's own.
+            line("#line 1 " + quote(span.tag));
         }
         span.first_line = next_;
         span.line_count = line_count(text);
@@ -120,17 +130,37 @@ private:
     std::size_t next_ = 1;
 };
 
+// `-9223372036854775808` is not a literal: it is unary minus applied to a constant too large
+// for any signed type, which GCC makes an error under -Werror. Every other value is itself.
+std::string int_literal(std::int64_t v) {
+    if (v == INT64_MIN) return "-9223372036854775807LL - 1";
+    return std::to_string(v);
+}
+
+std::string double_literal(double v) {
+    if (std::isnan(v)) return "std::numeric_limits<double>::quiet_NaN()";
+    if (std::isinf(v)) {
+        return v < 0 ? "-std::numeric_limits<double>::infinity()"
+                     : "std::numeric_limits<double>::infinity()";
+    }
+    char buf[48];
+    // 17 significant digits round-trips every double, which is what a model's default has to
+    // do: an attribute that came back a bit different from the one the author typed would be
+    // a fidelity bug that only shows up in the twelfth decimal of a result.
+    std::snprintf(buf, sizeof buf, "%.17g", v);
+    std::string out(buf);
+    // An integer-valued double formats without a point or exponent (e.g. "1" or "-0"), which in
+    // `AttrValue` would select `std::int64_t` rather than `double` and would turn `-0.0` into `+0`.
+    if (out.find_first_of(".eE") == std::string::npos) out += ".0";
+    return out;
+}
+
 std::string attr_value(const AttrValue& v) {
     if (const auto* i = std::get_if<std::int64_t>(&v)) {
-        return "process::AttrValue{static_cast<std::int64_t>(" + std::to_string(*i) + ")}";
+        return "process::AttrValue{static_cast<std::int64_t>(" + int_literal(*i) + ")}";
     }
     if (const auto* d = std::get_if<double>(&v)) {
-        char buf[40];
-        // 17 significant digits round-trips every double, which is what a model's default has to
-        // do: an attribute that came back a bit different from the one the author typed would be
-        // a fidelity bug that only shows up in the twelfth decimal of a result.
-        std::snprintf(buf, sizeof buf, "%.17g", *d);
-        return std::string("process::AttrValue{") + buf + "}";
+        return "process::AttrValue{" + double_literal(*d) + "}";
     }
     if (const auto* s = std::get_if<std::string>(&v)) {
         return "process::AttrValue{std::string(" + quote(*s) + ")}";
@@ -140,6 +170,24 @@ std::string attr_value(const AttrValue& v) {
            std::to_string(static_cast<std::int64_t>(*o)) + ")}";
 }
 
+// Appends `;` to a variable declaration only when it does not already end with one (so an
+// author writing `int seen;` does not get `;;` and fail `-Wpedantic -Werror`), and preserves a
+// single blank line for an empty entry so LineMap stays 1:1.
+void append_var_decl(std::string& out, std::string_view raw) {
+    std::string_view trimmed = raw;
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t' || trimmed.back() == '\r')) {
+        trimmed.remove_suffix(1);
+    }
+    if (trimmed.empty()) {
+        out += '\n';
+        return;
+    }
+    out += "    ";
+    out += trimmed;
+    if (trimmed.back() != ';') out += ';';
+    out += '\n';
+}
+
 std::string fail_mode(FailMode m) {
     switch (m) {
         case FailMode::LocalOnly: return "process::FailMode::LocalOnly";
@@ -147,6 +195,24 @@ std::string fail_mode(FailMode m) {
         case FailMode::Disabled: break;
     }
     return "process::FailMode::Disabled";
+}
+
+// The short name a block carries inside its `#line` file name. Kept separate from `to_string`,
+// which is prose for a person; this one is matched on by the diagnostics mapping of 3.4.
+std::string_view slug_of(BlockKind k) {
+    switch (k) {
+        case BlockKind::Header: return "header";
+        case BlockKind::StateVars: return "state_vars";
+        case BlockKind::TempVars: return "temp_vars";
+        case BlockKind::Function: return "function";
+        case BlockKind::Diagnostic: return "diagnostic";
+        case BlockKind::Termination: return "termination";
+        case BlockKind::StateEnter: return "enter";
+        case BlockKind::StateExit: return "exit";
+        case BlockKind::TransitionCondition: return "cond";
+        case BlockKind::TransitionExecutive: return "exec";
+    }
+    return "?";
 }
 
 }  // namespace
@@ -206,6 +272,13 @@ const BlockSpan* LineMap::at(std::size_t line) const {
     return nullptr;
 }
 
+const BlockSpan* LineMap::by_tag(std::string_view tag) const {
+    for (const BlockSpan& s : spans) {
+        if (s.tag == tag) return &s;
+    }
+    return nullptr;
+}
+
 std::size_t LineMap::author_line(std::size_t line) const {
     const BlockSpan* s = at(line);
     return s == nullptr ? 0 : line - s->first_line + 1;
@@ -234,7 +307,7 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
     auto claim = [&](const std::string& method,
                      const std::string& owner) -> std::expected<void, GenError> {
         auto [it, fresh] = taken.emplace(method, owner);
-        if (!fresh && it->second != owner) {
+        if (!fresh) {
             return std::unexpected(GenError{
                 GenErrc::NameCollision,
                 "\"" + owner + "\" and \"" + it->second + "\" both generate " + method, owner});
@@ -266,8 +339,8 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
         }
         const std::string id = t.name.empty() ? std::string() : identifier_of(t.name);
         trans_id.push_back(id);
-        if (!id.empty()) {
-            if (auto r = claim("tr_" + id + "_cond", t.name); !r) return std::unexpected(r.error());
+        if (has_code && !id.empty()) {
+            if (auto r = claim("tr_" + id, t.name); !r) return std::unexpected(r.error());
         }
     }
 
@@ -275,11 +348,26 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
     unit.class_name = cls;
     unit.register_name = "netlab_register_" + cls;
 
+    // One name per BLOCK, not per model: see the comment in Emitter::author. An empty `origin`
+    // falls back to the model's own name, which is what the header promises.
+    const std::string origin = opt.origin.empty() ? def.model : opt.origin;
+    auto tag_for = [&origin](BlockKind k, std::string_view owner) {
+        std::string s = origin;
+        s += '/';
+        if (!owner.empty()) {
+            s += owner;
+            s += '.';
+        }
+        s += slug_of(k);
+        return s;
+    };
+
     Emitter e;
     e.line("// GENERATED from the process model " + quote(def.model) + ". Do not edit: the model");
     e.line("// is the source, this file is a build artefact, and every edit here is lost on the");
     e.line("// next compile. See sim/docs/model-authoring.md.");
     e.line("#include <cstdint>");
+    e.line("#include <limits>");
     e.line("#include <memory>");
     e.line("#include <string>");
     e.line("#include <vector>");
@@ -290,7 +378,7 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
     e.blank();
 
     e.line("// ---- header block ------------------------------------------------------------");
-    unit.map.spans.push_back(e.author(BlockKind::Header, "", def.header_block, opt, 1));
+    unit.map.spans.push_back(e.author(BlockKind::Header, "", def.header_block, opt, tag_for(BlockKind::Header, "")));
     e.blank();
 
     e.line("namespace " + opt.name_space + " {");
@@ -314,12 +402,8 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
     e.line("    // ---- state variables: these live for the life of one process ---------------");
     {
         std::string text;
-        for (const std::string& v : def.state_vars) {
-            text += "    ";
-            text += v;
-            text += ";\n";
-        }
-        unit.map.spans.push_back(e.author(BlockKind::StateVars, "", text, opt, 1));
+        for (const std::string& v : def.state_vars) append_var_decl(text, v);
+        unit.map.spans.push_back(e.author(BlockKind::StateVars, "", text, opt, tag_for(BlockKind::StateVars, "")));
     }
     // Emitted verbatim, exactly like the state variables, and today that is ALL the difference
     // between the two: both are members. Making a temporary genuinely per-invocation needs a
@@ -328,16 +412,12 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
     e.line("    // ---- temporary variables ---------------------------------------------------");
     {
         std::string text;
-        for (const std::string& v : def.temp_vars) {
-            text += "    ";
-            text += v;
-            text += ";\n";
-        }
-        unit.map.spans.push_back(e.author(BlockKind::TempVars, "", text, opt, 1));
+        for (const std::string& v : def.temp_vars) append_var_decl(text, v);
+        unit.map.spans.push_back(e.author(BlockKind::TempVars, "", text, opt, tag_for(BlockKind::TempVars, "")));
     }
     e.blank();
     e.line("    // ---- function block: the helpers the states call ---------------------------");
-    unit.map.spans.push_back(e.author(BlockKind::Function, "", def.function_block, opt, 1));
+    unit.map.spans.push_back(e.author(BlockKind::Function, "", def.function_block, opt, tag_for(BlockKind::Function, "")));
     e.blank();
 
     for (std::size_t i = 0; i < def.states.size(); ++i) {
@@ -346,12 +426,14 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
         const StateDef& s = def.states[i];
         if (!s.enter_code.empty()) {
             e.line("    void st_" + state_id[i] + "_enter() {");
-            unit.map.spans.push_back(e.author(BlockKind::StateEnter, s.name, s.enter_code, opt, 1));
+            unit.map.spans.push_back(e.author(BlockKind::StateEnter, s.name, s.enter_code, opt,
+                                      tag_for(BlockKind::StateEnter, s.name)));
             e.line("    }");
         }
         if (!s.exit_code.empty()) {
             e.line("    void st_" + state_id[i] + "_exit() {");
-            unit.map.spans.push_back(e.author(BlockKind::StateExit, s.name, s.exit_code, opt, 1));
+            unit.map.spans.push_back(e.author(BlockKind::StateExit, s.name, s.exit_code, opt,
+                                      tag_for(BlockKind::StateExit, s.name)));
             e.line("    }");
         }
     }
@@ -361,13 +443,15 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
         if (!t.condition_code.empty()) {
             e.line("    bool tr_" + trans_id[i] + "_cond() {");
             unit.map.spans.push_back(
-                e.author(BlockKind::TransitionCondition, t.name, t.condition_code, opt, 1));
+                e.author(BlockKind::TransitionCondition, t.name, t.condition_code, opt,
+                         tag_for(BlockKind::TransitionCondition, t.name)));
             e.line("    }");
         }
         if (!t.executive_code.empty()) {
             e.line("    void tr_" + trans_id[i] + "_exec() {");
             unit.map.spans.push_back(
-                e.author(BlockKind::TransitionExecutive, t.name, t.executive_code, opt, 1));
+                e.author(BlockKind::TransitionExecutive, t.name, t.executive_code, opt,
+                         tag_for(BlockKind::TransitionExecutive, t.name)));
             e.line("    }");
         }
     }
@@ -375,11 +459,13 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
     e.blank();
 
     e.line("void " + cls + "::diagnostic() {");
-    unit.map.spans.push_back(e.author(BlockKind::Diagnostic, "", def.diagnostic_block, opt, 1));
+    unit.map.spans.push_back(e.author(BlockKind::Diagnostic, "", def.diagnostic_block, opt,
+                                      tag_for(BlockKind::Diagnostic, "")));
     e.line("}");
     e.blank();
     e.line("void " + cls + "::terminate() {");
-    unit.map.spans.push_back(e.author(BlockKind::Termination, "", def.termination_block, opt, 1));
+    unit.map.spans.push_back(e.author(BlockKind::Termination, "", def.termination_block, opt,
+                                      tag_for(BlockKind::Termination, "")));
     e.line("}");
     e.blank();
 
@@ -418,9 +504,7 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
         e.line("            a.units = " + quote(a.units) + ";");
         e.line("            a.doc = " + quote(a.doc) + ";");
         for (const auto& [sym, val] : a.symbols) {
-            char buf[40];
-            std::snprintf(buf, sizeof buf, "%.17g", val);
-            e.line("            a.symbols.emplace_back(" + quote(sym) + ", " + buf + ");");
+            e.line("            a.symbols.emplace_back(" + quote(sym) + ", " + double_literal(val) + ");");
         }
         e.line("            d.attributes.push_back(std::move(a));");
         e.line("        }");
@@ -436,7 +520,7 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
     e.line("        d.intrpts.failure = " + fail_mode(def.intrpts.failure) + ";");
     e.line("        d.intrpts.recovery = " + fail_mode(def.intrpts.recovery) + ";");
     e.line("        d.intrpts.interval = netlab::SimTime::from_ps(" +
-           std::to_string(def.intrpts.interval.ps()) + ");");
+           int_literal(def.intrpts.interval.ps()) + ");");
     e.line("        d.intrpts.priority = " + std::to_string(def.intrpts.priority) + ";");
     e.line("        d.intrpts.super_priority = " +
            std::string(def.intrpts.super_priority ? "true" : "false") + ";");
@@ -450,15 +534,18 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
 
     // ---- bind --------------------------------------------------------------------------------
     e.line("void " + cls + "::bind(process::Binder& b) {");
+    bool any_bound = false;
     for (std::size_t i = 0; i < def.states.size(); ++i) {
         const StateDef& s = def.states[i];
         if (!s.enter_code.empty()) {
             e.line("    b.exec(" + quote("st_" + state_id[i] + "_enter") + ", &" + cls +
                    "::st_" + state_id[i] + "_enter);");
+            any_bound = true;
         }
         if (!s.exit_code.empty()) {
             e.line("    b.exec(" + quote("st_" + state_id[i] + "_exit") + ", &" + cls + "::st_" +
                    state_id[i] + "_exit);");
+            any_bound = true;
         }
     }
     for (std::size_t i = 0; i < def.transitions.size(); ++i) {
@@ -467,12 +554,15 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
         if (!t.condition_code.empty()) {
             e.line("    b.cond(" + quote("tr_" + trans_id[i] + "_cond") + ", &" + cls + "::tr_" +
                    trans_id[i] + "_cond);");
+            any_bound = true;
         }
         if (!t.executive_code.empty()) {
             e.line("    b.exec(" + quote("tr_" + trans_id[i] + "_exec") + ", &" + cls + "::tr_" +
                    trans_id[i] + "_exec);");
+            any_bound = true;
         }
     }
+    if (!any_bound) e.line("    (void)b;");
     e.line("}");
     e.blank();
 
