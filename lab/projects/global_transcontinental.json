@@ -1,0 +1,592 @@
+{
+  "version": 1,
+  "name": "global_transcontinental",
+  "notes": "Global Transcontinental Internet Backbone & Subsea Optical Cables:\n- Tier-1 Transit Providers: Lumen/Level3 (AS3356), Telia/Arelion (AS1299), NTT (AS2914), Cogent (AS174)\n- Subsea Optical Cable Systems:\n  * Transatlantic TAT-14 / Dunant (London <-> Ashburn/NY): 65ms RTT (32.5ms delay), 10G subsea fiber\n  * Transpacific FASTER / Pacific Light (Tokyo <-> Seattle/LA): 110ms RTT (55ms delay), 10G subsea fiber\n  * Eurasian Subsea Cable (Singapore <-> Europe): 135ms RTT (67.5ms delay)\n- Global Internet Exchange Points: DE-CIX Frankfurt, Equinix Ashburn, JPIX Tokyo, SGIX Singapore\n- Multi-site BGP Anycast DNS nodes announcing 1.1.1.1 and 8.8.8.8.",
+  "p4_programs": {},
+  "controllers": {},
+  "devices": {
+    "lumen": {
+      "id": 1,
+      "type": "router",
+      "x": 300,
+      "y": 200,
+      "geo": {
+        "city": "ashburn",
+        "lat": 39.0438,
+        "lon": -77.4874
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "lumen-eth1": {
+            "ip": "198.51.100.1/24"
+          },
+          "lumen-eth2": {
+            "ip": "10.0.12.1/30"
+          },
+          "lumen-eth3": {
+            "ip": "10.0.13.1/30"
+          },
+          "lumen-eth4": {
+            "ip": "10.0.14.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 3356,
+          "router_id": "198.51.100.1",
+          "networks": [
+            "198.51.100.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.0.12.2",
+              "remote_as": 1299
+            },
+            {
+              "ip": "10.0.13.2",
+              "remote_as": 2914
+            },
+            {
+              "ip": "10.0.14.2",
+              "remote_as": 174
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "arelion": {
+      "id": 2,
+      "type": "router",
+      "x": 520,
+      "y": 140,
+      "geo": {
+        "city": "frankfurt",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "arelion-eth1": {
+            "ip": "198.18.0.1/24"
+          },
+          "arelion-eth2": {
+            "ip": "10.0.12.2/30"
+          },
+          "arelion-eth3": {
+            "ip": "10.0.24.1/30"
+          },
+          "arelion-eth4": {
+            "ip": "10.0.28.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 1299,
+          "router_id": "198.18.0.1",
+          "networks": [
+            "198.18.0.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.0.12.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "10.0.24.2",
+              "remote_as": 174
+            },
+            {
+              "ip": "10.0.28.2",
+              "remote_as": 24432
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "ntt": {
+      "id": 3,
+      "type": "router",
+      "x": 760,
+      "y": 200,
+      "geo": {
+        "city": "tokyo",
+        "lat": 35.6762,
+        "lon": 139.6503
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "ntt-eth1": {
+            "ip": "203.0.113.1/24"
+          },
+          "ntt-eth2": {
+            "ip": "10.0.13.2/30"
+          },
+          "ntt-eth3": {
+            "ip": "10.0.34.1/30"
+          },
+          "ntt-eth4": {
+            "ip": "10.0.38.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 2914,
+          "router_id": "203.0.113.1",
+          "networks": [
+            "203.0.113.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.0.13.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "10.0.34.2",
+              "remote_as": 174
+            },
+            {
+              "ip": "10.0.38.2",
+              "remote_as": 24432
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "cogent": {
+      "id": 4,
+      "type": "router",
+      "x": 520,
+      "y": 300,
+      "geo": {
+        "city": "new_york",
+        "lat": 40.7128,
+        "lon": -74.006
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "cogent-eth1": {
+            "ip": "10.0.14.2/30"
+          },
+          "cogent-eth2": {
+            "ip": "10.0.24.2/30"
+          },
+          "cogent-eth3": {
+            "ip": "10.0.34.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 174,
+          "router_id": "10.0.14.2",
+          "neighbors": [
+            {
+              "ip": "10.0.14.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "10.0.24.1",
+              "remote_as": 1299
+            },
+            {
+              "ip": "10.0.34.1",
+              "remote_as": 2914
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "singix": {
+      "id": 5,
+      "type": "router",
+      "x": 680,
+      "y": 340,
+      "geo": {
+        "city": "singapore",
+        "lat": 1.3521,
+        "lon": 103.8198
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "singix-eth1": {
+            "ip": "10.0.28.2/30"
+          },
+          "singix-eth2": {
+            "ip": "10.0.38.2/30"
+          },
+          "singix-eth3": {
+            "ip": "1.1.1.254/24"
+          }
+        },
+        "bgp": {
+          "asn": 24432,
+          "router_id": "10.0.28.2",
+          "networks": [
+            "1.1.1.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.0.28.1",
+              "remote_as": 1299
+            },
+            {
+              "ip": "10.0.38.1",
+              "remote_as": 2914
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "cliusa": {
+      "id": 6,
+      "type": "host",
+      "x": 140,
+      "y": 200,
+      "geo": {
+        "city": "ashburn",
+        "lat": 39.0438,
+        "lon": -77.4874
+      },
+      "config": {
+        "interfaces": {
+          "cliusa-eth1": {
+            "ip": "198.51.100.10/24"
+          }
+        },
+        "gateway": "198.51.100.1",
+        "routes": []
+      }
+    },
+    "clieur": {
+      "id": 7,
+      "type": "host",
+      "x": 520,
+      "y": 30,
+      "geo": {
+        "city": "frankfurt",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "interfaces": {
+          "clieur-eth1": {
+            "ip": "198.18.0.10/24"
+          }
+        },
+        "gateway": "198.18.0.1",
+        "routes": []
+      }
+    },
+    "cliasia": {
+      "id": 8,
+      "type": "host",
+      "x": 900,
+      "y": 200,
+      "geo": {
+        "city": "tokyo",
+        "lat": 35.6762,
+        "lon": 139.6503
+      },
+      "config": {
+        "interfaces": {
+          "cliasia-eth1": {
+            "ip": "203.0.113.10/24"
+          }
+        },
+        "gateway": "203.0.113.1",
+        "routes": []
+      }
+    },
+    "dnssrv": {
+      "id": 9,
+      "type": "server",
+      "x": 820,
+      "y": 340,
+      "geo": {
+        "city": "singapore",
+        "lat": 1.3521,
+        "lon": 103.8198
+      },
+      "config": {
+        "interfaces": {
+          "dnssrv-eth1": {
+            "ip": "1.1.1.1/24"
+          }
+        },
+        "gateway": "1.1.1.254",
+        "routes": []
+      }
+    }
+  },
+  "links": {
+    "l_cliusa": {
+      "a": {
+        "dev": "cliusa",
+        "port": 1
+      },
+      "b": {
+        "dev": "lumen",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_clieur": {
+      "a": {
+        "dev": "clieur",
+        "port": 1
+      },
+      "b": {
+        "dev": "arelion",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_cliasia": {
+      "a": {
+        "dev": "cliasia",
+        "port": 1
+      },
+      "b": {
+        "dev": "ntt",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_tat14": {
+      "a": {
+        "dev": "lumen",
+        "port": 2
+      },
+      "b": {
+        "dev": "arelion",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "32.5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 2000,
+        "medium": "wire",
+        "cable_type": "subsea",
+        "label": "TAT-14 / Dunant Subsea Cable (65ms RTT)"
+      },
+      "up": true
+    },
+    "l_faster": {
+      "a": {
+        "dev": "lumen",
+        "port": 3
+      },
+      "b": {
+        "dev": "ntt",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "55ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 2000,
+        "medium": "wire",
+        "cable_type": "subsea",
+        "label": "FASTER Subsea Cable (110ms RTT)"
+      },
+      "up": true
+    },
+    "l_cog_lum": {
+      "a": {
+        "dev": "lumen",
+        "port": 4
+      },
+      "b": {
+        "dev": "cogent",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "4ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_cog_are": {
+      "a": {
+        "dev": "arelion",
+        "port": 3
+      },
+      "b": {
+        "dev": "cogent",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "4ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_cog_ntt": {
+      "a": {
+        "dev": "ntt",
+        "port": 3
+      },
+      "b": {
+        "dev": "cogent",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "6ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_are_sin": {
+      "a": {
+        "dev": "arelion",
+        "port": 4
+      },
+      "b": {
+        "dev": "singix",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "67.5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1500,
+        "medium": "wire",
+        "cable_type": "subsea",
+        "label": "SEA-ME-WE Eurasian Cable (135ms RTT)"
+      },
+      "up": true
+    },
+    "l_ntt_sin": {
+      "a": {
+        "dev": "ntt",
+        "port": 4
+      },
+      "b": {
+        "dev": "singix",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "32.5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1500,
+        "medium": "wire",
+        "cable_type": "subsea",
+        "label": "APG Asia Subsea Cable (65ms RTT)"
+      },
+      "up": true
+    },
+    "l_sin_dns": {
+      "a": {
+        "dev": "singix",
+        "port": 3
+      },
+      "b": {
+        "dev": "dnssrv",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    }
+  },
+  "scenarios": {
+    "transatlantic_cable_cut": {
+      "duration": 40,
+      "notes": "TAT-14 subsea fiber (l_tat14) is cut at t=10s. Traffic fails over across Transpacific & Eurasian routes, restored at t=25s.",
+      "apps": [
+        {
+          "id": "transatlantic_ping",
+          "type": "ping",
+          "src": "cliusa",
+          "dst": "clieur",
+          "interval": 0.5,
+          "start": 1,
+          "stop": 39,
+          "label": "ping US <-> Europe"
+        }
+      ],
+      "events": [
+        {
+          "t": 10,
+          "action": "link_down",
+          "link": "l_tat14"
+        },
+        {
+          "t": 25,
+          "action": "link_up",
+          "link": "l_tat14"
+        }
+      ]
+    }
+  }
+}

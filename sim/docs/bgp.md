@@ -299,11 +299,20 @@ interrupt instead of invoking them inside the recovery-wait event.
 
 ## Open items
 
-* **The full real stack is not wired up.** The `tcp` module hands its datagrams down with an
-  `inet_encap_req` ICI whose `dest_addr` is a *string* field, while `ip_encap` reads `dest_addr`
-  as an integer, so the two do not interoperate and BGP cannot yet ride the real `ip` module's
-  forwarding path. The network tests use a relay instead. The mismatch belongs to `ip`/`tcp`/`udp`
-  and is reported, not worked around here.
+* **The full real stack is not wired up.** The network tests use a relay rather than the real
+  `ip` module.
+
+  The ICI mismatch this item used to blame was found to be both worse and different than recorded,
+  and is now fixed (2026-12-17). It was not "`tcp` writes a string, `ip_encap` reads an integer":
+  `ip_encap` has read either form all along. `tcp` and `udp` each declared the shared
+  `inet_encap_req`/`inet_encap_ind` with a *different field list*, and each yielded silently to
+  whichever was registered first, so the loser of that race wrote addresses into fields the
+  registered format did not have and every write was discarded — in **both** orders. `tcp` now
+  declares the reference's thirteen fields, identical to `udp`'s, and
+  `netlab_format_agreement_tests` keeps them identical. See sim/docs/tcp.md.
+
+  What remains before BGP can ride the real forwarding path is therefore not the ICI: it is
+  wiring the harness to the real `ip` module and checking it end to end, which has not been done.
 * **Route installation into IP is written but not exercised end to end.** `RouteApi` is attached
   when `BgpSetup::use_route_api` is set, and `install_route` maps the add/update/delete decision of
   spec 9.7 onto `install`/`withdraw` with the eBGP and iBGP route sources of 14.5, but every

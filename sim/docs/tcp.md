@@ -23,8 +23,25 @@ talks to the kernel directly.
 | `conn.hpp/.cpp` | `tcp_conn_v3`: the 12-state RFC 793 machine with the model's state names and the reference's 35 arcs (`CLOSED` is terminal and declares none, as in the reference), plus the whole data path |
 | `tcp.hpp/.cpp` | `register_tcp(Network&)`: formats plus both process models |
 
-`register_tcp` is idempotent about formats: a format another protocol module already registered
-(`inet_encap_req`, `inet_encap_ind`) is kept, so the `ip` module can own them later.
+`register_tcp` shares two formats with the rest of the stack rather than owning them:
+`inet_encap_req` and `inet_encap_ind`, the ICIs between a transport and `ip_encap`. The `udp`
+module declares them too, because neither transport may depend on the other, and both declarations
+are the reference's own field lists read off `ip/inet_encap_req.ic.m` and `ip/inet_encap_ind.ic.m`:
+thirteen fields each, in the reference's order, with the two addresses and `interface_received`
+carried as the canonical text of an address of either family (`structure`, `InetT_Address`, in the
+reference) and `RSVP Packet Route Info` as an opaque handle. They are registered with
+`FormatRegistry::add_shared`, which refuses a declaration that differs from one already registered;
+`netlab_format_agreement_tests` holds every module's declarations to the same rule.
+
+**Corrected on 2026-12-17.** Until then this module declared those two formats itself, with six
+fields and 32-bit unsigned addresses, plus a `protocol` field the reference does not have and
+nothing here ever wrote — and `register_tcp` yielded silently to whatever was registered first.
+In a stack with both transports the loser of that race wrote addresses into fields the registered
+format did not have; `set_*` returned an error that the call site discarded, and the reader then
+read a field that had never been set. The destination address was lost in **both** registration
+orders, which is why `sim/modules/bgp/tests/bgpnet.hpp` had to relay segments itself instead of
+using the real `ip` module. Measured before and after: with the thirteen-field declaration an
+address written here is read back by `ip_encap`'s own reader in either order.
 
 ## What is implemented
 

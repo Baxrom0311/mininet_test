@@ -1418,8 +1418,8 @@ void TcpConn::send_segment(SegFields& f, std::vector<DataPiece> data, bool is_re
         return;
     }
     const bool ecn_capable = (tcb_->ecn_status & ecn::supported) != 0;
-    (void)req->set_uint("dest_addr", tcb_->rem_addr.value());
-    (void)req->set_uint("src_addr", tcb_->local_addr.value());
+    (void)req->set_string("dest_addr", tcb_->rem_addr.to_string());
+    (void)req->set_string("src_addr", tcb_->local_addr.to_string());
     (void)req->set_int("Type of Service", tcb_->type_of_service < 0 ? 0 : tcb_->type_of_service);
     (void)req->set_int("vrf_index", tcb_->routing_instance);
     (void)req->set_int("ECN", ecn_capable && f.data_bytes() > 0 && !is_retransmission ? 1 : 0);

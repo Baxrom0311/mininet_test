@@ -40,9 +40,18 @@ int ici_int(const packet::Ici& ici, std::string_view field, int fallback = 0) {
     auto v = ici.get_int(field);
     return v ? static_cast<int>(*v) : fallback;
 }
+// An address out of an ICI. The module's own ICIs (`tcp_open_command` and friends) carry one as a
+// 32-bit unsigned integer; the two ICIs shared with ip_encap carry it the way the reference does,
+// as the canonical text of an address of either family. Both forms are read here so that one
+// helper serves both, and so that a peer writing the other form is understood rather than read as
+// 0.0.0.0.
 netaddr::Ipv4Address ici_addr(const packet::Ici& ici, std::string_view field) {
-    auto v = ici.get_uint(field);
-    return netaddr::Ipv4Address{v ? static_cast<std::uint32_t>(*v) : 0u};
+    if (auto v = ici.get_uint(field)) return netaddr::Ipv4Address{static_cast<std::uint32_t>(*v)};
+    if (auto v = ici.get_int(field)) return netaddr::Ipv4Address{static_cast<std::uint32_t>(*v)};
+    if (auto t = ici.get_string(field); t && !t->empty()) {
+        if (auto a = netaddr::Ipv4Address::parse(*t)) return *a;
+    }
+    return netaddr::Ipv4Address{0u};
 }
 
 }  // namespace
@@ -665,8 +674,8 @@ void TcpManager::send_rst(const SegFields& in_seg, netaddr::Ipv4Address local_ad
         (void)op_pk_destroy(*seg);
         return;
     }
-    (void)req->set_uint("dest_addr", rem_addr.value());
-    (void)req->set_uint("src_addr", local_addr.value());
+    (void)req->set_string("dest_addr", rem_addr.to_string());
+    (void)req->set_string("src_addr", local_addr.to_string());
     (void)req->set_int("Type of Service", 0);
     (void)req->set_int("vrf_index", -1);
     (void)req->set_int("ECN", 0);

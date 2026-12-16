@@ -1,0 +1,5245 @@
+{
+  "version": 1,
+  "name": "tashkent_metro_64",
+  "notes": "Authentic Tashkent City Metropolitan & National IP Backbone (64 Nodes, 74 Links):\n- 8 Core DWDM/MPLS P-routers (100G Tashkent Central Ring)\n- 8 BNG/BRAS Edge Routers (Broadband Network Gateways with dual-homing, CGNAT 100.64.0.0/10)\n- Tashkent-IX (UzIX) Peering Fabric (195.158.0.0/24) with BIRD Route Server (195.158.0.253)\n- 8 Uzbek ISPs (UZTELECOM, Sarkor, Beeline, East Telecom, Turon, Comnet, TPS, Uzinfocom)\n- 4 International Border Gateways (Kazakhstan 100G, Afghanistan 40G, Tajikistan 40G, Turkmenistan 40G)\n- 16 Access OLTs across Yunusobod, Chilonzor, Mirzo Ulugbek, Mirobod, Sergeli, Olmazor, Shayxontohur, Yakkasaroy\n- 11 Districts metadata: Yunusobod, Olmazor, Shayxontohur, Uchtepa, Chilonzor, Yakkasaroy, Mirobod, Mirzo Ulug'bek, Sergeli, Yangihayot, Bektemir\n- 19 End-user customer clusters (FTTH pools, IT Park, Banks, Ministries, Universities).",
+  "devices": {
+    "coreyun": {
+      "id": 1,
+      "type": "router",
+      "x": 622,
+      "y": 275,
+      "label": "Core P-Router Yunusobod",
+      "role": "core_p_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Yunusobod",
+        "lat": 41.3645,
+        "lon": 69.2871
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd",
+          "ldpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.0.1/32"
+          },
+          "coreyun-eth1": {
+            "ip": "10.28.1.1/30"
+          },
+          "coreyun-eth2": {
+            "ip": "10.28.8.2/30"
+          },
+          "coreyun-eth3": {
+            "ip": "10.28.10.1/30"
+          },
+          "coreyun-eth4": {
+            "ip": "10.28.100.1/30"
+          },
+          "coreyun-eth5": {
+            "ip": "10.28.105.1/30"
+          },
+          "coreyun-eth6": {
+            "ip": "10.254.1.2/30"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.0.1",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.28.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.0.1",
+          "networks": [
+            "10.0.0.0/16",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.1.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.8.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.10.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.100.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.105.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.254.1.1",
+              "remote_as": 9198
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "corechi": {
+      "id": 2,
+      "type": "router",
+      "x": 358,
+      "y": 571,
+      "label": "Core P-Router Chilonzor",
+      "role": "core_p_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Chilonzor",
+        "lat": 41.2721,
+        "lon": 69.2045
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd",
+          "ldpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.0.2/32"
+          },
+          "corechi-eth1": {
+            "ip": "10.28.4.2/30"
+          },
+          "corechi-eth2": {
+            "ip": "10.28.5.1/30"
+          },
+          "corechi-eth3": {
+            "ip": "10.28.10.2/30"
+          },
+          "corechi-eth4": {
+            "ip": "10.28.102.1/30"
+          },
+          "corechi-eth5": {
+            "ip": "10.28.107.1/30"
+          },
+          "corechi-eth6": {
+            "ip": "10.28.115.1/30"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.0.2",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.28.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.0.2",
+          "networks": [
+            "10.0.0.0/16",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.4.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.5.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.10.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.102.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.107.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.115.2",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "coremir": {
+      "id": 3,
+      "type": "router",
+      "x": 774,
+      "y": 391,
+      "label": "Core P-Router Mirzo Ulug'bek",
+      "role": "core_p_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Mirzo Ulug'bek",
+        "lat": 41.3283,
+        "lon": 69.3344
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd",
+          "ldpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.0.3/32"
+          },
+          "coremir-eth1": {
+            "ip": "10.28.1.2/30"
+          },
+          "coremir-eth2": {
+            "ip": "10.28.2.1/30"
+          },
+          "coremir-eth3": {
+            "ip": "10.28.104.1/30"
+          },
+          "coremir-eth4": {
+            "ip": "10.28.113.1/30"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.0.3",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.28.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.0.3",
+          "networks": [
+            "10.0.0.0/16",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.1.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.2.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.104.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.113.2",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "coreyak": {
+      "id": 4,
+      "type": "router",
+      "x": 507,
+      "y": 538,
+      "label": "Core P-Router Yakkasaroy",
+      "role": "core_p_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Yakkasaroy",
+        "lat": 41.2825,
+        "lon": 69.2512
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd",
+          "ldpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.0.4/32"
+          },
+          "coreyak-eth1": {
+            "ip": "10.28.5.2/30"
+          },
+          "coreyak-eth2": {
+            "ip": "10.28.6.1/30"
+          },
+          "coreyak-eth3": {
+            "ip": "10.28.106.1/30"
+          },
+          "coreyak-eth4": {
+            "ip": "10.28.109.1/30"
+          },
+          "coreyak-eth5": {
+            "ip": "10.254.3.2/30"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.0.4",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.28.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.0.4",
+          "networks": [
+            "10.0.0.0/16",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.5.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.6.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.106.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.109.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.254.3.1",
+              "remote_as": 64425
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "coresha": {
+      "id": 5,
+      "type": "router",
+      "x": 475,
+      "y": 414,
+      "label": "Core P-Router Shayxontohur",
+      "role": "core_p_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Shayxontohur",
+        "lat": 41.3211,
+        "lon": 69.241
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd",
+          "ldpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.0.5/32"
+          },
+          "coresha-eth1": {
+            "ip": "10.28.6.2/30"
+          },
+          "coresha-eth2": {
+            "ip": "10.28.7.1/30"
+          },
+          "coresha-eth3": {
+            "ip": "10.28.9.1/30"
+          },
+          "coresha-eth4": {
+            "ip": "10.28.108.1/30"
+          },
+          "coresha-eth5": {
+            "ip": "10.28.111.1/30"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.0.5",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.28.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.0.5",
+          "networks": [
+            "10.0.0.0/16",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.6.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.7.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.9.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.108.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.111.2",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "coreolm": {
+      "id": 6,
+      "type": "router",
+      "x": 407,
+      "y": 318,
+      "label": "Core P-Router Olmazor",
+      "role": "core_p_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Olmazor",
+        "lat": 41.3512,
+        "lon": 69.2198
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd",
+          "ldpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.0.6/32"
+          },
+          "coreolm-eth1": {
+            "ip": "10.28.7.2/30"
+          },
+          "coreolm-eth2": {
+            "ip": "10.28.8.1/30"
+          },
+          "coreolm-eth3": {
+            "ip": "10.28.101.1/30"
+          },
+          "coreolm-eth4": {
+            "ip": "10.28.110.1/30"
+          },
+          "coreolm-eth5": {
+            "ip": "10.254.4.2/30"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.0.6",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.28.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.0.6",
+          "networks": [
+            "10.0.0.0/16",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.7.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.8.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.101.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.110.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.254.4.1",
+              "remote_as": 20676
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "coremrb": {
+      "id": 7,
+      "type": "router",
+      "x": 593,
+      "y": 485,
+      "label": "Core P-Router Mirobod",
+      "role": "core_p_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Mirobod",
+        "lat": 41.2989,
+        "lon": 69.278
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd",
+          "ldpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.0.7/32"
+          },
+          "coremrb-eth1": {
+            "ip": "10.28.2.2/30"
+          },
+          "coremrb-eth2": {
+            "ip": "10.28.3.1/30"
+          },
+          "coremrb-eth3": {
+            "ip": "10.28.9.2/30"
+          },
+          "coremrb-eth4": {
+            "ip": "10.28.112.1/30"
+          },
+          "coremrb-eth5": {
+            "ip": "10.28.200.1/30"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.0.7",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.28.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.0.7",
+          "networks": [
+            "10.0.0.0/16",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.2.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.3.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.9.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.112.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.200.2",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "coreser": {
+      "id": 8,
+      "type": "router",
+      "x": 412,
+      "y": 727,
+      "label": "Core P-Router Sergeli",
+      "role": "core_p_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Sergeli",
+        "lat": 41.2234,
+        "lon": 69.2215
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd",
+          "ldpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.0.8/32"
+          },
+          "coreser-eth1": {
+            "ip": "10.28.3.2/30"
+          },
+          "coreser-eth2": {
+            "ip": "10.28.4.1/30"
+          },
+          "coreser-eth3": {
+            "ip": "10.28.103.1/30"
+          },
+          "coreser-eth4": {
+            "ip": "10.28.114.1/30"
+          },
+          "coreser-eth5": {
+            "ip": "10.254.2.2/30"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.0.8",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.28.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.0.8",
+          "networks": [
+            "10.0.0.0/16",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.3.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.4.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.103.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.114.2",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.254.2.1",
+              "remote_as": 58344
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "bngyun": {
+      "id": 9,
+      "type": "router",
+      "x": 612,
+      "y": 286,
+      "label": "BNG Yunusobod",
+      "role": "bng_edge_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Yunusobod",
+        "lat": 41.361,
+        "lon": 69.284
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.1.1/32"
+          },
+          "bngyun-eth1": {
+            "ip": "10.28.100.2/30"
+          },
+          "bngyun-eth2": {
+            "ip": "10.28.101.2/30"
+          },
+          "bngyun-eth3": {
+            "ip": "10.100.1.1/24"
+          },
+          "bngyun-eth4": {
+            "ip": "10.100.2.1/24"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.1.1",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.100.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.1.1",
+          "networks": [
+            "178.218.1.0/24",
+            "84.54.64.0/21"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.100.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.101.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "cgnat": {
+          "pool": "100.64.0.0/14",
+          "outside_pool": "84.54.64.0/21",
+          "max_translations": 16384,
+          "protocol": "NAT44",
+          "rfc6598": true
+        },
+        "bras": {
+          "max_sessions": 8192,
+          "pppoe_enabled": true,
+          "dhcp_enabled": true,
+          "radius_server": "10.0.100.1",
+          "served_districts": [
+            "Yunusobod"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "bngchi": {
+      "id": 10,
+      "type": "router",
+      "x": 369,
+      "y": 562,
+      "label": "BNG Chilonzor",
+      "role": "bng_edge_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Chilonzor",
+        "lat": 41.275,
+        "lon": 69.208
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.1.2/32"
+          },
+          "bngchi-eth1": {
+            "ip": "10.28.102.2/30"
+          },
+          "bngchi-eth2": {
+            "ip": "10.28.103.2/30"
+          },
+          "bngchi-eth3": {
+            "ip": "10.100.3.1/24"
+          },
+          "bngchi-eth4": {
+            "ip": "10.100.4.1/24"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.1.2",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.100.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.1.2",
+          "networks": [
+            "178.218.2.0/24",
+            "84.54.96.0/21"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.102.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.103.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "cgnat": {
+          "pool": "100.80.0.0/14",
+          "outside_pool": "84.54.96.0/21",
+          "max_translations": 20480,
+          "protocol": "NAT44",
+          "rfc6598": true
+        },
+        "bras": {
+          "max_sessions": 10240,
+          "pppoe_enabled": true,
+          "dhcp_enabled": true,
+          "radius_server": "10.0.100.1",
+          "served_districts": [
+            "Chilonzor"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "bngmir": {
+      "id": 11,
+      "type": "router",
+      "x": 759,
+      "y": 401,
+      "label": "BNG Mirzo Ulug'bek",
+      "role": "bng_edge_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Mirzo Ulug'bek",
+        "lat": 41.325,
+        "lon": 69.33
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.1.3/32"
+          },
+          "bngmir-eth1": {
+            "ip": "10.28.104.2/30"
+          },
+          "bngmir-eth2": {
+            "ip": "10.28.105.2/30"
+          },
+          "bngmir-eth3": {
+            "ip": "10.100.5.1/24"
+          },
+          "bngmir-eth4": {
+            "ip": "10.100.6.1/24"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.1.3",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.100.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.1.3",
+          "networks": [
+            "178.218.3.0/24",
+            "84.54.120.0/21"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.104.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.105.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "cgnat": {
+          "pool": "100.92.0.0/14",
+          "outside_pool": "84.54.120.0/21",
+          "max_translations": 16384,
+          "protocol": "NAT44",
+          "rfc6598": true
+        },
+        "bras": {
+          "max_sessions": 8192,
+          "pppoe_enabled": true,
+          "dhcp_enabled": true,
+          "radius_server": "10.0.100.1",
+          "served_districts": [
+            "Mirzo Ulug'bek"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "bngyak": {
+      "id": 12,
+      "type": "router",
+      "x": 497,
+      "y": 530,
+      "label": "BNG Yakkasaroy",
+      "role": "bng_edge_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Yakkasaroy",
+        "lat": 41.285,
+        "lon": 69.248
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.1.4/32"
+          },
+          "bngyak-eth1": {
+            "ip": "10.28.106.2/30"
+          },
+          "bngyak-eth2": {
+            "ip": "10.28.107.2/30"
+          },
+          "bngyak-eth3": {
+            "ip": "10.100.7.1/24"
+          },
+          "bngyak-eth4": {
+            "ip": "10.100.8.1/24"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.1.4",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.100.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.1.4",
+          "networks": [
+            "178.218.4.0/24",
+            "84.54.104.0/21"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.106.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.107.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "cgnat": {
+          "pool": "100.84.0.0/14",
+          "outside_pool": "84.54.104.0/21",
+          "max_translations": 8192,
+          "protocol": "NAT44",
+          "rfc6598": true
+        },
+        "bras": {
+          "max_sessions": 4096,
+          "pppoe_enabled": true,
+          "dhcp_enabled": true,
+          "radius_server": "10.0.100.1",
+          "served_districts": [
+            "Yakkasaroy"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "bngsha": {
+      "id": 13,
+      "type": "router",
+      "x": 484,
+      "y": 424,
+      "label": "BNG Shayxontohur",
+      "role": "bng_edge_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Shayxontohur",
+        "lat": 41.318,
+        "lon": 69.244
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.1.5/32"
+          },
+          "bngsha-eth1": {
+            "ip": "10.28.108.2/30"
+          },
+          "bngsha-eth2": {
+            "ip": "10.28.109.2/30"
+          },
+          "bngsha-eth3": {
+            "ip": "10.100.9.1/24"
+          },
+          "bngsha-eth4": {
+            "ip": "10.100.10.1/24"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.1.5",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.100.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.1.5",
+          "networks": [
+            "178.218.5.0/24",
+            "84.54.80.0/21"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.108.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.109.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "cgnat": {
+          "pool": "100.72.0.0/14",
+          "outside_pool": "84.54.80.0/21",
+          "max_translations": 12288,
+          "protocol": "NAT44",
+          "rfc6598": true
+        },
+        "bras": {
+          "max_sessions": 6144,
+          "pppoe_enabled": true,
+          "dhcp_enabled": true,
+          "radius_server": "10.0.100.1",
+          "served_districts": [
+            "Shayxontohur"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "bngolm": {
+      "id": 14,
+      "type": "router",
+      "x": 414,
+      "y": 328,
+      "label": "BNG Olmazor",
+      "role": "bng_edge_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Olmazor",
+        "lat": 41.348,
+        "lon": 69.222
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.1.6/32"
+          },
+          "bngolm-eth1": {
+            "ip": "10.28.110.2/30"
+          },
+          "bngolm-eth2": {
+            "ip": "10.28.111.2/30"
+          },
+          "bngolm-eth3": {
+            "ip": "10.100.11.1/24"
+          },
+          "bngolm-eth4": {
+            "ip": "10.100.12.1/24"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.1.6",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.100.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.1.6",
+          "networks": [
+            "178.218.6.0/24",
+            "84.54.72.0/21"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.110.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.111.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "cgnat": {
+          "pool": "100.68.0.0/14",
+          "outside_pool": "84.54.72.0/21",
+          "max_translations": 16384,
+          "protocol": "NAT44",
+          "rfc6598": true
+        },
+        "bras": {
+          "max_sessions": 8192,
+          "pppoe_enabled": true,
+          "dhcp_enabled": true,
+          "radius_server": "10.0.100.1",
+          "served_districts": [
+            "Olmazor",
+            "Uchtepa"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "bngmrb": {
+      "id": 15,
+      "type": "router",
+      "x": 580,
+      "y": 498,
+      "label": "BNG Mirobod",
+      "role": "bng_edge_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Mirobod",
+        "lat": 41.295,
+        "lon": 69.274
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.1.7/32"
+          },
+          "bngmrb-eth1": {
+            "ip": "10.28.112.2/30"
+          },
+          "bngmrb-eth2": {
+            "ip": "10.28.113.2/30"
+          },
+          "bngmrb-eth3": {
+            "ip": "10.100.13.1/24"
+          },
+          "bngmrb-eth4": {
+            "ip": "10.100.14.1/24"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.1.7",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.100.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.1.7",
+          "networks": [
+            "178.218.7.0/24",
+            "84.54.112.0/21"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.112.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.113.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "cgnat": {
+          "pool": "100.88.0.0/14",
+          "outside_pool": "84.54.112.0/21",
+          "max_translations": 8192,
+          "protocol": "NAT44",
+          "rfc6598": true
+        },
+        "bras": {
+          "max_sessions": 4096,
+          "pppoe_enabled": true,
+          "dhcp_enabled": true,
+          "radius_server": "10.0.100.1",
+          "served_districts": [
+            "Mirobod",
+            "Bektemir"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "bngser": {
+      "id": 16,
+      "type": "router",
+      "x": 423,
+      "y": 718,
+      "label": "BNG Sergeli",
+      "role": "bng_edge_router",
+      "geo": {
+        "city": "tashkent",
+        "district": "Sergeli",
+        "lat": 41.226,
+        "lon": 69.225
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "ospfd",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.0.1.8/32"
+          },
+          "bngser-eth1": {
+            "ip": "10.28.114.2/30"
+          },
+          "bngser-eth2": {
+            "ip": "10.28.115.2/30"
+          },
+          "bngser-eth3": {
+            "ip": "10.100.15.1/24"
+          },
+          "bngser-eth4": {
+            "ip": "10.100.16.1/24"
+          }
+        },
+        "ospf": {
+          "router_id": "10.0.1.8",
+          "areas": {
+            "0.0.0.0": [
+              "10.0.0.0/16",
+              "10.100.0.0/16"
+            ]
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.0.1.8",
+          "networks": [
+            "178.218.8.0/24",
+            "84.54.128.0/21"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.114.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.28.115.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "cgnat": {
+          "pool": "100.96.0.0/14",
+          "outside_pool": "84.54.128.0/21",
+          "max_translations": 12288,
+          "protocol": "NAT44",
+          "rfc6598": true
+        },
+        "bras": {
+          "max_sessions": 6144,
+          "pppoe_enabled": true,
+          "dhcp_enabled": true,
+          "radius_server": "10.0.100.1",
+          "served_districts": [
+            "Sergeli",
+            "Yangihayot"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "uzix": {
+      "id": 17,
+      "type": "switch",
+      "x": 598,
+      "y": 445,
+      "label": "Tashkent-IX Peering Switch (UzIX)",
+      "role": "ixp_peering_fabric",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.3111,
+        "lon": 69.2797
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true,
+        "peering_lan": "195.158.0.0/24",
+        "route_server_ip": "195.158.0.253",
+        "location": "Uzinfocom Data Center, Amir Temur avenue, Tashkent"
+      }
+    },
+    "uztisp": {
+      "id": 18,
+      "type": "router",
+      "x": 592,
+      "y": 442,
+      "label": "UZTELECOM Edge",
+      "role": "isp_peering_router",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.312,
+        "lon": 69.278
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "uztisp-eth1": {
+            "ip": "195.158.0.1/24"
+          },
+          "uztisp-eth2": {
+            "ip": "10.28.200.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "195.158.0.1",
+          "networks": [
+            "84.54.64.0/20",
+            "213.230.64.0/18",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.2",
+              "remote_as": 28910,
+              "description": "UzIX bilateral peer: Sarkor Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 100,
+              "route_map_in": "RM-IX-IN-AS28910",
+              "route_map_out": "RM-IX-OUT-AS28513"
+            },
+            {
+              "ip": "195.158.0.3",
+              "remote_as": 34770,
+              "description": "UzIX bilateral peer: East Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 80,
+              "route_map_in": "RM-IX-IN-AS34770",
+              "route_map_out": "RM-IX-OUT-AS28513"
+            },
+            {
+              "ip": "195.158.0.4",
+              "remote_as": 28490,
+              "description": "UzIX bilateral peer: Beeline (Unitel)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 150,
+              "route_map_in": "RM-IX-IN-AS28490",
+              "route_map_out": "RM-IX-OUT-AS28513"
+            },
+            {
+              "ip": "195.158.0.5",
+              "remote_as": 43197,
+              "description": "UzIX bilateral peer: Turon Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS43197",
+              "route_map_out": "RM-IX-OUT-AS28513"
+            },
+            {
+              "ip": "195.158.0.6",
+              "remote_as": 42610,
+              "description": "UzIX bilateral peer: Comnet",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 50,
+              "route_map_in": "RM-IX-IN-AS42610",
+              "route_map_out": "RM-IX-OUT-AS28513"
+            },
+            {
+              "ip": "195.158.0.7",
+              "remote_as": 21034,
+              "description": "UzIX bilateral peer: TPS (Buzton)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS21034",
+              "route_map_out": "RM-IX-OUT-AS28513"
+            },
+            {
+              "ip": "195.158.0.8",
+              "remote_as": 44030,
+              "description": "UzIX bilateral peer: Uzinfocom (.UZ / RS)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-IX-IN-AS44030",
+              "route_map_out": "RM-IX-OUT-AS28513"
+            },
+            {
+              "ip": "195.158.0.253",
+              "remote_as": 44030,
+              "description": "UzIX Route Server (Uzinfocom BIRD2)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-RS-IN",
+              "route_map_out": "RM-RS-OUT-AS28513"
+            },
+            {
+              "ip": "10.28.200.1",
+              "remote_as": 28513
+            }
+          ],
+          "multihop_ttl": 2
+        },
+        "isp_meta": {
+          "org": "O'zbektelekom AK (National Operator)",
+          "peering_policy": "Open",
+          "max_prefixes": 500,
+          "rs_client": true,
+          "route_server": false
+        },
+        "routes": []
+      }
+    },
+    "sarkor": {
+      "id": 19,
+      "type": "router",
+      "x": 618,
+      "y": 469,
+      "label": "Sarkor Telecom",
+      "role": "isp_peering_router",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.305,
+        "lon": 69.285
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "sarkor-eth1": {
+            "ip": "195.158.0.2/24"
+          }
+        },
+        "bgp": {
+          "asn": 28910,
+          "router_id": "195.158.0.2",
+          "networks": [
+            "217.29.112.0/20",
+            "217.29.96.0/19"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.1",
+              "remote_as": 28513,
+              "description": "UzIX bilateral peer: UZTELECOM Edge",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 500,
+              "route_map_in": "RM-IX-IN-AS28513",
+              "route_map_out": "RM-IX-OUT-AS28910"
+            },
+            {
+              "ip": "195.158.0.3",
+              "remote_as": 34770,
+              "description": "UzIX bilateral peer: East Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 80,
+              "route_map_in": "RM-IX-IN-AS34770",
+              "route_map_out": "RM-IX-OUT-AS28910"
+            },
+            {
+              "ip": "195.158.0.4",
+              "remote_as": 28490,
+              "description": "UzIX bilateral peer: Beeline (Unitel)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 150,
+              "route_map_in": "RM-IX-IN-AS28490",
+              "route_map_out": "RM-IX-OUT-AS28910"
+            },
+            {
+              "ip": "195.158.0.5",
+              "remote_as": 43197,
+              "description": "UzIX bilateral peer: Turon Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS43197",
+              "route_map_out": "RM-IX-OUT-AS28910"
+            },
+            {
+              "ip": "195.158.0.6",
+              "remote_as": 42610,
+              "description": "UzIX bilateral peer: Comnet",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 50,
+              "route_map_in": "RM-IX-IN-AS42610",
+              "route_map_out": "RM-IX-OUT-AS28910"
+            },
+            {
+              "ip": "195.158.0.7",
+              "remote_as": 21034,
+              "description": "UzIX bilateral peer: TPS (Buzton)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS21034",
+              "route_map_out": "RM-IX-OUT-AS28910"
+            },
+            {
+              "ip": "195.158.0.8",
+              "remote_as": 44030,
+              "description": "UzIX bilateral peer: Uzinfocom (.UZ / RS)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-IX-IN-AS44030",
+              "route_map_out": "RM-IX-OUT-AS28910"
+            },
+            {
+              "ip": "195.158.0.253",
+              "remote_as": 44030,
+              "description": "UzIX Route Server (Uzinfocom BIRD2)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-RS-IN",
+              "route_map_out": "RM-RS-OUT-AS28910"
+            }
+          ],
+          "multihop_ttl": 2
+        },
+        "isp_meta": {
+          "org": "Sarkor Telecom JV",
+          "peering_policy": "Open",
+          "max_prefixes": 100,
+          "rs_client": true,
+          "route_server": false
+        },
+        "routes": []
+      }
+    },
+    "eastel": {
+      "id": 21,
+      "type": "router",
+      "x": 638,
+      "y": 488,
+      "label": "East Telecom",
+      "role": "isp_peering_router",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.3,
+        "lon": 69.29
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "eastel-eth1": {
+            "ip": "195.158.0.3/24"
+          }
+        },
+        "bgp": {
+          "asn": 34770,
+          "router_id": "195.158.0.3",
+          "networks": [
+            "81.95.224.0/20",
+            "185.231.72.0/22"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.1",
+              "remote_as": 28513,
+              "description": "UzIX bilateral peer: UZTELECOM Edge",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 500,
+              "route_map_in": "RM-IX-IN-AS28513",
+              "route_map_out": "RM-IX-OUT-AS34770"
+            },
+            {
+              "ip": "195.158.0.2",
+              "remote_as": 28910,
+              "description": "UzIX bilateral peer: Sarkor Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 100,
+              "route_map_in": "RM-IX-IN-AS28910",
+              "route_map_out": "RM-IX-OUT-AS34770"
+            },
+            {
+              "ip": "195.158.0.4",
+              "remote_as": 28490,
+              "description": "UzIX bilateral peer: Beeline (Unitel)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 150,
+              "route_map_in": "RM-IX-IN-AS28490",
+              "route_map_out": "RM-IX-OUT-AS34770"
+            },
+            {
+              "ip": "195.158.0.5",
+              "remote_as": 43197,
+              "description": "UzIX bilateral peer: Turon Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS43197",
+              "route_map_out": "RM-IX-OUT-AS34770"
+            },
+            {
+              "ip": "195.158.0.6",
+              "remote_as": 42610,
+              "description": "UzIX bilateral peer: Comnet",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 50,
+              "route_map_in": "RM-IX-IN-AS42610",
+              "route_map_out": "RM-IX-OUT-AS34770"
+            },
+            {
+              "ip": "195.158.0.7",
+              "remote_as": 21034,
+              "description": "UzIX bilateral peer: TPS (Buzton)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS21034",
+              "route_map_out": "RM-IX-OUT-AS34770"
+            },
+            {
+              "ip": "195.158.0.8",
+              "remote_as": 44030,
+              "description": "UzIX bilateral peer: Uzinfocom (.UZ / RS)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-IX-IN-AS44030",
+              "route_map_out": "RM-IX-OUT-AS34770"
+            },
+            {
+              "ip": "195.158.0.253",
+              "remote_as": 44030,
+              "description": "UzIX Route Server (Uzinfocom BIRD2)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-RS-IN",
+              "route_map_out": "RM-RS-OUT-AS34770"
+            }
+          ],
+          "multihop_ttl": 2
+        },
+        "isp_meta": {
+          "org": "East Telecom Ltd",
+          "peering_policy": "Open",
+          "max_prefixes": 80,
+          "rs_client": true,
+          "route_server": false
+        },
+        "routes": []
+      }
+    },
+    "beeline": {
+      "id": 20,
+      "type": "router",
+      "x": 554,
+      "y": 419,
+      "label": "Beeline (Unitel)",
+      "role": "isp_peering_router",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.318,
+        "lon": 69.268
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "beeline-eth1": {
+            "ip": "195.158.0.4/24"
+          }
+        },
+        "bgp": {
+          "asn": 28490,
+          "router_id": "195.158.0.4",
+          "networks": [
+            "195.158.32.0/20",
+            "213.230.128.0/18"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.1",
+              "remote_as": 28513,
+              "description": "UzIX bilateral peer: UZTELECOM Edge",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 500,
+              "route_map_in": "RM-IX-IN-AS28513",
+              "route_map_out": "RM-IX-OUT-AS28490"
+            },
+            {
+              "ip": "195.158.0.2",
+              "remote_as": 28910,
+              "description": "UzIX bilateral peer: Sarkor Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 100,
+              "route_map_in": "RM-IX-IN-AS28910",
+              "route_map_out": "RM-IX-OUT-AS28490"
+            },
+            {
+              "ip": "195.158.0.3",
+              "remote_as": 34770,
+              "description": "UzIX bilateral peer: East Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 80,
+              "route_map_in": "RM-IX-IN-AS34770",
+              "route_map_out": "RM-IX-OUT-AS28490"
+            },
+            {
+              "ip": "195.158.0.5",
+              "remote_as": 43197,
+              "description": "UzIX bilateral peer: Turon Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS43197",
+              "route_map_out": "RM-IX-OUT-AS28490"
+            },
+            {
+              "ip": "195.158.0.6",
+              "remote_as": 42610,
+              "description": "UzIX bilateral peer: Comnet",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 50,
+              "route_map_in": "RM-IX-IN-AS42610",
+              "route_map_out": "RM-IX-OUT-AS28490"
+            },
+            {
+              "ip": "195.158.0.7",
+              "remote_as": 21034,
+              "description": "UzIX bilateral peer: TPS (Buzton)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS21034",
+              "route_map_out": "RM-IX-OUT-AS28490"
+            },
+            {
+              "ip": "195.158.0.8",
+              "remote_as": 44030,
+              "description": "UzIX bilateral peer: Uzinfocom (.UZ / RS)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-IX-IN-AS44030",
+              "route_map_out": "RM-IX-OUT-AS28490"
+            },
+            {
+              "ip": "195.158.0.253",
+              "remote_as": 44030,
+              "description": "UzIX Route Server (Uzinfocom BIRD2)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-RS-IN",
+              "route_map_out": "RM-RS-OUT-AS28490"
+            }
+          ],
+          "multihop_ttl": 2
+        },
+        "isp_meta": {
+          "org": "Unitel LLC (Beeline brand)",
+          "peering_policy": "Open",
+          "max_prefixes": 150,
+          "rs_client": true,
+          "route_server": false
+        },
+        "routes": []
+      }
+    },
+    "turon": {
+      "id": 22,
+      "type": "router",
+      "x": 524,
+      "y": 392,
+      "label": "Turon Telecom",
+      "role": "isp_peering_router",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.325,
+        "lon": 69.26
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "turon-eth1": {
+            "ip": "195.158.0.5/24"
+          }
+        },
+        "bgp": {
+          "asn": 43197,
+          "router_id": "195.158.0.5",
+          "networks": [
+            "178.218.0.0/20",
+            "178.218.16.0/22"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.1",
+              "remote_as": 28513,
+              "description": "UzIX bilateral peer: UZTELECOM Edge",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 500,
+              "route_map_in": "RM-IX-IN-AS28513",
+              "route_map_out": "RM-IX-OUT-AS43197"
+            },
+            {
+              "ip": "195.158.0.2",
+              "remote_as": 28910,
+              "description": "UzIX bilateral peer: Sarkor Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 100,
+              "route_map_in": "RM-IX-IN-AS28910",
+              "route_map_out": "RM-IX-OUT-AS43197"
+            },
+            {
+              "ip": "195.158.0.3",
+              "remote_as": 34770,
+              "description": "UzIX bilateral peer: East Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 80,
+              "route_map_in": "RM-IX-IN-AS34770",
+              "route_map_out": "RM-IX-OUT-AS43197"
+            },
+            {
+              "ip": "195.158.0.4",
+              "remote_as": 28490,
+              "description": "UzIX bilateral peer: Beeline (Unitel)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 150,
+              "route_map_in": "RM-IX-IN-AS28490",
+              "route_map_out": "RM-IX-OUT-AS43197"
+            },
+            {
+              "ip": "195.158.0.6",
+              "remote_as": 42610,
+              "description": "UzIX bilateral peer: Comnet",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 50,
+              "route_map_in": "RM-IX-IN-AS42610",
+              "route_map_out": "RM-IX-OUT-AS43197"
+            },
+            {
+              "ip": "195.158.0.7",
+              "remote_as": 21034,
+              "description": "UzIX bilateral peer: TPS (Buzton)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS21034",
+              "route_map_out": "RM-IX-OUT-AS43197"
+            },
+            {
+              "ip": "195.158.0.8",
+              "remote_as": 44030,
+              "description": "UzIX bilateral peer: Uzinfocom (.UZ / RS)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-IX-IN-AS44030",
+              "route_map_out": "RM-IX-OUT-AS43197"
+            },
+            {
+              "ip": "195.158.0.253",
+              "remote_as": 44030,
+              "description": "UzIX Route Server (Uzinfocom BIRD2)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-RS-IN",
+              "route_map_out": "RM-RS-OUT-AS43197"
+            }
+          ],
+          "multihop_ttl": 2
+        },
+        "isp_meta": {
+          "org": "Turon Telecom (NMC LLC)",
+          "peering_policy": "Open",
+          "max_prefixes": 60,
+          "rs_client": true,
+          "route_server": false
+        },
+        "routes": []
+      }
+    },
+    "comnet": {
+      "id": 23,
+      "type": "router",
+      "x": 542,
+      "y": 526,
+      "label": "Comnet",
+      "role": "isp_peering_router",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.29,
+        "lon": 69.265
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "comnet-eth1": {
+            "ip": "195.158.0.6/24"
+          }
+        },
+        "bgp": {
+          "asn": 42610,
+          "router_id": "195.158.0.6",
+          "networks": [
+            "185.8.212.0/22",
+            "91.185.176.0/21"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.1",
+              "remote_as": 28513,
+              "description": "UzIX bilateral peer: UZTELECOM Edge",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 500,
+              "route_map_in": "RM-IX-IN-AS28513",
+              "route_map_out": "RM-IX-OUT-AS42610"
+            },
+            {
+              "ip": "195.158.0.2",
+              "remote_as": 28910,
+              "description": "UzIX bilateral peer: Sarkor Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 100,
+              "route_map_in": "RM-IX-IN-AS28910",
+              "route_map_out": "RM-IX-OUT-AS42610"
+            },
+            {
+              "ip": "195.158.0.3",
+              "remote_as": 34770,
+              "description": "UzIX bilateral peer: East Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 80,
+              "route_map_in": "RM-IX-IN-AS34770",
+              "route_map_out": "RM-IX-OUT-AS42610"
+            },
+            {
+              "ip": "195.158.0.4",
+              "remote_as": 28490,
+              "description": "UzIX bilateral peer: Beeline (Unitel)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 150,
+              "route_map_in": "RM-IX-IN-AS28490",
+              "route_map_out": "RM-IX-OUT-AS42610"
+            },
+            {
+              "ip": "195.158.0.5",
+              "remote_as": 43197,
+              "description": "UzIX bilateral peer: Turon Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS43197",
+              "route_map_out": "RM-IX-OUT-AS42610"
+            },
+            {
+              "ip": "195.158.0.7",
+              "remote_as": 21034,
+              "description": "UzIX bilateral peer: TPS (Buzton)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS21034",
+              "route_map_out": "RM-IX-OUT-AS42610"
+            },
+            {
+              "ip": "195.158.0.8",
+              "remote_as": 44030,
+              "description": "UzIX bilateral peer: Uzinfocom (.UZ / RS)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-IX-IN-AS44030",
+              "route_map_out": "RM-IX-OUT-AS42610"
+            },
+            {
+              "ip": "195.158.0.253",
+              "remote_as": 44030,
+              "description": "UzIX Route Server (Uzinfocom BIRD2)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-RS-IN",
+              "route_map_out": "RM-RS-OUT-AS42610"
+            }
+          ],
+          "multihop_ttl": 2
+        },
+        "isp_meta": {
+          "org": "Comnet LLC",
+          "peering_policy": "Open",
+          "max_prefixes": 50,
+          "rs_client": true,
+          "route_server": false
+        },
+        "routes": []
+      }
+    },
+    "tpsisp": {
+      "id": 24,
+      "type": "router",
+      "x": 504,
+      "y": 450,
+      "label": "TPS (Buzton)",
+      "role": "isp_peering_router",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.31,
+        "lon": 69.255
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "tpsisp-eth1": {
+            "ip": "195.158.0.7/24"
+          }
+        },
+        "bgp": {
+          "asn": 21034,
+          "router_id": "195.158.0.7",
+          "networks": [
+            "195.158.16.0/20",
+            "109.73.0.0/19"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.1",
+              "remote_as": 28513,
+              "description": "UzIX bilateral peer: UZTELECOM Edge",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 500,
+              "route_map_in": "RM-IX-IN-AS28513",
+              "route_map_out": "RM-IX-OUT-AS21034"
+            },
+            {
+              "ip": "195.158.0.2",
+              "remote_as": 28910,
+              "description": "UzIX bilateral peer: Sarkor Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 100,
+              "route_map_in": "RM-IX-IN-AS28910",
+              "route_map_out": "RM-IX-OUT-AS21034"
+            },
+            {
+              "ip": "195.158.0.3",
+              "remote_as": 34770,
+              "description": "UzIX bilateral peer: East Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 80,
+              "route_map_in": "RM-IX-IN-AS34770",
+              "route_map_out": "RM-IX-OUT-AS21034"
+            },
+            {
+              "ip": "195.158.0.4",
+              "remote_as": 28490,
+              "description": "UzIX bilateral peer: Beeline (Unitel)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 150,
+              "route_map_in": "RM-IX-IN-AS28490",
+              "route_map_out": "RM-IX-OUT-AS21034"
+            },
+            {
+              "ip": "195.158.0.5",
+              "remote_as": 43197,
+              "description": "UzIX bilateral peer: Turon Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS43197",
+              "route_map_out": "RM-IX-OUT-AS21034"
+            },
+            {
+              "ip": "195.158.0.6",
+              "remote_as": 42610,
+              "description": "UzIX bilateral peer: Comnet",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 50,
+              "route_map_in": "RM-IX-IN-AS42610",
+              "route_map_out": "RM-IX-OUT-AS21034"
+            },
+            {
+              "ip": "195.158.0.8",
+              "remote_as": 44030,
+              "description": "UzIX bilateral peer: Uzinfocom (.UZ / RS)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-IX-IN-AS44030",
+              "route_map_out": "RM-IX-OUT-AS21034"
+            },
+            {
+              "ip": "195.158.0.253",
+              "remote_as": 44030,
+              "description": "UzIX Route Server (Uzinfocom BIRD2)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 1000,
+              "route_map_in": "RM-RS-IN",
+              "route_map_out": "RM-RS-OUT-AS21034"
+            }
+          ],
+          "multihop_ttl": 2
+        },
+        "isp_meta": {
+          "org": "TPS Internet / Buzton JV",
+          "peering_policy": "Open",
+          "max_prefixes": 60,
+          "rs_client": true,
+          "route_server": false
+        },
+        "routes": []
+      }
+    },
+    "uzinfoc": {
+      "id": 25,
+      "type": "router",
+      "x": 561,
+      "y": 476,
+      "label": "Uzinfocom (.UZ / RS)",
+      "role": "isp_peering_router",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.303,
+        "lon": 69.27
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "uzinfoc-eth1": {
+            "ip": "195.158.0.8/24"
+          }
+        },
+        "bgp": {
+          "asn": 44030,
+          "router_id": "195.158.0.8",
+          "networks": [
+            "91.212.89.0/24",
+            "195.158.0.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.1",
+              "remote_as": 28513,
+              "description": "UzIX bilateral peer: UZTELECOM Edge",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 500,
+              "route_map_in": "RM-IX-IN-AS28513",
+              "route_map_out": "RM-IX-OUT-AS44030"
+            },
+            {
+              "ip": "195.158.0.2",
+              "remote_as": 28910,
+              "description": "UzIX bilateral peer: Sarkor Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 100,
+              "route_map_in": "RM-IX-IN-AS28910",
+              "route_map_out": "RM-IX-OUT-AS44030"
+            },
+            {
+              "ip": "195.158.0.3",
+              "remote_as": 34770,
+              "description": "UzIX bilateral peer: East Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 80,
+              "route_map_in": "RM-IX-IN-AS34770",
+              "route_map_out": "RM-IX-OUT-AS44030"
+            },
+            {
+              "ip": "195.158.0.4",
+              "remote_as": 28490,
+              "description": "UzIX bilateral peer: Beeline (Unitel)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 150,
+              "route_map_in": "RM-IX-IN-AS28490",
+              "route_map_out": "RM-IX-OUT-AS44030"
+            },
+            {
+              "ip": "195.158.0.5",
+              "remote_as": 43197,
+              "description": "UzIX bilateral peer: Turon Telecom",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS43197",
+              "route_map_out": "RM-IX-OUT-AS44030"
+            },
+            {
+              "ip": "195.158.0.6",
+              "remote_as": 42610,
+              "description": "UzIX bilateral peer: Comnet",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 50,
+              "route_map_in": "RM-IX-IN-AS42610",
+              "route_map_out": "RM-IX-OUT-AS44030"
+            },
+            {
+              "ip": "195.158.0.7",
+              "remote_as": 21034,
+              "description": "UzIX bilateral peer: TPS (Buzton)",
+              "soft_reconfiguration_inbound": true,
+              "send_community": "both",
+              "max_prefixes": 60,
+              "route_map_in": "RM-IX-IN-AS21034",
+              "route_map_out": "RM-IX-OUT-AS44030"
+            }
+          ],
+          "multihop_ttl": 2
+        },
+        "isp_meta": {
+          "org": "Uzinfocom SUE (CCTLD .UZ administrator)",
+          "peering_policy": "Open",
+          "max_prefixes": 1000,
+          "rs_client": false,
+          "route_server": true
+        },
+        "routes": []
+      }
+    },
+    "bgwsar": {
+      "id": 26,
+      "type": "router",
+      "x": 556,
+      "y": 386,
+      "label": "Border GW Saryagash (Kazakhstan)",
+      "role": "border_gateway",
+      "geo": {
+        "border": "Kazakhstan",
+        "city": "Saryagash",
+        "lat": 41.4682,
+        "lon": 69.1721
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "bfdd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.254.1.1/32"
+          },
+          "bgwsar-eth1": {
+            "ip": "10.254.1.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 9198,
+          "router_id": "10.254.1.1",
+          "networks": [
+            "0.0.0.0/0",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.254.1.2",
+              "remote_as": 28513
+            }
+          ],
+          "transit_session": {
+            "local_ip": "10.254.1.1",
+            "remote_ip": "10.254.1.2",
+            "peer_asn": 9198,
+            "keepalive": 10,
+            "hold_time": 30,
+            "bfd": true,
+            "md5_password": true,
+            "route_map_in": "RM-IN-KAZAKH-TRANSIT",
+            "route_map_out": "RM-OUT-UZB-ANNOUNCE"
+          }
+        },
+        "transit_meta": {
+          "border": "Kazakhstan",
+          "city": "Saryagash",
+          "transit_capacity_gbps": 100,
+          "link_type": "DWDM 100G OTU4",
+          "transit_provider": "Kazakhtelecom AS9198",
+          "physical_crossing": "Gisht Kuprik / Chernyaevka border crossing",
+          "fiber_route": "Tashkent Central Ring -> Chirchiq -> Saryagash -> Shymkent"
+        },
+        "routes": []
+      }
+    },
+    "bgwter": {
+      "id": 27,
+      "type": "router",
+      "x": 40,
+      "y": 860,
+      "label": "Border GW Termez (Afghanistan)",
+      "role": "border_gateway",
+      "geo": {
+        "border": "Afghanistan",
+        "city": "Termez / Hairatan",
+        "lat": 37.2242,
+        "lon": 67.2783
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "bfdd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.254.2.1/32"
+          },
+          "bgwter-eth1": {
+            "ip": "10.254.2.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 58344,
+          "router_id": "10.254.2.1",
+          "networks": [
+            "0.0.0.0/0",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.254.2.2",
+              "remote_as": 28513
+            }
+          ],
+          "transit_session": {
+            "local_ip": "10.254.2.1",
+            "remote_ip": "10.254.2.2",
+            "peer_asn": 58344,
+            "keepalive": 30,
+            "hold_time": 90,
+            "bfd": true,
+            "md5_password": true,
+            "route_map_in": "RM-IN-AFGHAN-GATEWAY",
+            "route_map_out": "RM-OUT-UZB-ANNOUNCE"
+          }
+        },
+        "transit_meta": {
+          "border": "Afghanistan",
+          "city": "Termez / Hairatan",
+          "transit_capacity_gbps": 40,
+          "link_type": "DWDM 40G OTU3",
+          "transit_provider": "Afghan Telecom AS58344",
+          "physical_crossing": "Friendship Bridge (Termez-Hairatan)",
+          "fiber_route": "Tashkent Central Ring -> Karshi -> Termez -> Hairatan (AFG)"
+        },
+        "routes": []
+      }
+    },
+    "bgwkhu": {
+      "id": 28,
+      "type": "router",
+      "x": 736,
+      "y": 860,
+      "label": "Border GW Khujand (Tajikistan)",
+      "role": "border_gateway",
+      "geo": {
+        "border": "Tajikistan",
+        "city": "Khujand",
+        "lat": 40.2826,
+        "lon": 69.6222
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "bfdd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.254.3.1/32"
+          },
+          "bgwkhu-eth1": {
+            "ip": "10.254.3.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 64425,
+          "router_id": "10.254.3.1",
+          "networks": [
+            "0.0.0.0/0",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.254.3.2",
+              "remote_as": 28513
+            }
+          ],
+          "transit_session": {
+            "local_ip": "10.254.3.1",
+            "remote_ip": "10.254.3.2",
+            "peer_asn": 64425,
+            "keepalive": 30,
+            "hold_time": 90,
+            "bfd": true,
+            "md5_password": true,
+            "route_map_in": "RM-IN-TAJIK-GATEWAY",
+            "route_map_out": "RM-OUT-UZB-ANNOUNCE"
+          }
+        },
+        "transit_meta": {
+          "border": "Tajikistan",
+          "city": "Khujand",
+          "transit_capacity_gbps": 40,
+          "link_type": "DWDM 40G OTU3",
+          "transit_provider": "Tajik Telecom AS64425",
+          "physical_crossing": "Oybek border crossing",
+          "fiber_route": "Tashkent Central Ring -> Bektemir -> Oybek -> Khujand -> Dushanbe"
+        },
+        "routes": []
+      }
+    },
+    "bgwdas": {
+      "id": 29,
+      "type": "router",
+      "x": 40,
+      "y": 239,
+      "label": "Border GW Dashoguz (Turkmenistan)",
+      "role": "border_gateway",
+      "geo": {
+        "border": "Turkmenistan",
+        "city": "Dashoguz",
+        "lat": 41.8363,
+        "lon": 59.9666
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "bfdd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.254.4.1/32"
+          },
+          "bgwdas-eth1": {
+            "ip": "10.254.4.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 20676,
+          "router_id": "10.254.4.1",
+          "networks": [
+            "0.0.0.0/0",
+            "84.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.254.4.2",
+              "remote_as": 28513
+            }
+          ],
+          "transit_session": {
+            "local_ip": "10.254.4.1",
+            "remote_ip": "10.254.4.2",
+            "peer_asn": 20676,
+            "keepalive": 30,
+            "hold_time": 90,
+            "bfd": true,
+            "md5_password": true,
+            "route_map_in": "RM-IN-TURKMEN-GATEWAY",
+            "route_map_out": "RM-OUT-UZB-ANNOUNCE"
+          }
+        },
+        "transit_meta": {
+          "border": "Turkmenistan",
+          "city": "Dashoguz",
+          "transit_capacity_gbps": 40,
+          "link_type": "DWDM 40G OTU3",
+          "transit_provider": "Turkmentelecom AS20676",
+          "physical_crossing": "Shavat border crossing",
+          "fiber_route": "Tashkent Central Ring -> Samarkand -> Bukhara -> Turkmenabat -> Dashoguz"
+        },
+        "routes": []
+      }
+    },
+    "oltyun1": {
+      "id": 30,
+      "type": "switch",
+      "x": 638,
+      "y": 225,
+      "label": "OLT Yunusobod Zone 1",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Yunusobod",
+        "lat": 41.369,
+        "lon": 69.29
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Yunusobod",
+          "bng": "bngyun"
+        }
+      }
+    },
+    "oltyun2": {
+      "id": 31,
+      "type": "switch",
+      "x": 600,
+      "y": 267,
+      "label": "OLT Yunusobod Zone 2",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Yunusobod",
+        "lat": 41.358,
+        "lon": 69.28
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Yunusobod",
+          "bng": "bngyun"
+        }
+      }
+    },
+    "oltchi1": {
+      "id": 32,
+      "type": "switch",
+      "x": 303,
+      "y": 571,
+      "label": "OLT Chilonzor Zone 1",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Chilonzor",
+        "lat": 41.278,
+        "lon": 69.202
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Chilonzor",
+          "bng": "bngchi"
+        }
+      }
+    },
+    "oltchi2": {
+      "id": 33,
+      "type": "switch",
+      "x": 333,
+      "y": 613,
+      "label": "OLT Chilonzor Zone 2",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Chilonzor",
+        "lat": 41.267,
+        "lon": 69.21
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Chilonzor",
+          "bng": "bngchi"
+        }
+      }
+    },
+    "oltmir1": {
+      "id": 34,
+      "type": "switch",
+      "x": 820,
+      "y": 366,
+      "label": "OLT Mirzo Ulug'bek Zone 1",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Mirzo Ulug'bek",
+        "lat": 41.332,
+        "lon": 69.338
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Mirzo Ulug'bek",
+          "bng": "bngmir"
+        }
+      }
+    },
+    "oltmir2": {
+      "id": 35,
+      "type": "switch",
+      "x": 771,
+      "y": 412,
+      "label": "OLT Mirzo Ulug'bek Zone 2",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Mirzo Ulug'bek",
+        "lat": 41.32,
+        "lon": 69.325
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Mirzo Ulug'bek",
+          "bng": "bngmir"
+        }
+      }
+    },
+    "oltyak1": {
+      "id": 36,
+      "type": "switch",
+      "x": 497,
+      "y": 533,
+      "label": "OLT Yakkasaroy Zone 1",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Yakkasaroy",
+        "lat": 41.288,
+        "lon": 69.253
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Yakkasaroy",
+          "bng": "bngyak"
+        }
+      }
+    },
+    "oltyak2": {
+      "id": 37,
+      "type": "switch",
+      "x": 467,
+      "y": 567,
+      "label": "OLT Yakkasaroy Zone 2",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Yakkasaroy",
+        "lat": 41.279,
+        "lon": 69.245
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Yakkasaroy",
+          "bng": "bngyak"
+        }
+      }
+    },
+    "oltsha1": {
+      "id": 38,
+      "type": "switch",
+      "x": 478,
+      "y": 396,
+      "label": "OLT Shayxontohur Zone 1",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Shayxontohur",
+        "lat": 41.324,
+        "lon": 69.248
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Shayxontohur",
+          "bng": "bngsha"
+        }
+      }
+    },
+    "oltsha2": {
+      "id": 39,
+      "type": "switch",
+      "x": 432,
+      "y": 431,
+      "label": "OLT Shayxontohur Zone 2",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Shayxontohur",
+        "lat": 41.315,
+        "lon": 69.236
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Shayxontohur",
+          "bng": "bngsha"
+        }
+      }
+    },
+    "oltolm1": {
+      "id": 40,
+      "type": "switch",
+      "x": 390,
+      "y": 282,
+      "label": "OLT Olmazor Zone 1",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Olmazor",
+        "lat": 41.354,
+        "lon": 69.225
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Olmazor",
+          "bng": "bngolm"
+        }
+      }
+    },
+    "oltolm2": {
+      "id": 41,
+      "type": "switch",
+      "x": 353,
+      "y": 317,
+      "label": "OLT Olmazor Zone 2",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Olmazor",
+        "lat": 41.345,
+        "lon": 69.215
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Olmazor",
+          "bng": "bngolm"
+        }
+      }
+    },
+    "oltmrb1": {
+      "id": 42,
+      "type": "switch",
+      "x": 603,
+      "y": 480,
+      "label": "OLT Mirobod Zone 1",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Mirobod",
+        "lat": 41.302,
+        "lon": 69.281
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Mirobod",
+          "bng": "bngmrb"
+        }
+      }
+    },
+    "oltmrb2": {
+      "id": 43,
+      "type": "switch",
+      "x": 565,
+      "y": 522,
+      "label": "OLT Mirobod Zone 2",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Mirobod",
+        "lat": 41.291,
+        "lon": 69.271
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Mirobod",
+          "bng": "bngmrb"
+        }
+      }
+    },
+    "oltser1": {
+      "id": 44,
+      "type": "switch",
+      "x": 406,
+      "y": 757,
+      "label": "OLT Sergeli Zone 1",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Sergeli",
+        "lat": 41.229,
+        "lon": 69.229
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Sergeli",
+          "bng": "bngser"
+        }
+      }
+    },
+    "oltser2": {
+      "id": 45,
+      "type": "switch",
+      "x": 360,
+      "y": 799,
+      "label": "OLT Sergeli Zone 2",
+      "role": "access_olt_gpon",
+      "geo": {
+        "city": "tashkent",
+        "district": "Sergeli",
+        "lat": 41.218,
+        "lon": 69.217
+      },
+      "config": {
+        "mode": "standalone",
+        "gpon": {
+          "standard": "ITU-T G.984 (GPON)",
+          "vendor": "ZTE C300/C320 OLT",
+          "pon_ports": 16,
+          "split_ratio": 64,
+          "subscribers_per_olt": 1024,
+          "downstream_gbps": 2.488,
+          "upstream_gbps": 1.244,
+          "wavelength_ds_nm": 1490,
+          "wavelength_us_nm": 1310,
+          "max_reach_km": 20.0,
+          "district": "Sergeli",
+          "bng": "bngser"
+        }
+      }
+    },
+    "resyun": {
+      "id": 46,
+      "type": "host",
+      "x": 645,
+      "y": 218,
+      "label": "Residential FTTH Yunusobod",
+      "role": "customer_residential",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.371,
+        "lon": 69.292
+      },
+      "config": {
+        "interfaces": {
+          "resyun-eth1": {
+            "ip": "178.218.1.10/24"
+          }
+        },
+        "gateway": "178.218.1.1"
+      }
+    },
+    "reschi": {
+      "id": 47,
+      "type": "host",
+      "x": 296,
+      "y": 564,
+      "label": "Residential FTTH Chilonzor",
+      "role": "customer_residential",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.28,
+        "lon": 69.2
+      },
+      "config": {
+        "interfaces": {
+          "reschi-eth1": {
+            "ip": "178.218.2.10/24"
+          }
+        },
+        "gateway": "178.218.2.1"
+      }
+    },
+    "resmir": {
+      "id": 48,
+      "type": "host",
+      "x": 828,
+      "y": 358,
+      "label": "Residential FTTH Mirzo Ulug'bek",
+      "role": "customer_residential",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.334,
+        "lon": 69.34
+      },
+      "config": {
+        "interfaces": {
+          "resmir-eth1": {
+            "ip": "178.218.3.10/24"
+          }
+        },
+        "gateway": "178.218.3.1"
+      }
+    },
+    "resyak": {
+      "id": 49,
+      "type": "host",
+      "x": 504,
+      "y": 526,
+      "label": "Residential FTTH Yakkasaroy",
+      "role": "customer_residential",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.29,
+        "lon": 69.255
+      },
+      "config": {
+        "interfaces": {
+          "resyak-eth1": {
+            "ip": "178.218.4.10/24"
+          }
+        },
+        "gateway": "178.218.4.1"
+      }
+    },
+    "ressha": {
+      "id": 50,
+      "type": "host",
+      "x": 485,
+      "y": 389,
+      "label": "Residential FTTH Shayxontohur",
+      "role": "customer_residential",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.326,
+        "lon": 69.25
+      },
+      "config": {
+        "interfaces": {
+          "ressha-eth1": {
+            "ip": "178.218.5.10/24"
+          }
+        },
+        "gateway": "178.218.5.1"
+      }
+    },
+    "resolm": {
+      "id": 51,
+      "type": "host",
+      "x": 398,
+      "y": 275,
+      "label": "Residential FTTH Olmazor",
+      "role": "customer_residential",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.356,
+        "lon": 69.227
+      },
+      "config": {
+        "interfaces": {
+          "resolm-eth1": {
+            "ip": "178.218.6.10/24"
+          }
+        },
+        "gateway": "178.218.6.1"
+      }
+    },
+    "resmrb": {
+      "id": 52,
+      "type": "host",
+      "x": 611,
+      "y": 472,
+      "label": "Residential FTTH Mirobod",
+      "role": "customer_residential",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.304,
+        "lon": 69.283
+      },
+      "config": {
+        "interfaces": {
+          "resmrb-eth1": {
+            "ip": "178.218.7.10/24"
+          }
+        },
+        "gateway": "178.218.7.1"
+      }
+    },
+    "resser": {
+      "id": 53,
+      "type": "host",
+      "x": 413,
+      "y": 750,
+      "label": "Residential FTTH Sergeli",
+      "role": "customer_residential",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.231,
+        "lon": 69.231
+      },
+      "config": {
+        "interfaces": {
+          "resser-eth1": {
+            "ip": "178.218.8.10/24"
+          }
+        },
+        "gateway": "178.218.8.1"
+      }
+    },
+    "entit": {
+      "id": 54,
+      "type": "host",
+      "x": 846,
+      "y": 339,
+      "label": "IT Park Uzbekistan Enterprise",
+      "role": "customer_enterprise",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.339,
+        "lon": 69.345
+      },
+      "config": {
+        "interfaces": {
+          "entit-eth1": {
+            "ip": "84.54.70.10/24"
+          }
+        },
+        "gateway": "84.54.70.1"
+      }
+    },
+    "entmall": {
+      "id": 55,
+      "type": "host",
+      "x": 478,
+      "y": 442,
+      "label": "Tashkent City Business Mall",
+      "role": "customer_enterprise",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.312,
+        "lon": 69.248
+      },
+      "config": {
+        "interfaces": {
+          "entmall-eth1": {
+            "ip": "84.54.71.10/24"
+          }
+        },
+        "gateway": "84.54.71.1"
+      }
+    },
+    "entbiz": {
+      "id": 56,
+      "type": "host",
+      "x": 618,
+      "y": 355,
+      "label": "International Business Center",
+      "role": "customer_enterprise",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.335,
+        "lon": 69.285
+      },
+      "config": {
+        "interfaces": {
+          "entbiz-eth1": {
+            "ip": "84.54.72.10/24"
+          }
+        },
+        "gateway": "84.54.72.1"
+      }
+    },
+    "entfact": {
+      "id": 57,
+      "type": "host",
+      "x": 333,
+      "y": 810,
+      "label": "Sergeli Industrial Zone",
+      "role": "customer_enterprise",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.215,
+        "lon": 69.21
+      },
+      "config": {
+        "interfaces": {
+          "entfact-eth1": {
+            "ip": "84.54.73.10/24"
+          }
+        },
+        "gateway": "84.54.73.1"
+      }
+    },
+    "bnkcb": {
+      "id": 58,
+      "type": "server",
+      "x": 596,
+      "y": 461,
+      "label": "Central Bank of Uzbekistan",
+      "role": "customer_banking",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.307,
+        "lon": 69.279
+      },
+      "config": {
+        "interfaces": {
+          "bnkcb-eth1": {
+            "ip": "195.158.5.10/24"
+          }
+        },
+        "gateway": "195.158.5.1"
+      }
+    },
+    "bnknbu": {
+      "id": 59,
+      "type": "server",
+      "x": 611,
+      "y": 332,
+      "label": "National Bank of Uzbekistan",
+      "role": "customer_banking",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.341,
+        "lon": 69.283
+      },
+      "config": {
+        "interfaces": {
+          "bnknbu-eth1": {
+            "ip": "195.158.5.20/24"
+          }
+        },
+        "gateway": "195.158.5.1"
+      }
+    },
+    "bnkqb": {
+      "id": 60,
+      "type": "server",
+      "x": 482,
+      "y": 556,
+      "label": "Qishloq Qurilish Bank HQ",
+      "role": "customer_banking",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.282,
+        "lon": 69.249
+      },
+      "config": {
+        "interfaces": {
+          "bnkqb-eth1": {
+            "ip": "195.158.5.30/24"
+          }
+        },
+        "gateway": "195.158.5.1"
+      }
+    },
+    "bnkipo": {
+      "id": 61,
+      "type": "server",
+      "x": 314,
+      "y": 598,
+      "label": "Ipoteka Bank Data Center",
+      "role": "customer_banking",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.271,
+        "lon": 69.205
+      },
+      "config": {
+        "interfaces": {
+          "bnkipo-eth1": {
+            "ip": "195.158.5.40/24"
+          }
+        },
+        "gateway": "195.158.5.1"
+      }
+    },
+    "govmin": {
+      "id": 62,
+      "type": "server",
+      "x": 607,
+      "y": 453,
+      "label": "Ministry of Digital Tech DC",
+      "role": "customer_government",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.309,
+        "lon": 69.282
+      },
+      "config": {
+        "interfaces": {
+          "govmin-eth1": {
+            "ip": "91.212.89.10/24"
+          }
+        },
+        "gateway": "91.212.89.1"
+      }
+    },
+    "govparl": {
+      "id": 63,
+      "type": "server",
+      "x": 459,
+      "y": 434,
+      "label": "Oliy Majlis (Parliament)",
+      "role": "customer_government",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.314,
+        "lon": 69.243
+      },
+      "config": {
+        "interfaces": {
+          "govparl-eth1": {
+            "ip": "91.212.89.20/24"
+          }
+        },
+        "gateway": "91.212.89.1"
+      }
+    },
+    "univtui": {
+      "id": 64,
+      "type": "host",
+      "x": 626,
+      "y": 317,
+      "label": "TUIT Telecommunications Univ",
+      "role": "customer_academic",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.345,
+        "lon": 69.287
+      },
+      "config": {
+        "interfaces": {
+          "univtui-eth1": {
+            "ip": "84.54.80.10/24"
+          }
+        },
+        "gateway": "84.54.80.1"
+      }
+    }
+  },
+  "links": {
+    "lk_001": {
+      "a": {
+        "dev": "coreyun",
+        "port": 1
+      },
+      "b": {
+        "dev": "coremir",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G DWDM Yunusobod-Mirzo Ulugbek"
+      }
+    },
+    "lk_002": {
+      "a": {
+        "dev": "coremir",
+        "port": 2
+      },
+      "b": {
+        "dev": "coremrb",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G DWDM Mirzo Ulugbek-Mirobod"
+      }
+    },
+    "lk_003": {
+      "a": {
+        "dev": "coremrb",
+        "port": 2
+      },
+      "b": {
+        "dev": "coreser",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G DWDM Mirobod-Sergeli"
+      }
+    },
+    "lk_004": {
+      "a": {
+        "dev": "coreser",
+        "port": 2
+      },
+      "b": {
+        "dev": "corechi",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G DWDM Sergeli-Chilonzor"
+      }
+    },
+    "lk_005": {
+      "a": {
+        "dev": "corechi",
+        "port": 2
+      },
+      "b": {
+        "dev": "coreyak",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G DWDM Chilonzor-Yakkasaroy"
+      }
+    },
+    "lk_006": {
+      "a": {
+        "dev": "coreyak",
+        "port": 2
+      },
+      "b": {
+        "dev": "coresha",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G DWDM Yakkasaroy-Shayxontohur"
+      }
+    },
+    "lk_007": {
+      "a": {
+        "dev": "coresha",
+        "port": 2
+      },
+      "b": {
+        "dev": "coreolm",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G DWDM Shayxontohur-Olmazor"
+      }
+    },
+    "lk_008": {
+      "a": {
+        "dev": "coreolm",
+        "port": 2
+      },
+      "b": {
+        "dev": "coreyun",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G DWDM Olmazor-Yunusobod"
+      }
+    },
+    "lk_009": {
+      "a": {
+        "dev": "coresha",
+        "port": 3
+      },
+      "b": {
+        "dev": "coremrb",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G DWDM Central Cross Chord"
+      }
+    },
+    "lk_010": {
+      "a": {
+        "dev": "coreyun",
+        "port": 3
+      },
+      "b": {
+        "dev": "corechi",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G DWDM North-South Chord"
+      }
+    },
+    "lk_011": {
+      "a": {
+        "dev": "bngyun",
+        "port": 1
+      },
+      "b": {
+        "dev": "coreyun",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Uplink bngyun -> coreyun"
+      }
+    },
+    "lk_012": {
+      "a": {
+        "dev": "bngyun",
+        "port": 2
+      },
+      "b": {
+        "dev": "coreolm",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Backup bngyun -> coreolm"
+      }
+    },
+    "lk_013": {
+      "a": {
+        "dev": "bngchi",
+        "port": 1
+      },
+      "b": {
+        "dev": "corechi",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Uplink bngchi -> corechi"
+      }
+    },
+    "lk_014": {
+      "a": {
+        "dev": "bngchi",
+        "port": 2
+      },
+      "b": {
+        "dev": "coreser",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Backup bngchi -> coreser"
+      }
+    },
+    "lk_015": {
+      "a": {
+        "dev": "bngmir",
+        "port": 1
+      },
+      "b": {
+        "dev": "coremir",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Uplink bngmir -> coremir"
+      }
+    },
+    "lk_016": {
+      "a": {
+        "dev": "bngmir",
+        "port": 2
+      },
+      "b": {
+        "dev": "coreyun",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Backup bngmir -> coreyun"
+      }
+    },
+    "lk_017": {
+      "a": {
+        "dev": "bngyak",
+        "port": 1
+      },
+      "b": {
+        "dev": "coreyak",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Uplink bngyak -> coreyak"
+      }
+    },
+    "lk_018": {
+      "a": {
+        "dev": "bngyak",
+        "port": 2
+      },
+      "b": {
+        "dev": "corechi",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Backup bngyak -> corechi"
+      }
+    },
+    "lk_019": {
+      "a": {
+        "dev": "bngsha",
+        "port": 1
+      },
+      "b": {
+        "dev": "coresha",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Uplink bngsha -> coresha"
+      }
+    },
+    "lk_020": {
+      "a": {
+        "dev": "bngsha",
+        "port": 2
+      },
+      "b": {
+        "dev": "coreyak",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Backup bngsha -> coreyak"
+      }
+    },
+    "lk_021": {
+      "a": {
+        "dev": "bngolm",
+        "port": 1
+      },
+      "b": {
+        "dev": "coreolm",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Uplink bngolm -> coreolm"
+      }
+    },
+    "lk_022": {
+      "a": {
+        "dev": "bngolm",
+        "port": 2
+      },
+      "b": {
+        "dev": "coresha",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Backup bngolm -> coresha"
+      }
+    },
+    "lk_023": {
+      "a": {
+        "dev": "bngmrb",
+        "port": 1
+      },
+      "b": {
+        "dev": "coremrb",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Uplink bngmrb -> coremrb"
+      }
+    },
+    "lk_024": {
+      "a": {
+        "dev": "bngmrb",
+        "port": 2
+      },
+      "b": {
+        "dev": "coremir",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Backup bngmrb -> coremir"
+      }
+    },
+    "lk_025": {
+      "a": {
+        "dev": "bngser",
+        "port": 1
+      },
+      "b": {
+        "dev": "coreser",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Uplink bngser -> coreser"
+      }
+    },
+    "lk_026": {
+      "a": {
+        "dev": "bngser",
+        "port": 2
+      },
+      "b": {
+        "dev": "corechi",
+        "port": 6
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "40G Backup bngser -> corechi"
+      }
+    },
+    "lk_027": {
+      "a": {
+        "dev": "uztisp",
+        "port": 1
+      },
+      "b": {
+        "dev": "uzix",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G UzIX Peering: uztisp"
+      }
+    },
+    "lk_028": {
+      "a": {
+        "dev": "sarkor",
+        "port": 1
+      },
+      "b": {
+        "dev": "uzix",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G UzIX Peering: sarkor"
+      }
+    },
+    "lk_029": {
+      "a": {
+        "dev": "eastel",
+        "port": 1
+      },
+      "b": {
+        "dev": "uzix",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G UzIX Peering: eastel"
+      }
+    },
+    "lk_030": {
+      "a": {
+        "dev": "beeline",
+        "port": 1
+      },
+      "b": {
+        "dev": "uzix",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G UzIX Peering: beeline"
+      }
+    },
+    "lk_031": {
+      "a": {
+        "dev": "turon",
+        "port": 1
+      },
+      "b": {
+        "dev": "uzix",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G UzIX Peering: turon"
+      }
+    },
+    "lk_032": {
+      "a": {
+        "dev": "comnet",
+        "port": 1
+      },
+      "b": {
+        "dev": "uzix",
+        "port": 6
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G UzIX Peering: comnet"
+      }
+    },
+    "lk_033": {
+      "a": {
+        "dev": "tpsisp",
+        "port": 1
+      },
+      "b": {
+        "dev": "uzix",
+        "port": 7
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G UzIX Peering: tpsisp"
+      }
+    },
+    "lk_034": {
+      "a": {
+        "dev": "uzinfoc",
+        "port": 1
+      },
+      "b": {
+        "dev": "uzix",
+        "port": 8
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G UzIX Peering: uzinfoc"
+      }
+    },
+    "lk_035": {
+      "a": {
+        "dev": "coremrb",
+        "port": 5
+      },
+      "b": {
+        "dev": "uztisp",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "UZTELECOM National Core Trunk"
+      }
+    },
+    "lk_036": {
+      "a": {
+        "dev": "bgwsar",
+        "port": 1
+      },
+      "b": {
+        "dev": "coreyun",
+        "port": 6
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "100G Transit: Kazakhstan (Saryagash)"
+      }
+    },
+    "lk_037": {
+      "a": {
+        "dev": "bgwter",
+        "port": 1
+      },
+      "b": {
+        "dev": "coreser",
+        "port": 5
+      },
+      "params": {
+        "bw": 4000,
+        "delay": "4ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "40G Gateway: Afghanistan (Termez)"
+      }
+    },
+    "lk_038": {
+      "a": {
+        "dev": "bgwkhu",
+        "port": 1
+      },
+      "b": {
+        "dev": "coreyak",
+        "port": 5
+      },
+      "params": {
+        "bw": 4000,
+        "delay": "2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "40G Gateway: Tajikistan (Khujand)"
+      }
+    },
+    "lk_039": {
+      "a": {
+        "dev": "bgwdas",
+        "port": 1
+      },
+      "b": {
+        "dev": "coreolm",
+        "port": 5
+      },
+      "params": {
+        "bw": 4000,
+        "delay": "7ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "40G Gateway: Turkmenistan (Dashoguz)"
+      }
+    },
+    "lk_040": {
+      "a": {
+        "dev": "oltyun1",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngyun",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltyun1 -> bngyun"
+      }
+    },
+    "lk_041": {
+      "a": {
+        "dev": "oltyun2",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngyun",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltyun2 -> bngyun"
+      }
+    },
+    "lk_042": {
+      "a": {
+        "dev": "oltchi1",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngchi",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltchi1 -> bngchi"
+      }
+    },
+    "lk_043": {
+      "a": {
+        "dev": "oltchi2",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngchi",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltchi2 -> bngchi"
+      }
+    },
+    "lk_044": {
+      "a": {
+        "dev": "oltmir1",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngmir",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltmir1 -> bngmir"
+      }
+    },
+    "lk_045": {
+      "a": {
+        "dev": "oltmir2",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngmir",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltmir2 -> bngmir"
+      }
+    },
+    "lk_046": {
+      "a": {
+        "dev": "oltyak1",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngyak",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltyak1 -> bngyak"
+      }
+    },
+    "lk_047": {
+      "a": {
+        "dev": "oltyak2",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngyak",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltyak2 -> bngyak"
+      }
+    },
+    "lk_048": {
+      "a": {
+        "dev": "oltsha1",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngsha",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltsha1 -> bngsha"
+      }
+    },
+    "lk_049": {
+      "a": {
+        "dev": "oltsha2",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngsha",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltsha2 -> bngsha"
+      }
+    },
+    "lk_050": {
+      "a": {
+        "dev": "oltolm1",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngolm",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltolm1 -> bngolm"
+      }
+    },
+    "lk_051": {
+      "a": {
+        "dev": "oltolm2",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngolm",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltolm2 -> bngolm"
+      }
+    },
+    "lk_052": {
+      "a": {
+        "dev": "oltmrb1",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngmrb",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltmrb1 -> bngmrb"
+      }
+    },
+    "lk_053": {
+      "a": {
+        "dev": "oltmrb2",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngmrb",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltmrb2 -> bngmrb"
+      }
+    },
+    "lk_054": {
+      "a": {
+        "dev": "oltser1",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngser",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltser1 -> bngser"
+      }
+    },
+    "lk_055": {
+      "a": {
+        "dev": "oltser2",
+        "port": 1
+      },
+      "b": {
+        "dev": "bngser",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "label": "10G GPON Uplink oltser2 -> bngser"
+      }
+    },
+    "lk_056": {
+      "a": {
+        "dev": "resyun",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltyun1",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: resyun"
+      }
+    },
+    "lk_057": {
+      "a": {
+        "dev": "reschi",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltchi1",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: reschi"
+      }
+    },
+    "lk_058": {
+      "a": {
+        "dev": "resmir",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltmir1",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: resmir"
+      }
+    },
+    "lk_059": {
+      "a": {
+        "dev": "resyak",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltyak1",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: resyak"
+      }
+    },
+    "lk_060": {
+      "a": {
+        "dev": "ressha",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltsha1",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: ressha"
+      }
+    },
+    "lk_061": {
+      "a": {
+        "dev": "resolm",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltolm1",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: resolm"
+      }
+    },
+    "lk_062": {
+      "a": {
+        "dev": "resmrb",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltmrb1",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: resmrb"
+      }
+    },
+    "lk_063": {
+      "a": {
+        "dev": "resser",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltser1",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: resser"
+      }
+    },
+    "lk_064": {
+      "a": {
+        "dev": "entit",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltmir2",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: entit"
+      }
+    },
+    "lk_065": {
+      "a": {
+        "dev": "entmall",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltsha2",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: entmall"
+      }
+    },
+    "lk_066": {
+      "a": {
+        "dev": "entbiz",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltyun2",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: entbiz"
+      }
+    },
+    "lk_067": {
+      "a": {
+        "dev": "entfact",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltser2",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: entfact"
+      }
+    },
+    "lk_068": {
+      "a": {
+        "dev": "bnkcb",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltmrb2",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: bnkcb"
+      }
+    },
+    "lk_069": {
+      "a": {
+        "dev": "bnknbu",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltyun2",
+        "port": 3
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: bnknbu"
+      }
+    },
+    "lk_070": {
+      "a": {
+        "dev": "bnkqb",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltyak2",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: bnkqb"
+      }
+    },
+    "lk_071": {
+      "a": {
+        "dev": "bnkipo",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltchi2",
+        "port": 2
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: bnkipo"
+      }
+    },
+    "lk_072": {
+      "a": {
+        "dev": "govmin",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltmrb2",
+        "port": 3
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: govmin"
+      }
+    },
+    "lk_073": {
+      "a": {
+        "dev": "govparl",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltsha2",
+        "port": 3
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: govparl"
+      }
+    },
+    "lk_074": {
+      "a": {
+        "dev": "univtui",
+        "port": 1
+      },
+      "b": {
+        "dev": "oltyun2",
+        "port": 4
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "label": "GPON Drop: univtui"
+      }
+    }
+  },
+  "district_meta": {
+    "Yunusobod": {
+      "name": "Yunusobod",
+      "name_uz": "Yunusobod tumani",
+      "lat": 41.3645,
+      "lon": 69.2871,
+      "area_km2": 36.8,
+      "population": 310000,
+      "admin_center": "Yunusobod",
+      "description": "Northern residential & diplomatic district; embassies, Yunusobod towers, Shahriston",
+      "serving_bng": "bngyun",
+      "backup_bng": "bngolm",
+      "primary_core": "coreyun",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltyun1",
+          "oltyun2"
+        ],
+        "olt_count": 2,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 32,
+        "total_subscriber_capacity": 2048,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.64.0.0/14",
+        "public_ipv4_pool": "84.54.64.0/21",
+        "bras_sessions_capacity": 8192,
+        "cgnat_rfc6598": true
+      }
+    },
+    "Olmazor": {
+      "name": "Olmazor",
+      "name_uz": "Olmazor tumani",
+      "lat": 41.3512,
+      "lon": 69.2198,
+      "area_km2": 29.4,
+      "population": 265000,
+      "admin_center": "Olmazor",
+      "description": "North-west residential district; Olmazor bazaar, dense FTTH coverage, student town",
+      "serving_bng": "bngolm",
+      "backup_bng": "bngsha",
+      "primary_core": "coreolm",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltolm1",
+          "oltolm2"
+        ],
+        "olt_count": 2,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 32,
+        "total_subscriber_capacity": 2048,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.68.0.0/14",
+        "public_ipv4_pool": "84.54.72.0/21",
+        "bras_sessions_capacity": 8192,
+        "cgnat_rfc6598": true
+      }
+    },
+    "Shayxontohur": {
+      "name": "Shayxontohur",
+      "name_uz": "Shayxontohur tumani",
+      "lat": 41.3211,
+      "lon": 69.241,
+      "area_km2": 18.2,
+      "population": 180000,
+      "admin_center": "Chorsu / Shayxontohur",
+      "description": "Central-north historic old city; Chorsu bazaar, Kukeldash Madrasah, commercial hub",
+      "serving_bng": "bngsha",
+      "backup_bng": "bngyak",
+      "primary_core": "coresha",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltsha1",
+          "oltsha2"
+        ],
+        "olt_count": 2,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 32,
+        "total_subscriber_capacity": 2048,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.72.0.0/14",
+        "public_ipv4_pool": "84.54.80.0/21",
+        "bras_sessions_capacity": 6144,
+        "cgnat_rfc6598": true
+      }
+    },
+    "Uchtepa": {
+      "name": "Uchtepa",
+      "name_uz": "Uchtepa tumani",
+      "lat": 41.31,
+      "lon": 69.192,
+      "area_km2": 25.7,
+      "population": 210000,
+      "admin_center": "Uchtepa",
+      "description": "West residential district; Uchtepa massif, light industry, transit corridor to Samarkand road",
+      "serving_bng": "bngolm",
+      "backup_bng": "bngchi",
+      "primary_core": "coreolm",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltolm2"
+        ],
+        "olt_count": 1,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 16,
+        "total_subscriber_capacity": 1024,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.76.0.0/14",
+        "public_ipv4_pool": "84.54.88.0/21",
+        "bras_sessions_capacity": 6144,
+        "cgnat_rfc6598": true
+      }
+    },
+    "Chilonzor": {
+      "name": "Chilonzor",
+      "name_uz": "Chilonzor tumani",
+      "lat": 41.2721,
+      "lon": 69.2045,
+      "area_km2": 36.2,
+      "population": 325000,
+      "admin_center": "Chilonzor",
+      "description": "South-west premier residential district; Chilonzor metro line, Sobir Rahimov, Bunyodkor avenue",
+      "serving_bng": "bngchi",
+      "backup_bng": "bngser",
+      "primary_core": "corechi",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltchi1",
+          "oltchi2"
+        ],
+        "olt_count": 2,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 32,
+        "total_subscriber_capacity": 2048,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.80.0.0/14",
+        "public_ipv4_pool": "84.54.96.0/21",
+        "bras_sessions_capacity": 10240,
+        "cgnat_rfc6598": true
+      }
+    },
+    "Yakkasaroy": {
+      "name": "Yakkasaroy",
+      "name_uz": "Yakkasaroy tumani",
+      "lat": 41.2825,
+      "lon": 69.2512,
+      "area_km2": 11.4,
+      "population": 115000,
+      "admin_center": "Yakkasaroy / Shota Rustaveli",
+      "description": "Central residential and cultural district; National Bank, Hamza park, dense fiber FTTH",
+      "serving_bng": "bngyak",
+      "backup_bng": "bngchi",
+      "primary_core": "coreyak",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltyak1",
+          "oltyak2"
+        ],
+        "olt_count": 2,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 32,
+        "total_subscriber_capacity": 2048,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.84.0.0/14",
+        "public_ipv4_pool": "84.54.104.0/21",
+        "bras_sessions_capacity": 4096,
+        "cgnat_rfc6598": true
+      }
+    },
+    "Mirobod": {
+      "name": "Mirobod",
+      "name_uz": "Mirobod tumani",
+      "lat": 41.2989,
+      "lon": 69.278,
+      "area_km2": 14.8,
+      "population": 135000,
+      "admin_center": "Mirobod / Amir Temur",
+      "description": "Central business & banking district; Central Bank, Tashkent-IX exchange, ministries",
+      "serving_bng": "bngmrb",
+      "backup_bng": "bngmir",
+      "primary_core": "coremrb",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltmrb1",
+          "oltmrb2"
+        ],
+        "olt_count": 2,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 32,
+        "total_subscriber_capacity": 2048,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.88.0.0/14",
+        "public_ipv4_pool": "84.54.112.0/21",
+        "bras_sessions_capacity": 4096,
+        "cgnat_rfc6598": true
+      }
+    },
+    "Mirzo Ulug'bek": {
+      "name": "Mirzo Ulug'bek",
+      "name_uz": "Mirzo Ulug'bek tumani",
+      "lat": 41.3283,
+      "lon": 69.3344,
+      "area_km2": 56.7,
+      "population": 295000,
+      "admin_center": "Buyuk Ipak Yo'li / Akademgorodok",
+      "description": "East high-tech & academic district; IT Park Uzbekistan, Academy of Sciences, Kiberlimni",
+      "serving_bng": "bngmir",
+      "backup_bng": "bngyun",
+      "primary_core": "coremir",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltmir1",
+          "oltmir2"
+        ],
+        "olt_count": 2,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 32,
+        "total_subscriber_capacity": 2048,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.92.0.0/14",
+        "public_ipv4_pool": "84.54.120.0/21",
+        "bras_sessions_capacity": 8192,
+        "cgnat_rfc6598": true
+      }
+    },
+    "Sergeli": {
+      "name": "Sergeli",
+      "name_uz": "Sergeli tumani",
+      "lat": 41.2234,
+      "lon": 69.2215,
+      "area_km2": 65.3,
+      "population": 190000,
+      "admin_center": "Sergeli",
+      "description": "South industrial and rapidly expanding residential district; Sergeli industrial park, elevated metro",
+      "serving_bng": "bngser",
+      "backup_bng": "bngchi",
+      "primary_core": "coreser",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltser1",
+          "oltser2"
+        ],
+        "olt_count": 2,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 32,
+        "total_subscriber_capacity": 2048,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.96.0.0/14",
+        "public_ipv4_pool": "84.54.128.0/21",
+        "bras_sessions_capacity": 6144,
+        "cgnat_rfc6598": true
+      }
+    },
+    "Yangihayot": {
+      "name": "Yangihayot",
+      "name_uz": "Yangihayot tumani",
+      "lat": 41.246,
+      "lon": 69.17,
+      "area_km2": 48.5,
+      "population": 145000,
+      "admin_center": "Yangihayot",
+      "description": "South-west newly established district (2020); modern multi-storey massifs, industrial innovation cluster",
+      "serving_bng": "bngser",
+      "backup_bng": "bngchi",
+      "primary_core": "coreser",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltser2"
+        ],
+        "olt_count": 1,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 16,
+        "total_subscriber_capacity": 1024,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.100.0.0/14",
+        "public_ipv4_pool": "84.54.136.0/21",
+        "bras_sessions_capacity": 4096,
+        "cgnat_rfc6598": true
+      }
+    },
+    "Bektemir": {
+      "name": "Bektemir",
+      "name_uz": "Bektemir tumani",
+      "lat": 41.268,
+      "lon": 69.354,
+      "area_km2": 23.9,
+      "population": 85000,
+      "admin_center": "Bektemir",
+      "description": "East riverside district; Chirchiq riverside, food processing enterprises, regional logistics terminals",
+      "serving_bng": "bngmrb",
+      "backup_bng": "bngmir",
+      "primary_core": "coremrb",
+      "olt_allocation": {
+        "olt_nodes": [
+          "oltmrb2"
+        ],
+        "olt_count": 1,
+        "pon_ports_per_olt": 16,
+        "subscribers_per_olt": 1024,
+        "total_pon_ports": 16,
+        "total_subscriber_capacity": 1024,
+        "split_ratio": "1:64"
+      },
+      "bng_edge_pools": {
+        "cgnat_pool": "100.104.0.0/14",
+        "public_ipv4_pool": "84.54.144.0/21",
+        "bras_sessions_capacity": 2048,
+        "cgnat_rfc6598": true
+      }
+    }
+  },
+  "gpon_spec": {
+    "standard": "ITU-T G.984 (GPON)",
+    "vendor": "ZTE C300/C320 OLT",
+    "pon_ports": 16,
+    "split_ratio": 64,
+    "subscribers_per_olt": 1024,
+    "downstream_gbps": 2.488,
+    "upstream_gbps": 1.244,
+    "wavelength_ds_nm": 1490,
+    "wavelength_us_nm": 1310,
+    "max_reach_km": 20.0
+  },
+  "p4_programs": {},
+  "controllers": {},
+  "scenarios": {}
+}

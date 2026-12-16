@@ -60,10 +60,27 @@ private:
     std::optional<std::uint64_t> fixed_bits_;
 };
 
+// Why two definitions of the same format name differ, as a sentence naming the first field that
+// disagrees; nullopt when they describe the same format. Field order is part of the definition:
+// two formats that list the same fields in a different order pack differently, so they are not
+// the same format.
+std::optional<std::string> definition_disagreement(const FormatDef& a, const Format& b);
+
 // Value-type registry (not global). Iteration order = registration order (deterministic).
 class FormatRegistry {
 public:
     Result<std::shared_ptr<const Format>> add(FormatDef def);
+    // For a format that more than one module of a stack declares, such as the ICIs between a
+    // transport and the network layer: registers it if the name is free, returns the registered
+    // format if the name is taken by an identical definition, and fails with
+    // `Errc::conflicting_format` if the name is taken by a different one.
+    //
+    // This exists because the alternative -- "if someone already registered that name, say
+    // nothing and use theirs" -- is silent and wrong whenever the two definitions disagree: the
+    // yielding module then writes fields that the registered format does not have, every write
+    // fails, and the receiver reads a field that was never set. A destination address lost that
+    // way is indistinguishable from one never written.
+    Result<std::shared_ptr<const Format>> add_shared(FormatDef def);
     std::shared_ptr<const Format> find(std::string_view name) const;
     const std::vector<std::shared_ptr<const Format>>& all() const { return formats_; }
 

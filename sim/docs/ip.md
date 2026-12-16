@@ -254,3 +254,25 @@ root process rather than under `ip_dispatch`, so this module's forwarding core s
 multicast branch of its own. Adopting it is a matter of calling that module's functions from
 `ip_dispatch`; until then the only thing `ip` carries for it is the `mcast_type` attribute of the
 `ip_rte_req_v4` ICI.
+
+## ICI formats this module declares that another module declares differently
+
+Found on 2026-12-17 by `netlab_format_agreement_tests`, which registers every module's formats
+into its own registry and compares every name that more than one module declares. Each of these is
+a defect: a format is found by name, so where two declarations disagree, the module that registers
+second writes fields the registered format does not have, `set_*` returns an error the call site
+discards, and the reader reads a field that was never set. Nothing distinguishes a value lost that
+way from one never written. The test pins the list by name so that it can only shrink.
+
+| format | this module declares | `udp` declares |
+|---|---|---|
+| `ip_encap_req_v4` | no `RSVP Packet Route Info`; 64-bit addresses; `DF` appended | the reference's list: `RSVP Packet Route Info` present, 32-bit addresses, no `DF` |
+| `ip_encap_ind_v4` | `dest_addr` second, 64-bit addresses, 32-bit widths throughout | the reference's order (`dest_addr` eighth, after `Type of Service`) and widths |
+| `ip_arp_req_v4` | one 64-bit `next_addr` | — (`arp` declares the address family and an IPv6 address besides) |
+
+Read off the reference files, `ip/ip_encap_req_v4.ic.m` and `ip/ip_encap_ind_v4.ic.m`: the
+reference's `ip_encap_req_v4` carries `RSVP Packet Route Info` and this module's does not, so a
+transport that fills it writes into nothing here. `DF` is ours on purpose (spec 20.29) and is
+harmless as an addition; the missing field and the field order are not. None of this is yet fixed
+— the reference's own `inet_*` pair was fixed first, because that one lost a destination address.
+

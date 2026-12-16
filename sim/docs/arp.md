@@ -135,3 +135,23 @@ simulation result (spec section 15 item 24).
 `test_timers` (sweep phase, retries, expiry), `test_vlan` (sub-interfaces), `test_efficiency`
 (the default mode), `test_acceptance` (FSM table, attributes, the three lower-layer shapes, the
 fatal paths, the IPv6 hand-off), `test_determinism`.
+
+## ICI formats this module declares that another module declares differently
+
+Found on 2026-12-17 by `netlab_format_agreement_tests`, which registers every module's formats
+into its own registry and compares every name that more than one module declares. Each of these is
+a defect: a format is found by name, so where two declarations disagree, the module that registers
+second writes fields the registered format does not have, `set_*` returns an error the call site
+discards, and the reader reads a field that was never set. Nothing distinguishes a value lost that
+way from one never written. The test pins the list by name so that it can only shrink.
+
+| format | this module declares | the other module declares |
+|---|---|---|
+| `ip_arp_req_v4` | `next_addr family`, a 32-bit `next_addr`, a 128-bit `next_addr v6`, then `minor_port`, `src_mac_addr`, `destroy_after_arping` | `ip` and `multicast`: one 64-bit `next_addr` and the last three fields |
+| `ip_mac_req` | `dest_addr`, `protocol_type`, `vlan_id`, `src_mac_addr`, `hsrp_info` | `ethernet`: the same without `hsrp_info` |
+
+This is the concrete form of "cannot yet run next to the real `ip` module": whichever of the two
+registers first decides what `ip_arp_req_v4` is, and the other's writes to the fields only its own
+declaration has are discarded. `hsrp_info` is lost the same way whenever `ethernet` registers
+before this module. Neither is fixed yet.
+

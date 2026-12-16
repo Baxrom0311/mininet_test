@@ -7,6 +7,7 @@ namespace netlab::packet {
 enum class Errc {
     invalid_format,    // format definition rejected
     duplicate_format,  // registry already has that name
+    conflicting_format,  // that name is registered, with a different definition
     unknown_field,
     type_mismatch,     // value kind differs from the field kind
     out_of_range,      // value does not fit the declared width

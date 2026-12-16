@@ -1,0 +1,441 @@
+{
+  "version": 1,
+  "name": "mini_internet",
+  "notes": "Miniature Global Internet simulation: Host PC (Tashkent), Home Router with NAT, Access ISP (Uztelecom AS2852), Tier-1 Transit (Lumen AS3356 & Telia AS1299), IXP Peering Fabric (DE-CIX), Root & TLD DNS, and Cloud Datacenter Origin.",
+  "p4_programs": {},
+  "controllers": {},
+  "scenarios": {
+    "subsea_cable_cut": {
+      "name": "subsea_cable_cut",
+      "label": "Dunant Subsea Cable Cut (Failover to MAREA)",
+      "events": [
+        {
+          "time": 5,
+          "action": "link_down",
+          "target": "8"
+        },
+        {
+          "time": 25,
+          "action": "link_up",
+          "target": "8"
+        }
+      ]
+    }
+  },
+  "devices": {
+    "client": {
+      "id": 1,
+      "type": "host",
+      "x": 60,
+      "y": 320,
+      "config": {
+        "interfaces": {
+          "client-eth1": {
+            "ip": "192.168.1.100/24"
+          }
+        },
+        "gateway": "192.168.1.1",
+        "routes": []
+      }
+    },
+    "rhome": {
+      "id": 2,
+      "type": "router",
+      "x": 180,
+      "y": 320,
+      "config": {
+        "interfaces": {
+          "rhome-eth1": {
+            "ip": "192.168.1.1/24"
+          },
+          "rhome-eth2": {
+            "ip": "185.139.137.50/30"
+          }
+        },
+        "gateway": "185.139.137.49",
+        "routes": [
+          {
+            "prefix": "0.0.0.0/0",
+            "via": "185.139.137.49"
+          }
+        ]
+      }
+    },
+    "risp": {
+      "id": 3,
+      "type": "router",
+      "x": 320,
+      "y": 320,
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "risp-eth1": {
+            "ip": "185.139.137.49/30"
+          },
+          "risp-eth2": {
+            "ip": "195.158.1.254/24"
+          },
+          "risp-eth3": {
+            "ip": "213.230.96.1/30"
+          },
+          "risp-eth4": {
+            "ip": "213.230.96.5/30"
+          }
+        },
+        "bgp": {
+          "asn": 2852,
+          "router_id": "213.230.96.1",
+          "networks": [
+            "185.139.137.0/24",
+            "195.158.1.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "213.230.96.2",
+              "remote_as": 3356
+            },
+            {
+              "ip": "213.230.96.6",
+              "remote_as": 1299
+            }
+          ]
+        }
+      }
+    },
+    "rlumen": {
+      "id": 4,
+      "type": "router",
+      "x": 480,
+      "y": 220,
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "rlumen-eth1": {
+            "ip": "213.230.96.2/30"
+          },
+          "rlumen-eth2": {
+            "ip": "193.0.14.254/24"
+          },
+          "rlumen-eth3": {
+            "ip": "4.69.130.1/30"
+          },
+          "rlumen-eth4": {
+            "ip": "4.69.140.1/24"
+          }
+        },
+        "bgp": {
+          "asn": 3356,
+          "router_id": "4.69.130.1",
+          "networks": [
+            "193.0.14.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "213.230.96.1",
+              "remote_as": 2852
+            },
+            {
+              "ip": "4.69.130.2",
+              "remote_as": 1299
+            },
+            {
+              "ip": "4.69.140.10",
+              "remote_as": 15169
+            }
+          ]
+        }
+      }
+    },
+    "rtelia": {
+      "id": 5,
+      "type": "router",
+      "x": 480,
+      "y": 420,
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "rtelia-eth1": {
+            "ip": "213.230.96.6/30"
+          },
+          "rtelia-eth2": {
+            "ip": "4.69.130.2/30"
+          },
+          "rtelia-eth3": {
+            "ip": "4.69.140.2/24"
+          }
+        },
+        "bgp": {
+          "asn": 1299,
+          "router_id": "4.69.130.2",
+          "neighbors": [
+            {
+              "ip": "213.230.96.5",
+              "remote_as": 2852
+            },
+            {
+              "ip": "4.69.130.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "4.69.140.10",
+              "remote_as": 15169
+            }
+          ]
+        }
+      }
+    },
+    "sixp": {
+      "id": 6,
+      "type": "switch",
+      "x": 640,
+      "y": 320,
+      "config": {
+        "mode": "standalone",
+        "stp": false
+      }
+    },
+    "rcloud": {
+      "id": 7,
+      "type": "router",
+      "x": 780,
+      "y": 320,
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "rcloud-eth1": {
+            "ip": "4.69.140.10/24"
+          },
+          "rcloud-eth2": {
+            "ip": "142.250.185.1/24"
+          }
+        },
+        "bgp": {
+          "asn": 15169,
+          "router_id": "142.250.185.1",
+          "networks": [
+            "142.250.185.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "4.69.140.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "4.69.140.2",
+              "remote_as": 1299
+            }
+          ]
+        }
+      }
+    },
+    "dnsroot": {
+      "id": 8,
+      "type": "server",
+      "x": 480,
+      "y": 80,
+      "config": {
+        "interfaces": {
+          "dnsroot-eth1": {
+            "ip": "193.0.14.129/24"
+          }
+        },
+        "gateway": "193.0.14.254",
+        "routes": []
+      }
+    },
+    "dnstld": {
+      "id": 9,
+      "type": "server",
+      "x": 320,
+      "y": 80,
+      "config": {
+        "interfaces": {
+          "dnstld-eth1": {
+            "ip": "195.158.1.1/24"
+          }
+        },
+        "gateway": "195.158.1.254",
+        "routes": []
+      }
+    },
+    "sorigin": {
+      "id": 10,
+      "type": "server",
+      "x": 920,
+      "y": 320,
+      "config": {
+        "interfaces": {
+          "sorigin-eth1": {
+            "ip": "142.250.185.206/24"
+          }
+        },
+        "gateway": "142.250.185.1",
+        "routes": []
+      }
+    }
+  },
+  "links": {
+    "1": {
+      "a": {
+        "dev": "client",
+        "port": 1
+      },
+      "b": {
+        "dev": "rhome",
+        "port": 1
+      },
+      "params": {
+        "delay": "1ms",
+        "bandwidth": 1000
+      }
+    },
+    "2": {
+      "a": {
+        "dev": "rhome",
+        "port": 2
+      },
+      "b": {
+        "dev": "risp",
+        "port": 1
+      },
+      "params": {
+        "delay": "2ms",
+        "bandwidth": 1000
+      }
+    },
+    "3": {
+      "a": {
+        "dev": "risp",
+        "port": 2
+      },
+      "b": {
+        "dev": "dnstld",
+        "port": 1
+      },
+      "params": {
+        "delay": "3ms",
+        "bandwidth": 1000
+      }
+    },
+    "4": {
+      "a": {
+        "dev": "risp",
+        "port": 3
+      },
+      "b": {
+        "dev": "rlumen",
+        "port": 1
+      },
+      "params": {
+        "delay": "18ms",
+        "bandwidth": 10000
+      }
+    },
+    "5": {
+      "a": {
+        "dev": "risp",
+        "port": 4
+      },
+      "b": {
+        "dev": "rtelia",
+        "port": 1
+      },
+      "params": {
+        "delay": "20ms",
+        "bandwidth": 10000
+      }
+    },
+    "6": {
+      "a": {
+        "dev": "rlumen",
+        "port": 2
+      },
+      "b": {
+        "dev": "dnsroot",
+        "port": 1
+      },
+      "params": {
+        "delay": "4ms",
+        "bandwidth": 1000
+      }
+    },
+    "7": {
+      "a": {
+        "dev": "rlumen",
+        "port": 3
+      },
+      "b": {
+        "dev": "rtelia",
+        "port": 2
+      },
+      "params": {
+        "delay": "5ms",
+        "bandwidth": 40000
+      }
+    },
+    "8": {
+      "a": {
+        "dev": "rlumen",
+        "port": 4
+      },
+      "b": {
+        "dev": "sixp",
+        "port": 1
+      },
+      "params": {
+        "delay": "45ms",
+        "bandwidth": 100000
+      }
+    },
+    "9": {
+      "a": {
+        "dev": "rtelia",
+        "port": 3
+      },
+      "b": {
+        "dev": "sixp",
+        "port": 2
+      },
+      "params": {
+        "delay": "42ms",
+        "bandwidth": 100000
+      }
+    },
+    "10": {
+      "a": {
+        "dev": "sixp",
+        "port": 3
+      },
+      "b": {
+        "dev": "rcloud",
+        "port": 1
+      },
+      "params": {
+        "delay": "1ms",
+        "bandwidth": 100000
+      }
+    },
+    "11": {
+      "a": {
+        "dev": "rcloud",
+        "port": 2
+      },
+      "b": {
+        "dev": "sorigin",
+        "port": 1
+      },
+      "params": {
+        "delay": "1ms",
+        "bandwidth": 10000
+      }
+    }
+  }
+}

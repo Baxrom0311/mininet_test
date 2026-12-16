@@ -1,5 +1,7 @@
 #include "netlab/packet/format.hpp"
 
+#include <format>
+
 namespace netlab::packet {
 
 Result<std::shared_ptr<const Format>> Format::make(FormatDef def) {
@@ -59,6 +61,52 @@ std::optional<std::size_t> Format::index_of(std::string_view field) const {
     auto it = index_.find(field);
     if (it == index_.end()) return std::nullopt;
     return it->second;
+}
+
+namespace {
+const char* kind_name(FieldKind k) {
+    switch (k) {
+        case FieldKind::UInt: return "unsigned";
+        case FieldKind::Int: return "signed";
+        case FieldKind::Double: return "double";
+        case FieldKind::String: return "string";
+        case FieldKind::Bytes: return "bytes";
+        case FieldKind::Packet: return "packet";
+    }
+    return "unknown";
+}
+}  // namespace
+
+std::optional<std::string> definition_disagreement(const FormatDef& a, const Format& b) {
+    if (a.name != b.name()) return std::format("one is named '{}' and the other '{}'", a.name, b.name());
+    const auto& bf = b.fields();
+    for (std::size_t i = 0; i < a.fields.size() && i < bf.size(); ++i) {
+        if (a.fields[i].name != bf[i].name)
+            return std::format("field {} is '{}' in one and '{}' in the other", i + 1, a.fields[i].name, bf[i].name);
+        if (a.fields[i].kind != bf[i].kind)
+            return std::format("field '{}' is {} in one and {} in the other", a.fields[i].name,
+                               kind_name(a.fields[i].kind), kind_name(bf[i].kind));
+        if (a.fields[i].bits != bf[i].bits)
+            return std::format("field '{}' is {} bits wide in one and {} in the other", a.fields[i].name,
+                               a.fields[i].bits, bf[i].bits);
+    }
+    if (a.fields.size() != bf.size()) {
+        const bool a_longer = a.fields.size() > bf.size();
+        const auto& extra = a_longer ? a.fields[bf.size()] : bf[a.fields.size()];
+        return std::format("one has {} fields and the other {}; '{}' is only in the {} one", a.fields.size(),
+                           bf.size(), extra.name, a_longer ? "first" : "second");
+    }
+    return std::nullopt;
+}
+
+Result<std::shared_ptr<const Format>> FormatRegistry::add_shared(FormatDef def) {
+    if (auto existing = find(def.name)) {
+        if (auto why = definition_disagreement(def, *existing))
+            return fail(Errc::conflicting_format,
+                        "format '" + def.name + "' is already registered with a different definition: " + *why);
+        return existing;
+    }
+    return add(std::move(def));
 }
 
 Result<std::shared_ptr<const Format>> FormatRegistry::add(FormatDef def) {

@@ -318,10 +318,29 @@ std::vector<FormatDef> all() {
             tpal_wrapper()};
 }
 
+// Formats that another module of the same stack also declares, and declares *differently*. Each
+// is a defect, not a design: the module that registers second loses every write to a field the
+// first one's definition does not have, silently. They are listed here rather than hidden inside
+// a blanket "if someone registered it, use theirs", so that the list can only shrink, and
+// netlab_validate_tests/test_format_agreement.cpp holds it to exactly this set.
+//
+//   ip_encap_req_v4, ip_encap_ind_v4  -- `ip` and `multicast` declare them without the
+//       reference's `RSVP Packet Route Info`, with 64-bit addresses, with `DF` appended, and
+//       (for the indication) with `dest_addr` in a different position. Ours here is the
+//       reference's. See sim/docs/ip.md.
+//   tpal_req, tpal_ind, tpal_serv_reg -- `apps` declares them with different widths, a different
+//       field order in `tpal_serv_reg`, and without `RSVP Parameters` / `Want Indication`.
+//       See sim/docs/udp.md.
+bool known_to_disagree(std::string_view name) {
+    return name == ip_encap_req_v4_name || name == ip_encap_ind_v4_name || name == tpal_req_name ||
+           name == tpal_ind_name || name == tpal_serv_reg_name;
+}
+
 packet::Status register_all(packet::FormatRegistry& reg) {
     for (auto& d : all()) {
-        if (reg.find(d.name)) continue;  // another module registered the same format already
-        if (auto r = reg.add(std::move(d)); !r) return std::unexpected(r.error());
+        if (known_to_disagree(d.name) && reg.find(d.name)) continue;
+        // Everything else must agree with whatever a peer already registered, field for field.
+        if (auto r = reg.add_shared(std::move(d)); !r) return std::unexpected(r.error());
     }
     return {};
 }

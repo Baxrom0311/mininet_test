@@ -1,0 +1,8717 @@
+{
+  "version": 1,
+  "name": "eurasia_global_128",
+  "notes": "Authentic Eurasia & Global Tier-1 Backbone (128 Nodes):\n- 32 Major Global Internet Hubs (Tashkent, Frankfurt, London, Ashburn, Tokyo, Singapore, etc.)\n- 10 Tier-1 Global Transit Providers (Lumen, Arelion, NTT, Cogent, Tata, Hurricane Electric, China Telecom, Rostelecom, Kazakhtelecom, UZTELECOM)\n- 16 Submarine & Terrestrial Optical Systems (TAT-14, MAREA, FASTER, Southern Cross, SEA-ME-WE-5, TAE Silk Road Fiber, etc.)\n- 16 Subsea Cable Landing Stations (CLS) & Optical Gateways\n- 16 Major Internet Exchange Point (IXP) Route Servers & Peering Fabrics\n- 24 Global Cloud / Anycast / Content Datacenters (Cloudflare 1.1.1.1, Google 8.8.8.8, AWS, Azure, GCP, Akamai, Meta, Yandex, Alibaba).",
+  "devices": {
+    "hubtas": {
+      "id": 1,
+      "type": "router",
+      "x": 938,
+      "y": 240,
+      "label": "Tashkent Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "tashkent",
+        "region": "Central Asia",
+        "lat": 41.2995,
+        "lon": 69.2401,
+        "ixp_route_servers": [
+          "UzIX RS1 195.158.0.253",
+          "UzIX RS2 195.158.0.252"
+        ],
+        "datacenter_clusters": [
+          "Uztelecom Cloud DC (Yunusobod)",
+          "Yandex Cloud TAS1",
+          "Beeline DC (Chilonzor)"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.1/32"
+          },
+          "hubtas-eth1": {
+            "ip": "10.210.15.2/30"
+          },
+          "hubtas-eth2": {
+            "ip": "10.220.1.1/30"
+          },
+          "hubtas-eth3": {
+            "ip": "10.220.2.1/30"
+          },
+          "hubtas-eth4": {
+            "ip": "10.220.3.1/30"
+          },
+          "hubtas-eth5": {
+            "ip": "10.220.5.1/30"
+          },
+          "hubtas-eth6": {
+            "ip": "10.220.6.1/30"
+          },
+          "hubtas-eth7": {
+            "ip": "10.230.31.2/30"
+          },
+          "hubtas-eth8": {
+            "ip": "10.230.35.2/30"
+          },
+          "hubtas-eth9": {
+            "ip": "10.230.37.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.1.1.1",
+          "networks": [
+            "10.1.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.15.1",
+              "remote_as": 65187
+            },
+            {
+              "ip": "10.220.1.2",
+              "remote_as": 9198
+            },
+            {
+              "ip": "10.220.2.2",
+              "remote_as": 12389
+            },
+            {
+              "ip": "10.220.3.2",
+              "remote_as": 6695
+            },
+            {
+              "ip": "10.220.5.2",
+              "remote_as": 13188
+            },
+            {
+              "ip": "10.220.6.2",
+              "remote_as": 64425
+            },
+            {
+              "ip": "10.230.31.1",
+              "remote_as": 12389
+            },
+            {
+              "ip": "10.230.35.1",
+              "remote_as": 9198
+            },
+            {
+              "ip": "10.230.37.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubalm": {
+      "id": 2,
+      "type": "router",
+      "x": 964,
+      "y": 231,
+      "label": "Almaty Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "almaty",
+        "region": "Central Asia",
+        "lat": 43.222,
+        "lon": 76.8512,
+        "ixp_route_servers": [
+          "KIXP RS1 92.46.33.254",
+          "KIXP RS2 92.46.33.253"
+        ],
+        "datacenter_clusters": [
+          "Kazakhtelecom DC Almaty",
+          "Jusan DC",
+          "PS Cloud"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.2/32"
+          },
+          "hubalm-eth1": {
+            "ip": "10.200.8.2/30"
+          },
+          "hubalm-eth2": {
+            "ip": "10.220.1.2/30"
+          },
+          "hubalm-eth3": {
+            "ip": "10.220.4.1/30"
+          },
+          "hubalm-eth4": {
+            "ip": "10.230.33.2/30"
+          },
+          "hubalm-eth5": {
+            "ip": "10.230.38.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 9198,
+          "router_id": "10.1.1.2",
+          "networks": [
+            "10.2.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.200.8.1",
+              "remote_as": 65187
+            },
+            {
+              "ip": "10.220.1.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.220.4.2",
+              "remote_as": 9198
+            },
+            {
+              "ip": "10.230.33.1",
+              "remote_as": 9198
+            },
+            {
+              "ip": "10.230.38.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubast": {
+      "id": 3,
+      "type": "router",
+      "x": 946,
+      "y": 190,
+      "label": "Astana Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "astana",
+        "region": "Central Asia",
+        "lat": 51.1801,
+        "lon": 71.4461,
+        "ixp_route_servers": [
+          "KIXP-AST RS1 92.46.34.254"
+        ],
+        "datacenter_clusters": [
+          "Kazakhtelecom Astana DC",
+          "Transtelecom Hub"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.3/32"
+          },
+          "hubast-eth1": {
+            "ip": "10.220.4.2/30"
+          },
+          "hubast-eth2": {
+            "ip": "10.230.34.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 9198,
+          "router_id": "10.1.1.3",
+          "networks": [
+            "10.3.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.4.1",
+              "remote_as": 9198
+            },
+            {
+              "ip": "10.230.34.1",
+              "remote_as": 9198
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubbis": {
+      "id": 4,
+      "type": "router",
+      "x": 956,
+      "y": 232,
+      "label": "Bishkek Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "bishkek",
+        "region": "Central Asia",
+        "lat": 42.8746,
+        "lon": 74.5698,
+        "ixp_route_servers": [
+          "ELIXIR RS1 10.4.254.1"
+        ],
+        "datacenter_clusters": [
+          "ELCAT DC Bishkek",
+          "Megaline Hub"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.4/32"
+          },
+          "hubbis-eth1": {
+            "ip": "10.220.5.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 13188,
+          "router_id": "10.1.1.4",
+          "networks": [
+            "10.4.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.5.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubdus": {
+      "id": 5,
+      "type": "router",
+      "x": 936,
+      "y": 254,
+      "label": "Dushanbe Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "dushanbe",
+        "region": "Central Asia",
+        "lat": 38.5598,
+        "lon": 68.7738,
+        "ixp_route_servers": [
+          "TajiIX RS1 10.5.254.1"
+        ],
+        "datacenter_clusters": [
+          "Babilon-T DC",
+          "TAJTELEFON Hub"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.5/32"
+          },
+          "hubdus-eth1": {
+            "ip": "10.220.6.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 64425,
+          "router_id": "10.1.1.5",
+          "networks": [
+            "10.5.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.6.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubmos": {
+      "id": 6,
+      "type": "router",
+      "x": 829,
+      "y": 167,
+      "label": "Moscow Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "moscow",
+        "region": "Europe",
+        "lat": 55.7558,
+        "lon": 37.6173,
+        "ixp_route_servers": [
+          "MSK-IX RS1 195.68.242.254",
+          "MSK-IX RS2 195.68.242.253",
+          "PITER-IX RS1 178.63.254.1"
+        ],
+        "datacenter_clusters": [
+          "DataLine M9 DC",
+          "MMTS-9 Colocation",
+          "Rostelecom Butovo DC",
+          "Yandex Msk-1"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.6/32"
+          },
+          "hubmos-eth1": {
+            "ip": "10.210.16.2/30"
+          },
+          "hubmos-eth2": {
+            "ip": "10.220.2.2/30"
+          },
+          "hubmos-eth3": {
+            "ip": "10.220.7.1/30"
+          },
+          "hubmos-eth4": {
+            "ip": "10.230.29.2/30"
+          },
+          "hubmos-eth5": {
+            "ip": "10.230.39.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 12389,
+          "router_id": "10.1.1.6",
+          "networks": [
+            "10.6.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.16.1",
+              "remote_as": 65188
+            },
+            {
+              "ip": "10.220.2.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.220.7.2",
+              "remote_as": 12389
+            },
+            {
+              "ip": "10.230.29.1",
+              "remote_as": 12389
+            },
+            {
+              "ip": "10.230.39.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubspb": {
+      "id": 7,
+      "type": "router",
+      "x": 804,
+      "y": 146,
+      "label": "St. Petersburg Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "st_petersburg",
+        "region": "Europe",
+        "lat": 59.9311,
+        "lon": 30.3609,
+        "ixp_route_servers": [
+          "PITER-IX SPb RS1 178.63.254.2"
+        ],
+        "datacenter_clusters": [
+          "DataPro SPb DC",
+          "Yandex SPb DC"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.7/32"
+          },
+          "hubspb-eth1": {
+            "ip": "10.220.7.2/30"
+          },
+          "hubspb-eth2": {
+            "ip": "10.220.8.1/30"
+          },
+          "hubspb-eth3": {
+            "ip": "10.230.30.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 12389,
+          "router_id": "10.1.1.7",
+          "networks": [
+            "10.7.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.7.1",
+              "remote_as": 12389
+            },
+            {
+              "ip": "10.220.8.2",
+              "remote_as": 8674
+            },
+            {
+              "ip": "10.230.30.1",
+              "remote_as": 12389
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubfra": {
+      "id": 8,
+      "type": "router",
+      "x": 729,
+      "y": 196,
+      "label": "Frankfurt Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "frankfurt",
+        "region": "Europe",
+        "lat": 50.1109,
+        "lon": 8.6821,
+        "ixp_route_servers": [
+          "DE-CIX RS1 80.81.192.254",
+          "DE-CIX RS2 80.81.192.253",
+          "DE-CIX RS3 80.81.192.252"
+        ],
+        "datacenter_clusters": [
+          "Equinix FR2/FR4/FR5",
+          "Interxion FRA1-10",
+          "NTT Frankfurt DC",
+          "CyrusOne FRA1"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.8/32"
+          },
+          "hubfra-eth1": {
+            "ip": "10.220.3.2/30"
+          },
+          "hubfra-eth2": {
+            "ip": "10.220.9.1/30"
+          },
+          "hubfra-eth3": {
+            "ip": "10.220.10.1/30"
+          },
+          "hubfra-eth4": {
+            "ip": "10.220.11.1/30"
+          },
+          "hubfra-eth5": {
+            "ip": "10.220.12.1/30"
+          },
+          "hubfra-eth6": {
+            "ip": "10.220.13.1/30"
+          },
+          "hubfra-eth7": {
+            "ip": "10.220.28.2/30"
+          },
+          "hubfra-eth8": {
+            "ip": "10.230.3.2/30"
+          },
+          "hubfra-eth9": {
+            "ip": "10.230.6.2/30"
+          },
+          "hubfra-eth10": {
+            "ip": "10.230.12.2/30"
+          },
+          "hubfra-eth11": {
+            "ip": "10.230.14.2/30"
+          },
+          "hubfra-eth12": {
+            "ip": "10.230.22.2/30"
+          },
+          "hubfra-eth13": {
+            "ip": "10.230.28.2/30"
+          },
+          "hubfra-eth14": {
+            "ip": "10.230.32.2/30"
+          },
+          "hubfra-eth15": {
+            "ip": "10.230.36.2/30"
+          },
+          "hubfra-eth16": {
+            "ip": "10.230.40.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 6695,
+          "router_id": "10.1.1.8",
+          "networks": [
+            "10.8.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.3.1",
+              "remote_as": 28513
+            },
+            {
+              "ip": "10.220.9.2",
+              "remote_as": 1200
+            },
+            {
+              "ip": "10.220.10.2",
+              "remote_as": 8218
+            },
+            {
+              "ip": "10.220.11.2",
+              "remote_as": 5459
+            },
+            {
+              "ip": "10.220.12.2",
+              "remote_as": 15958
+            },
+            {
+              "ip": "10.220.13.2",
+              "remote_as": 8315
+            },
+            {
+              "ip": "10.220.28.1",
+              "remote_as": 34989
+            },
+            {
+              "ip": "10.230.3.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "10.230.6.1",
+              "remote_as": 1299
+            },
+            {
+              "ip": "10.230.12.1",
+              "remote_as": 2914
+            },
+            {
+              "ip": "10.230.14.1",
+              "remote_as": 174
+            },
+            {
+              "ip": "10.230.22.1",
+              "remote_as": 6939
+            },
+            {
+              "ip": "10.230.28.1",
+              "remote_as": 4134
+            },
+            {
+              "ip": "10.230.32.1",
+              "remote_as": 12389
+            },
+            {
+              "ip": "10.230.36.1",
+              "remote_as": 9198
+            },
+            {
+              "ip": "10.230.40.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubams": {
+      "id": 9,
+      "type": "router",
+      "x": 716,
+      "y": 184,
+      "label": "Amsterdam Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "amsterdam",
+        "region": "Europe",
+        "lat": 52.3676,
+        "lon": 4.9041,
+        "ixp_route_servers": [
+          "AMS-IX RS1 80.249.208.254",
+          "AMS-IX RS2 80.249.208.253"
+        ],
+        "datacenter_clusters": [
+          "Equinix AM1/AM2/AM3",
+          "Interxion AMS1-9",
+          "DigiPlex AMS1"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.9/32"
+          },
+          "hubams-eth1": {
+            "ip": "10.220.9.2/30"
+          },
+          "hubams-eth2": {
+            "ip": "10.220.15.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 1200,
+          "router_id": "10.1.1.9",
+          "networks": [
+            "10.9.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.9.1",
+              "remote_as": 6695
+            },
+            {
+              "ip": "10.220.15.2",
+              "remote_as": 5459
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hublon": {
+      "id": 10,
+      "type": "router",
+      "x": 699,
+      "y": 189,
+      "label": "London Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "london",
+        "region": "Europe",
+        "lat": 51.5074,
+        "lon": -0.1278,
+        "ixp_route_servers": [
+          "LINX RS1 195.66.224.254",
+          "LINX RS2 195.66.224.253",
+          "LONAP RS1 193.203.0.254"
+        ],
+        "datacenter_clusters": [
+          "Telehouse North/East/West",
+          "Equinix LD4/LD8",
+          "Interxion LON1-3",
+          "CyrusOne LON1"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.10/32"
+          },
+          "hublon-eth1": {
+            "ip": "10.210.4.2/30"
+          },
+          "hublon-eth2": {
+            "ip": "10.220.11.2/30"
+          },
+          "hublon-eth3": {
+            "ip": "10.220.15.2/30"
+          },
+          "hublon-eth4": {
+            "ip": "10.230.4.2/30"
+          },
+          "hublon-eth5": {
+            "ip": "10.230.7.2/30"
+          },
+          "hublon-eth6": {
+            "ip": "10.230.15.2/30"
+          },
+          "hublon-eth7": {
+            "ip": "10.230.20.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 5459,
+          "router_id": "10.1.1.10",
+          "networks": [
+            "10.10.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.4.1",
+              "remote_as": 65176
+            },
+            {
+              "ip": "10.220.11.1",
+              "remote_as": 6695
+            },
+            {
+              "ip": "10.220.15.1",
+              "remote_as": 1200
+            },
+            {
+              "ip": "10.230.4.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "10.230.7.1",
+              "remote_as": 1299
+            },
+            {
+              "ip": "10.230.15.1",
+              "remote_as": 174
+            },
+            {
+              "ip": "10.230.20.1",
+              "remote_as": 6453
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubpar": {
+      "id": 11,
+      "type": "router",
+      "x": 708,
+      "y": 202,
+      "label": "Paris Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "paris",
+        "region": "Europe",
+        "lat": 48.8566,
+        "lon": 2.3522,
+        "ixp_route_servers": [
+          "France-IX RS1 37.49.236.254",
+          "France-IX RS2 37.49.236.253"
+        ],
+        "datacenter_clusters": [
+          "Equinix PA2/PA3/PA5",
+          "Interxion PAR1-8",
+          "Data4 Paris"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.11/32"
+          },
+          "hubpar-eth1": {
+            "ip": "10.210.5.2/30"
+          },
+          "hubpar-eth2": {
+            "ip": "10.220.10.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 8218,
+          "router_id": "10.1.1.11",
+          "networks": [
+            "10.11.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.5.1",
+              "remote_as": 65177
+            },
+            {
+              "ip": "10.220.10.1",
+              "remote_as": 6695
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubsto": {
+      "id": 12,
+      "type": "router",
+      "x": 762,
+      "y": 149,
+      "label": "Stockholm Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "stockholm",
+        "region": "Europe",
+        "lat": 59.3293,
+        "lon": 18.0686,
+        "ixp_route_servers": [
+          "Netnod RS1 194.68.123.254",
+          "Netnod RS2 194.68.123.253"
+        ],
+        "datacenter_clusters": [
+          "Equinix SK1/SK2",
+          "Interxion STO1-3",
+          "DigiPlex STO1"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.12/32"
+          },
+          "hubsto-eth1": {
+            "ip": "10.200.16.2/30"
+          },
+          "hubsto-eth2": {
+            "ip": "10.220.8.2/30"
+          },
+          "hubsto-eth3": {
+            "ip": "10.230.5.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 8674,
+          "router_id": "10.1.1.12",
+          "networks": [
+            "10.12.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.200.16.1",
+              "remote_as": 65182
+            },
+            {
+              "ip": "10.220.8.1",
+              "remote_as": 12389
+            },
+            {
+              "ip": "10.230.5.1",
+              "remote_as": 1299
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubwar": {
+      "id": 13,
+      "type": "router",
+      "x": 772,
+      "y": 185,
+      "label": "Warsaw Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "warsaw",
+        "region": "Europe",
+        "lat": 52.2297,
+        "lon": 21.0122,
+        "ixp_route_servers": [
+          "PLIX RS1 195.85.228.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix WA1",
+          "Interxion WAR1",
+          "Atman DC"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.13/32"
+          },
+          "hubwar-eth1": {
+            "ip": "10.220.13.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 8315,
+          "router_id": "10.1.1.13",
+          "networks": [
+            "10.13.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.13.1",
+              "remote_as": 6695
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubmil": {
+      "id": 14,
+      "type": "router",
+      "x": 731,
+      "y": 219,
+      "label": "Milan Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "milan",
+        "region": "Europe",
+        "lat": 45.4654,
+        "lon": 9.1859,
+        "ixp_route_servers": [
+          "MIX RS1 217.29.66.254",
+          "MIX RS2 217.29.66.253"
+        ],
+        "datacenter_clusters": [
+          "Equinix ML1/ML2",
+          "Caldera DC Milan",
+          "IRIDEOS Milan"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.14/32"
+          },
+          "hubmil-eth1": {
+            "ip": "10.210.6.2/30"
+          },
+          "hubmil-eth2": {
+            "ip": "10.220.12.2/30"
+          },
+          "hubmil-eth3": {
+            "ip": "10.220.14.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 15958,
+          "router_id": "10.1.1.14",
+          "networks": [
+            "10.14.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.6.1",
+              "remote_as": 65178
+            },
+            {
+              "ip": "10.220.12.1",
+              "remote_as": 6695
+            },
+            {
+              "ip": "10.220.14.2",
+              "remote_as": 12715
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubmad": {
+      "id": 15,
+      "type": "router",
+      "x": 687,
+      "y": 245,
+      "label": "Madrid Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "madrid",
+        "region": "Europe",
+        "lat": 40.4168,
+        "lon": -3.7038,
+        "ixp_route_servers": [
+          "ESpanix RS1 193.149.1.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix MD2",
+          "Interxion MAD1-3",
+          "Nabiax DC"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.15/32"
+          },
+          "hubmad-eth1": {
+            "ip": "10.210.3.2/30"
+          },
+          "hubmad-eth2": {
+            "ip": "10.220.14.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 12715,
+          "router_id": "10.1.1.15",
+          "networks": [
+            "10.15.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.3.1",
+              "remote_as": 65175
+            },
+            {
+              "ip": "10.220.14.1",
+              "remote_as": 15958
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubnyc": {
+      "id": 16,
+      "type": "router",
+      "x": 445,
+      "y": 243,
+      "label": "New York Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "new_york",
+        "region": "North America",
+        "lat": 40.7128,
+        "lon": -74.006,
+        "ixp_route_servers": [
+          "NYIIX RS1 198.32.160.254",
+          "DE-CIX NY RS1 206.53.0.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix NY1/NY2/NY4/NY5",
+          "CyrusOne NY1",
+          "DataGryd NYC DC"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.16/32"
+          },
+          "hubnyc-eth1": {
+            "ip": "10.210.1.2/30"
+          },
+          "hubnyc-eth2": {
+            "ip": "10.220.16.2/30"
+          },
+          "hubnyc-eth3": {
+            "ip": "10.230.2.2/30"
+          },
+          "hubnyc-eth4": {
+            "ip": "10.230.13.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 3356,
+          "router_id": "10.1.1.16",
+          "networks": [
+            "10.16.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.1.1",
+              "remote_as": 65173
+            },
+            {
+              "ip": "10.220.16.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "10.230.2.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "10.230.13.1",
+              "remote_as": 174
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubash": {
+      "id": 17,
+      "type": "router",
+      "x": 433,
+      "y": 252,
+      "label": "Ashburn Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "ashburn",
+        "region": "North America",
+        "lat": 39.0438,
+        "lon": -77.4874,
+        "ixp_route_servers": [
+          "Equinix Ashburn RS1 206.126.236.254",
+          "MAE-East RS 206.57.16.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix DC1-DC15",
+          "CyrusOne Sterling",
+          "Verizon Ashburn DC",
+          "AWS us-east-1 DX"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.17/32"
+          },
+          "hubash-eth1": {
+            "ip": "10.210.2.2/30"
+          },
+          "hubash-eth2": {
+            "ip": "10.220.16.1/30"
+          },
+          "hubash-eth3": {
+            "ip": "10.220.17.1/30"
+          },
+          "hubash-eth4": {
+            "ip": "10.230.1.2/30"
+          },
+          "hubash-eth5": {
+            "ip": "10.230.23.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 3356,
+          "router_id": "10.1.1.17",
+          "networks": [
+            "10.17.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.2.1",
+              "remote_as": 65174
+            },
+            {
+              "ip": "10.220.16.2",
+              "remote_as": 3356
+            },
+            {
+              "ip": "10.220.17.2",
+              "remote_as": 174
+            },
+            {
+              "ip": "10.230.1.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "10.230.23.1",
+              "remote_as": 6939
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubchi": {
+      "id": 18,
+      "type": "router",
+      "x": 398,
+      "y": 237,
+      "label": "Chicago Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "chicago",
+        "region": "North America",
+        "lat": 41.8781,
+        "lon": -87.6298,
+        "ixp_route_servers": [
+          "Midwest-IX RS1 206.197.96.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix CH1/CH2/CH3",
+          "CyrusOne Chicago DC",
+          "Bluebridge Chicago"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.18/32"
+          },
+          "hubchi-eth1": {
+            "ip": "10.220.17.2/30"
+          },
+          "hubchi-eth2": {
+            "ip": "10.220.18.1/30"
+          },
+          "hubchi-eth3": {
+            "ip": "10.230.16.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 174,
+          "router_id": "10.1.1.18",
+          "networks": [
+            "10.18.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.17.1",
+              "remote_as": 3356
+            },
+            {
+              "ip": "10.220.18.2",
+              "remote_as": 174
+            },
+            {
+              "ip": "10.230.16.1",
+              "remote_as": 174
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubdal": {
+      "id": 19,
+      "type": "router",
+      "x": 366,
+      "y": 283,
+      "label": "Dallas Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "dallas",
+        "region": "North America",
+        "lat": 32.7767,
+        "lon": -96.797,
+        "ixp_route_servers": [
+          "TREX RS1 206.82.168.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix DA1/DA2/DA6",
+          "CyrusOne DFW DC",
+          "Stream Data Centers"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.19/32"
+          },
+          "hubdal-eth1": {
+            "ip": "10.220.18.2/30"
+          },
+          "hubdal-eth2": {
+            "ip": "10.220.19.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 174,
+          "router_id": "10.1.1.19",
+          "networks": [
+            "10.19.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.18.1",
+              "remote_as": 174
+            },
+            {
+              "ip": "10.220.19.2",
+              "remote_as": 2914
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubsfo": {
+      "id": 20,
+      "type": "router",
+      "x": 278,
+      "y": 258,
+      "label": "San Francisco Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "san_francisco",
+        "region": "North America",
+        "lat": 37.7749,
+        "lon": -122.4194,
+        "ixp_route_servers": [
+          "SFMIX RS1 206.197.187.254",
+          "NANOG Bay Area Peering 206.126.237.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix SV1/SV5/SV15",
+          "EdgeConneX SFO"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.20/32"
+          },
+          "hubsfo-eth1": {
+            "ip": "10.220.20.1/30"
+          },
+          "hubsfo-eth2": {
+            "ip": "10.220.21.1/30"
+          },
+          "hubsfo-eth3": {
+            "ip": "10.230.21.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 6939,
+          "router_id": "10.1.1.20",
+          "networks": [
+            "10.20.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.20.2",
+              "remote_as": 2914
+            },
+            {
+              "ip": "10.220.21.2",
+              "remote_as": 6939
+            },
+            {
+              "ip": "10.230.21.1",
+              "remote_as": 6939
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hublax": {
+      "id": 21,
+      "type": "router",
+      "x": 292,
+      "y": 277,
+      "label": "Los Angeles Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "los_angeles",
+        "region": "North America",
+        "lat": 34.0522,
+        "lon": -118.2437,
+        "ixp_route_servers": [
+          "LAIIX RS1 198.32.176.254",
+          "LAX-IX RS1 192.111.4.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix LA1/LA2/LA3",
+          "CoreSite LA1/LA2",
+          "CyrusOne LAX1"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.21/32"
+          },
+          "hublax-eth1": {
+            "ip": "10.210.12.2/30"
+          },
+          "hublax-eth2": {
+            "ip": "10.220.19.2/30"
+          },
+          "hublax-eth3": {
+            "ip": "10.220.20.2/30"
+          },
+          "hublax-eth4": {
+            "ip": "10.230.11.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 2914,
+          "router_id": "10.1.1.21",
+          "networks": [
+            "10.21.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.12.1",
+              "remote_as": 65184
+            },
+            {
+              "ip": "10.220.19.1",
+              "remote_as": 174
+            },
+            {
+              "ip": "10.220.20.1",
+              "remote_as": 6939
+            },
+            {
+              "ip": "10.230.11.1",
+              "remote_as": 2914
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubsea": {
+      "id": 22,
+      "type": "router",
+      "x": 278,
+      "y": 208,
+      "label": "Seattle Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "seattle",
+        "region": "North America",
+        "lat": 47.6062,
+        "lon": -122.3321,
+        "ixp_route_servers": [
+          "SIX RS1 206.81.80.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix SE2/SE3",
+          "Sabey DC Seattle",
+          "CyrusOne SEA1"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.22/32"
+          },
+          "hubsea-eth1": {
+            "ip": "10.210.11.2/30"
+          },
+          "hubsea-eth2": {
+            "ip": "10.220.21.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 6939,
+          "router_id": "10.1.1.22",
+          "networks": [
+            "10.22.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.11.1",
+              "remote_as": 65183
+            },
+            {
+              "ip": "10.220.21.1",
+              "remote_as": 6939
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubtyo": {
+      "id": 23,
+      "type": "router",
+      "x": 1181,
+      "y": 269,
+      "label": "Tokyo Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "tokyo",
+        "region": "East Asia",
+        "lat": 35.6762,
+        "lon": 139.6503,
+        "ixp_route_servers": [
+          "JPIX RS1 210.171.224.254",
+          "JPNAP RS1 203.141.128.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix TY2/TY4/TY8",
+          "NTT Mitaka DC",
+          "Telehouse Tokyo-1/2",
+          "Softbank DC"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.23/32"
+          },
+          "hubtyo-eth1": {
+            "ip": "10.210.10.2/30"
+          },
+          "hubtyo-eth2": {
+            "ip": "10.220.22.1/30"
+          },
+          "hubtyo-eth3": {
+            "ip": "10.230.9.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 2914,
+          "router_id": "10.1.1.23",
+          "networks": [
+            "10.23.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.10.1",
+              "remote_as": 65182
+            },
+            {
+              "ip": "10.220.22.2",
+              "remote_as": 9286
+            },
+            {
+              "ip": "10.230.9.1",
+              "remote_as": 2914
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubsel": {
+      "id": 24,
+      "type": "router",
+      "x": 1137,
+      "y": 259,
+      "label": "Seoul Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "seoul",
+        "region": "East Asia",
+        "lat": 37.5665,
+        "lon": 126.978,
+        "ixp_route_servers": [
+          "KINX RS1 211.233.1.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix SE1/SE2",
+          "LG U+ Seoul DC",
+          "KT IDC Seoul"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.24/32"
+          },
+          "hubsel-eth1": {
+            "ip": "10.220.22.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 9286,
+          "router_id": "10.1.1.24",
+          "networks": [
+            "10.24.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.22.1",
+              "remote_as": 2914
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubbjs": {
+      "id": 25,
+      "type": "router",
+      "x": 1100,
+      "y": 247,
+      "label": "Beijing Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "beijing",
+        "region": "East Asia",
+        "lat": 39.9042,
+        "lon": 116.4074,
+        "ixp_route_servers": [
+          "CNIX-BJ RS1 219.158.1.254"
+        ],
+        "datacenter_clusters": [
+          "ChinaTelecom BJ DC",
+          "21Vianet Beijing DC",
+          "Alibaba Cloud BJ"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.25/32"
+          },
+          "hubbjs-eth1": {
+            "ip": "10.210.14.2/30"
+          },
+          "hubbjs-eth2": {
+            "ip": "10.220.23.1/30"
+          },
+          "hubbjs-eth3": {
+            "ip": "10.230.25.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 4134,
+          "router_id": "10.1.1.25",
+          "networks": [
+            "10.25.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.14.1",
+              "remote_as": 65186
+            },
+            {
+              "ip": "10.220.23.2",
+              "remote_as": 4134
+            },
+            {
+              "ip": "10.230.25.1",
+              "remote_as": 4134
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubsha": {
+      "id": 26,
+      "type": "router",
+      "x": 1118,
+      "y": 291,
+      "label": "Shanghai Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "shanghai",
+        "region": "East Asia",
+        "lat": 31.2304,
+        "lon": 121.4737,
+        "ixp_route_servers": [
+          "CNIX-SH RS1 219.158.2.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix SH1/SH2",
+          "ChinaTelecom SHA DC",
+          "Alibaba Cloud SH",
+          "AIMS Shanghai"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.26/32"
+          },
+          "hubsha-eth1": {
+            "ip": "10.220.23.2/30"
+          },
+          "hubsha-eth2": {
+            "ip": "10.220.24.1/30"
+          },
+          "hubsha-eth3": {
+            "ip": "10.230.26.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 4134,
+          "router_id": "10.1.1.26",
+          "networks": [
+            "10.26.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.220.23.1",
+              "remote_as": 4134
+            },
+            {
+              "ip": "10.220.24.2",
+              "remote_as": 4635
+            },
+            {
+              "ip": "10.230.26.1",
+              "remote_as": 4134
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubhkg": {
+      "id": 27,
+      "type": "router",
+      "x": 1093,
+      "y": 336,
+      "label": "Hong Kong Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "hong_kong",
+        "region": "East Asia",
+        "lat": 22.3193,
+        "lon": 114.1694,
+        "ixp_route_servers": [
+          "HKIX RS1 202.40.161.254",
+          "HKIX RS2 202.40.161.253"
+        ],
+        "datacenter_clusters": [
+          "Equinix HK1/HK2/HK3",
+          "MEGA-i Telehouse HK",
+          "SUNeVision iAdvantage"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.27/32"
+          },
+          "hubhkg-eth1": {
+            "ip": "10.200.11.2/30"
+          },
+          "hubhkg-eth2": {
+            "ip": "10.220.24.2/30"
+          },
+          "hubhkg-eth3": {
+            "ip": "10.220.25.1/30"
+          },
+          "hubhkg-eth4": {
+            "ip": "10.230.27.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 4635,
+          "router_id": "10.1.1.27",
+          "networks": [
+            "10.27.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.200.11.1",
+              "remote_as": 65184
+            },
+            {
+              "ip": "10.220.24.1",
+              "remote_as": 4134
+            },
+            {
+              "ip": "10.220.25.2",
+              "remote_as": 24115
+            },
+            {
+              "ip": "10.230.27.1",
+              "remote_as": 4134
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubsin": {
+      "id": 28,
+      "type": "router",
+      "x": 1057,
+      "y": 443,
+      "label": "Singapore Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "singapore",
+        "region": "Southeast Asia",
+        "lat": 1.3521,
+        "lon": 103.8198,
+        "ixp_route_servers": [
+          "SGIX RS1 103.16.102.254",
+          "SGIX RS2 103.16.102.253",
+          "Equinix IX SG1 103.21.244.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix SG1/SG2/SG3/SG4/SG5",
+          "Global Switch SGP1",
+          "Singtel DC",
+          "Keppel DC"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.28/32"
+          },
+          "hubsin-eth1": {
+            "ip": "10.210.7.2/30"
+          },
+          "hubsin-eth2": {
+            "ip": "10.220.25.2/30"
+          },
+          "hubsin-eth3": {
+            "ip": "10.220.26.1/30"
+          },
+          "hubsin-eth4": {
+            "ip": "10.230.8.2/30"
+          },
+          "hubsin-eth5": {
+            "ip": "10.230.10.2/30"
+          },
+          "hubsin-eth6": {
+            "ip": "10.230.18.2/30"
+          },
+          "hubsin-eth7": {
+            "ip": "10.230.24.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 24115,
+          "router_id": "10.1.1.28",
+          "networks": [
+            "10.28.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.7.1",
+              "remote_as": 65179
+            },
+            {
+              "ip": "10.220.25.1",
+              "remote_as": 4635
+            },
+            {
+              "ip": "10.220.26.2",
+              "remote_as": 6453
+            },
+            {
+              "ip": "10.230.8.1",
+              "remote_as": 1299
+            },
+            {
+              "ip": "10.230.10.1",
+              "remote_as": 2914
+            },
+            {
+              "ip": "10.230.18.1",
+              "remote_as": 6453
+            },
+            {
+              "ip": "10.230.24.1",
+              "remote_as": 6939
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubbom": {
+      "id": 29,
+      "type": "router",
+      "x": 951,
+      "y": 353,
+      "label": "Mumbai Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "mumbai",
+        "region": "South Asia",
+        "lat": 19.076,
+        "lon": 72.8777,
+        "ixp_route_servers": [
+          "DE-CIX Mumbai RS1 80.81.202.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix MU1/MU2",
+          "Nxtra (Airtel) Mumbai DC",
+          "Tata Communications Bangalore GDC"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.29/32"
+          },
+          "hubbom-eth1": {
+            "ip": "10.210.8.2/30"
+          },
+          "hubbom-eth2": {
+            "ip": "10.220.26.2/30"
+          },
+          "hubbom-eth3": {
+            "ip": "10.220.27.1/30"
+          },
+          "hubbom-eth4": {
+            "ip": "10.230.17.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 6453,
+          "router_id": "10.1.1.29",
+          "networks": [
+            "10.29.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.8.1",
+              "remote_as": 65180
+            },
+            {
+              "ip": "10.220.26.1",
+              "remote_as": 24115
+            },
+            {
+              "ip": "10.220.27.2",
+              "remote_as": 34989
+            },
+            {
+              "ip": "10.230.17.1",
+              "remote_as": 6453
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubdxb": {
+      "id": 30,
+      "type": "router",
+      "x": 890,
+      "y": 322,
+      "label": "Dubai Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "dubai",
+        "region": "Middle East",
+        "lat": 25.2048,
+        "lon": 55.2708,
+        "ixp_route_servers": [
+          "UAE-IX RS1 185.1.141.254",
+          "DEIX RS1 185.6.0.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix DX1/DX2",
+          "du DC",
+          "Etisalat Smart Hub",
+          "DAMAC DC"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.30/32"
+          },
+          "hubdxb-eth1": {
+            "ip": "10.210.9.2/30"
+          },
+          "hubdxb-eth2": {
+            "ip": "10.220.27.2/30"
+          },
+          "hubdxb-eth3": {
+            "ip": "10.220.28.1/30"
+          },
+          "hubdxb-eth4": {
+            "ip": "10.230.19.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 34989,
+          "router_id": "10.1.1.30",
+          "networks": [
+            "10.30.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.9.1",
+              "remote_as": 65181
+            },
+            {
+              "ip": "10.220.27.1",
+              "remote_as": 6453
+            },
+            {
+              "ip": "10.220.28.2",
+              "remote_as": 6695
+            },
+            {
+              "ip": "10.230.19.1",
+              "remote_as": 6453
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubsyd": {
+      "id": 31,
+      "type": "router",
+      "x": 1220,
+      "y": 621,
+      "label": "Sydney Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "sydney",
+        "region": "Oceania",
+        "lat": -33.8688,
+        "lon": 151.2093,
+        "ixp_route_servers": [
+          "AusNOG/PIPE IX RS1 103.1.206.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix SY1/SY2/SY3/SY4",
+          "NextDC S1/S2",
+          "Global Switch SYD1"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.31/32"
+          },
+          "hubsyd-eth1": {
+            "ip": "10.210.13.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 7575,
+          "router_id": "10.1.1.31",
+          "networks": [
+            "10.31.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.210.13.1",
+              "remote_as": 65185
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hubsao": {
+      "id": 32,
+      "type": "router",
+      "x": 539,
+      "y": 569,
+      "label": "Sao Paulo Hub",
+      "role": "global_hub_core",
+      "geo": {
+        "city": "sao_paulo",
+        "region": "South America",
+        "lat": -23.5505,
+        "lon": -46.6333,
+        "ixp_route_servers": [
+          "IX.br SP1 RS 187.16.216.254",
+          "IX.br SP2 RS 187.16.217.254"
+        ],
+        "datacenter_clusters": [
+          "Equinix SP1/SP2/SP3/SP4",
+          "Tivit SP DC",
+          "CenturyLink SAO1"
+        ]
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd",
+          "ospfd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.1.1.32/32"
+          },
+          "hubsao-eth1": {
+            "ip": "10.200.14.2/30"
+          }
+        },
+        "bgp": {
+          "asn": 26162,
+          "router_id": "10.1.1.32",
+          "networks": [
+            "10.32.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.200.14.1",
+              "remote_as": 65176
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "lumash": {
+      "id": 33,
+      "type": "router",
+      "x": 448,
+      "y": 267,
+      "label": "Lumen POP (Ashburn)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "ashburn",
+        "provider": "Lumen",
+        "lat": 39.0438,
+        "lon": -77.4874
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.33.1.1/32"
+          },
+          "lumash-eth1": {
+            "ip": "10.230.1.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 3356,
+          "router_id": "10.33.1.1",
+          "networks": [
+            "10.33.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.1.2",
+              "remote_as": 3356
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 200,
+          "port_types": [
+            "400GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "lumnyc": {
+      "id": 34,
+      "type": "router",
+      "x": 460,
+      "y": 258,
+      "label": "Lumen POP (New_York)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "new_york",
+        "provider": "Lumen",
+        "lat": 40.7128,
+        "lon": -74.006
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.33.1.2/32"
+          },
+          "lumnyc-eth1": {
+            "ip": "10.230.2.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 3356,
+          "router_id": "10.33.1.2",
+          "networks": [
+            "10.34.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.2.2",
+              "remote_as": 3356
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 200,
+          "port_types": [
+            "400GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "lumfra": {
+      "id": 35,
+      "type": "router",
+      "x": 744,
+      "y": 211,
+      "label": "Lumen POP (Frankfurt)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "frankfurt",
+        "provider": "Lumen",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.33.1.3/32"
+          },
+          "lumfra-eth1": {
+            "ip": "10.230.3.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 3356,
+          "router_id": "10.33.1.3",
+          "networks": [
+            "10.35.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.3.2",
+              "remote_as": 6695
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 200,
+          "port_types": [
+            "400GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "lumlon": {
+      "id": 36,
+      "type": "router",
+      "x": 714,
+      "y": 204,
+      "label": "Lumen POP (London)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "london",
+        "provider": "Lumen",
+        "lat": 51.5074,
+        "lon": -0.1278
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.33.1.4/32"
+          },
+          "lumlon-eth1": {
+            "ip": "10.230.4.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 3356,
+          "router_id": "10.33.1.4",
+          "networks": [
+            "10.36.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.4.2",
+              "remote_as": 5459
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 200,
+          "port_types": [
+            "400GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "arelsto": {
+      "id": 37,
+      "type": "router",
+      "x": 777,
+      "y": 164,
+      "label": "Arelion POP (Stockholm)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "stockholm",
+        "provider": "Arelion",
+        "lat": 59.3293,
+        "lon": 18.0686
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.12.9.1/32"
+          },
+          "arelsto-eth1": {
+            "ip": "10.230.5.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 1299,
+          "router_id": "10.12.9.1",
+          "networks": [
+            "10.37.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.5.2",
+              "remote_as": 8674
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 400,
+          "port_types": [
+            "400GE-ZR+"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "arelfra": {
+      "id": 38,
+      "type": "router",
+      "x": 744,
+      "y": 211,
+      "label": "Arelion POP (Frankfurt)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "frankfurt",
+        "provider": "Arelion",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.12.9.2/32"
+          },
+          "arelfra-eth1": {
+            "ip": "10.230.6.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 1299,
+          "router_id": "10.12.9.2",
+          "networks": [
+            "10.38.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.6.2",
+              "remote_as": 6695
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 400,
+          "port_types": [
+            "400GE-ZR+"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "arellon": {
+      "id": 39,
+      "type": "router",
+      "x": 714,
+      "y": 204,
+      "label": "Arelion POP (London)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "london",
+        "provider": "Arelion",
+        "lat": 51.5074,
+        "lon": -0.1278
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.12.9.3/32"
+          },
+          "arellon-eth1": {
+            "ip": "10.230.7.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 1299,
+          "router_id": "10.12.9.3",
+          "networks": [
+            "10.39.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.7.2",
+              "remote_as": 5459
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 400,
+          "port_types": [
+            "400GE-ZR+"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "arelsin": {
+      "id": 40,
+      "type": "router",
+      "x": 1072,
+      "y": 458,
+      "label": "Arelion POP (Singapore)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "singapore",
+        "provider": "Arelion",
+        "lat": 1.3521,
+        "lon": 103.8198
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.12.9.4/32"
+          },
+          "arelsin-eth1": {
+            "ip": "10.230.8.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 1299,
+          "router_id": "10.12.9.4",
+          "networks": [
+            "10.40.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.8.2",
+              "remote_as": 24115
+            }
+          ],
+          "transit_gbps": 200,
+          "peering_gbps": 200,
+          "port_types": [
+            "200GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "ntttyo": {
+      "id": 41,
+      "type": "router",
+      "x": 1196,
+      "y": 284,
+      "label": "NTT POP (Tokyo)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "tokyo",
+        "provider": "NTT",
+        "lat": 35.6762,
+        "lon": 139.6503
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.29.1.1/32"
+          },
+          "ntttyo-eth1": {
+            "ip": "10.230.9.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 2914,
+          "router_id": "10.29.1.1",
+          "networks": [
+            "10.41.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.9.2",
+              "remote_as": 2914
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 400,
+          "port_types": [
+            "400GE-CFP2-DCO"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "nttsin": {
+      "id": 42,
+      "type": "router",
+      "x": 1072,
+      "y": 458,
+      "label": "NTT POP (Singapore)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "singapore",
+        "provider": "NTT",
+        "lat": 1.3521,
+        "lon": 103.8198
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.29.1.2/32"
+          },
+          "nttsin-eth1": {
+            "ip": "10.230.10.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 2914,
+          "router_id": "10.29.1.2",
+          "networks": [
+            "10.42.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.10.2",
+              "remote_as": 24115
+            }
+          ],
+          "transit_gbps": 200,
+          "peering_gbps": 200,
+          "port_types": [
+            "200GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "nttlax": {
+      "id": 43,
+      "type": "router",
+      "x": 307,
+      "y": 292,
+      "label": "NTT POP (Los_Angeles)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "los_angeles",
+        "provider": "NTT",
+        "lat": 34.0522,
+        "lon": -118.2437
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.29.1.3/32"
+          },
+          "nttlax-eth1": {
+            "ip": "10.230.11.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 2914,
+          "router_id": "10.29.1.3",
+          "networks": [
+            "10.43.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.11.2",
+              "remote_as": 2914
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 200,
+          "port_types": [
+            "400GE-CFP2-DCO"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "nttfra": {
+      "id": 44,
+      "type": "router",
+      "x": 744,
+      "y": 211,
+      "label": "NTT POP (Frankfurt)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "frankfurt",
+        "provider": "NTT",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.29.1.4/32"
+          },
+          "nttfra-eth1": {
+            "ip": "10.230.12.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 2914,
+          "router_id": "10.29.1.4",
+          "networks": [
+            "10.44.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.12.2",
+              "remote_as": 6695
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 400,
+          "port_types": [
+            "400GE-CFP2-DCO"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "cognyc": {
+      "id": 45,
+      "type": "router",
+      "x": 460,
+      "y": 258,
+      "label": "Cogent POP (New_York)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "new_york",
+        "provider": "Cogent",
+        "lat": 40.7128,
+        "lon": -74.006
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.17.4.1/32"
+          },
+          "cognyc-eth1": {
+            "ip": "10.230.13.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 174,
+          "router_id": "10.17.4.1",
+          "networks": [
+            "10.45.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.13.2",
+              "remote_as": 3356
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "cogfra": {
+      "id": 46,
+      "type": "router",
+      "x": 744,
+      "y": 211,
+      "label": "Cogent POP (Frankfurt)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "frankfurt",
+        "provider": "Cogent",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.17.4.2/32"
+          },
+          "cogfra-eth1": {
+            "ip": "10.230.14.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 174,
+          "router_id": "10.17.4.2",
+          "networks": [
+            "10.46.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.14.2",
+              "remote_as": 6695
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "coglon": {
+      "id": 47,
+      "type": "router",
+      "x": 714,
+      "y": 204,
+      "label": "Cogent POP (London)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "london",
+        "provider": "Cogent",
+        "lat": 51.5074,
+        "lon": -0.1278
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.17.4.3/32"
+          },
+          "coglon-eth1": {
+            "ip": "10.230.15.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 174,
+          "router_id": "10.17.4.3",
+          "networks": [
+            "10.47.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.15.2",
+              "remote_as": 5459
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "cogchi": {
+      "id": 48,
+      "type": "router",
+      "x": 413,
+      "y": 252,
+      "label": "Cogent POP (Chicago)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "chicago",
+        "provider": "Cogent",
+        "lat": 41.8781,
+        "lon": -87.6298
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.17.4.4/32"
+          },
+          "cogchi-eth1": {
+            "ip": "10.230.16.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 174,
+          "router_id": "10.17.4.4",
+          "networks": [
+            "10.48.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.16.2",
+              "remote_as": 174
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "tatbom": {
+      "id": 49,
+      "type": "router",
+      "x": 966,
+      "y": 368,
+      "label": "Tata POP (Mumbai)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "mumbai",
+        "provider": "Tata",
+        "lat": 19.076,
+        "lon": 72.8777
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.64.5.1/32"
+          },
+          "tatbom-eth1": {
+            "ip": "10.230.17.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 6453,
+          "router_id": "10.64.5.1",
+          "networks": [
+            "10.49.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.17.2",
+              "remote_as": 6453
+            }
+          ],
+          "transit_gbps": 200,
+          "peering_gbps": 100,
+          "port_types": [
+            "200GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "tatsin": {
+      "id": 50,
+      "type": "router",
+      "x": 1072,
+      "y": 458,
+      "label": "Tata POP (Singapore)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "singapore",
+        "provider": "Tata",
+        "lat": 1.3521,
+        "lon": 103.8198
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.64.5.2/32"
+          },
+          "tatsin-eth1": {
+            "ip": "10.230.18.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 6453,
+          "router_id": "10.64.5.2",
+          "networks": [
+            "10.50.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.18.2",
+              "remote_as": 24115
+            }
+          ],
+          "transit_gbps": 200,
+          "peering_gbps": 100,
+          "port_types": [
+            "200GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "tatdxb": {
+      "id": 51,
+      "type": "router",
+      "x": 905,
+      "y": 337,
+      "label": "Tata POP (Dubai)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "dubai",
+        "provider": "Tata",
+        "lat": 25.2048,
+        "lon": 55.2708
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.64.5.3/32"
+          },
+          "tatdxb-eth1": {
+            "ip": "10.230.19.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 6453,
+          "router_id": "10.64.5.3",
+          "networks": [
+            "10.51.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.19.2",
+              "remote_as": 34989
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-ZR"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "tatlon": {
+      "id": 52,
+      "type": "router",
+      "x": 714,
+      "y": 204,
+      "label": "Tata POP (London)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "london",
+        "provider": "Tata",
+        "lat": 51.5074,
+        "lon": -0.1278
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.64.5.4/32"
+          },
+          "tatlon-eth1": {
+            "ip": "10.230.20.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 6453,
+          "router_id": "10.64.5.4",
+          "networks": [
+            "10.52.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.20.2",
+              "remote_as": 5459
+            }
+          ],
+          "transit_gbps": 200,
+          "peering_gbps": 200,
+          "port_types": [
+            "200GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hesfo": {
+      "id": 53,
+      "type": "router",
+      "x": 293,
+      "y": 273,
+      "label": "Hurricane Electric POP (San_Francisco)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "san_francisco",
+        "provider": "Hurricane Electric",
+        "lat": 37.7749,
+        "lon": -122.4194
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.69.3.1/32"
+          },
+          "hesfo-eth1": {
+            "ip": "10.230.21.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 6939,
+          "router_id": "10.69.3.1",
+          "networks": [
+            "10.53.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.21.2",
+              "remote_as": 6939
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hefra": {
+      "id": 54,
+      "type": "router",
+      "x": 744,
+      "y": 211,
+      "label": "Hurricane Electric POP (Frankfurt)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "frankfurt",
+        "provider": "Hurricane Electric",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.69.3.2/32"
+          },
+          "hefra-eth1": {
+            "ip": "10.230.22.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 6939,
+          "router_id": "10.69.3.2",
+          "networks": [
+            "10.54.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.22.2",
+              "remote_as": 6695
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "heash": {
+      "id": 55,
+      "type": "router",
+      "x": 448,
+      "y": 267,
+      "label": "Hurricane Electric POP (Ashburn)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "ashburn",
+        "provider": "Hurricane Electric",
+        "lat": 39.0438,
+        "lon": -77.4874
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.69.3.3/32"
+          },
+          "heash-eth1": {
+            "ip": "10.230.23.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 6939,
+          "router_id": "10.69.3.3",
+          "networks": [
+            "10.55.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.23.2",
+              "remote_as": 3356
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "hesin": {
+      "id": 56,
+      "type": "router",
+      "x": 1072,
+      "y": 458,
+      "label": "Hurricane Electric POP (Singapore)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "singapore",
+        "provider": "Hurricane Electric",
+        "lat": 1.3521,
+        "lon": 103.8198
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.69.3.4/32"
+          },
+          "hesin-eth1": {
+            "ip": "10.230.24.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 6939,
+          "router_id": "10.69.3.4",
+          "networks": [
+            "10.56.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.24.2",
+              "remote_as": 24115
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "ctbjs": {
+      "id": 57,
+      "type": "router",
+      "x": 1115,
+      "y": 262,
+      "label": "China Telecom POP (Beijing)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "beijing",
+        "provider": "China Telecom",
+        "lat": 39.9042,
+        "lon": 116.4074
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.41.3.1/32"
+          },
+          "ctbjs-eth1": {
+            "ip": "10.230.25.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 4134,
+          "router_id": "10.41.3.1",
+          "networks": [
+            "10.57.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.25.2",
+              "remote_as": 4134
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 100,
+          "port_types": [
+            "400GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "ctsha": {
+      "id": 58,
+      "type": "router",
+      "x": 1133,
+      "y": 306,
+      "label": "China Telecom POP (Shanghai)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "shanghai",
+        "provider": "China Telecom",
+        "lat": 31.2304,
+        "lon": 121.4737
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.41.3.2/32"
+          },
+          "ctsha-eth1": {
+            "ip": "10.230.26.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 4134,
+          "router_id": "10.41.3.2",
+          "networks": [
+            "10.58.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.26.2",
+              "remote_as": 4134
+            }
+          ],
+          "transit_gbps": 400,
+          "peering_gbps": 100,
+          "port_types": [
+            "400GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "cthkg": {
+      "id": 59,
+      "type": "router",
+      "x": 1108,
+      "y": 351,
+      "label": "China Telecom POP (Hong_Kong)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "hong_kong",
+        "provider": "China Telecom",
+        "lat": 22.3193,
+        "lon": 114.1694
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.41.3.3/32"
+          },
+          "cthkg-eth1": {
+            "ip": "10.230.27.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 4134,
+          "router_id": "10.41.3.3",
+          "networks": [
+            "10.59.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.27.2",
+              "remote_as": 4635
+            }
+          ],
+          "transit_gbps": 200,
+          "peering_gbps": 100,
+          "port_types": [
+            "200GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "ctfra": {
+      "id": 60,
+      "type": "router",
+      "x": 744,
+      "y": 211,
+      "label": "China Telecom POP (Frankfurt)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "frankfurt",
+        "provider": "China Telecom",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.41.3.4/32"
+          },
+          "ctfra-eth1": {
+            "ip": "10.230.28.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 4134,
+          "router_id": "10.41.3.4",
+          "networks": [
+            "10.60.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.28.2",
+              "remote_as": 6695
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "rosmos": {
+      "id": 61,
+      "type": "router",
+      "x": 844,
+      "y": 182,
+      "label": "Rostelecom POP (Moscow)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "moscow",
+        "provider": "Rostelecom",
+        "lat": 55.7558,
+        "lon": 37.6173
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.12.3.1/32"
+          },
+          "rosmos-eth1": {
+            "ip": "10.230.29.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 12389,
+          "router_id": "10.12.3.1",
+          "networks": [
+            "10.61.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.29.2",
+              "remote_as": 12389
+            }
+          ],
+          "transit_gbps": 200,
+          "peering_gbps": 100,
+          "port_types": [
+            "200GE-DWDM"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "rosspb": {
+      "id": 62,
+      "type": "router",
+      "x": 819,
+      "y": 161,
+      "label": "Rostelecom POP (St_Petersburg)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "st_petersburg",
+        "provider": "Rostelecom",
+        "lat": 59.9343,
+        "lon": 30.3351
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.12.3.2/32"
+          },
+          "rosspb-eth1": {
+            "ip": "10.230.30.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 12389,
+          "router_id": "10.12.3.2",
+          "networks": [
+            "10.62.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.30.2",
+              "remote_as": 12389
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "rostas": {
+      "id": 63,
+      "type": "router",
+      "x": 953,
+      "y": 255,
+      "label": "Rostelecom POP (Tashkent)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "tashkent",
+        "provider": "Rostelecom",
+        "lat": 41.2995,
+        "lon": 69.2401
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.12.3.3/32"
+          },
+          "rostas-eth1": {
+            "ip": "10.230.31.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 12389,
+          "router_id": "10.12.3.3",
+          "networks": [
+            "10.63.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.31.2",
+              "remote_as": 28513
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "rosfra": {
+      "id": 64,
+      "type": "router",
+      "x": 744,
+      "y": 211,
+      "label": "Rostelecom POP (Frankfurt)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "frankfurt",
+        "provider": "Rostelecom",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.12.3.4/32"
+          },
+          "rosfra-eth1": {
+            "ip": "10.230.32.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 12389,
+          "router_id": "10.12.3.4",
+          "networks": [
+            "10.64.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.32.2",
+              "remote_as": 6695
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "kazalm": {
+      "id": 65,
+      "type": "router",
+      "x": 979,
+      "y": 246,
+      "label": "Kazakhtelecom POP (Almaty)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "almaty",
+        "provider": "Kazakhtelecom",
+        "lat": 43.222,
+        "lon": 76.8512
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.91.9.1/32"
+          },
+          "kazalm-eth1": {
+            "ip": "10.230.33.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 9198,
+          "router_id": "10.91.9.1",
+          "networks": [
+            "10.65.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.33.2",
+              "remote_as": 9198
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "kazast": {
+      "id": 66,
+      "type": "router",
+      "x": 961,
+      "y": 205,
+      "label": "Kazakhtelecom POP (Astana)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "astana",
+        "provider": "Kazakhtelecom",
+        "lat": 51.1694,
+        "lon": 71.4491
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.91.9.2/32"
+          },
+          "kazast-eth1": {
+            "ip": "10.230.34.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 9198,
+          "router_id": "10.91.9.2",
+          "networks": [
+            "10.66.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.34.2",
+              "remote_as": 9198
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "kaztas": {
+      "id": 67,
+      "type": "router",
+      "x": 953,
+      "y": 255,
+      "label": "Kazakhtelecom POP (Tashkent)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "tashkent",
+        "provider": "Kazakhtelecom",
+        "lat": 41.2995,
+        "lon": 69.2401
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.91.9.3/32"
+          },
+          "kaztas-eth1": {
+            "ip": "10.230.35.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 9198,
+          "router_id": "10.91.9.3",
+          "networks": [
+            "10.67.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.35.2",
+              "remote_as": 28513
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "kazfra": {
+      "id": 68,
+      "type": "router",
+      "x": 744,
+      "y": 211,
+      "label": "Kazakhtelecom POP (Frankfurt)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "frankfurt",
+        "provider": "Kazakhtelecom",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.91.9.4/32"
+          },
+          "kazfra-eth1": {
+            "ip": "10.230.36.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 9198,
+          "router_id": "10.91.9.4",
+          "networks": [
+            "10.68.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.36.2",
+              "remote_as": 6695
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "uzttas": {
+      "id": 69,
+      "type": "router",
+      "x": 953,
+      "y": 255,
+      "label": "UZTELECOM POP (Tashkent)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "tashkent",
+        "provider": "UZTELECOM",
+        "lat": 41.2995,
+        "lon": 69.2401
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.28.5.1/32"
+          },
+          "uzttas-eth1": {
+            "ip": "10.230.37.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.28.5.1",
+          "networks": [
+            "10.69.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.37.2",
+              "remote_as": 28513
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "uztalm": {
+      "id": 70,
+      "type": "router",
+      "x": 979,
+      "y": 246,
+      "label": "UZTELECOM POP (Almaty)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "almaty",
+        "provider": "UZTELECOM",
+        "lat": 43.222,
+        "lon": 76.8512
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.28.5.2/32"
+          },
+          "uztalm-eth1": {
+            "ip": "10.230.38.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.28.5.2",
+          "networks": [
+            "10.70.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.38.2",
+              "remote_as": 9198
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "uztmos": {
+      "id": 71,
+      "type": "router",
+      "x": 844,
+      "y": 182,
+      "label": "UZTELECOM POP (Moscow)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "moscow",
+        "provider": "UZTELECOM",
+        "lat": 55.7558,
+        "lon": 37.6173
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.28.5.3/32"
+          },
+          "uztmos-eth1": {
+            "ip": "10.230.39.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.28.5.3",
+          "networks": [
+            "10.71.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.39.2",
+              "remote_as": 12389
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "uztfra": {
+      "id": 72,
+      "type": "router",
+      "x": 744,
+      "y": 211,
+      "label": "UZTELECOM POP (Frankfurt)",
+      "role": "tier1_transit_pop",
+      "geo": {
+        "city": "frankfurt",
+        "provider": "UZTELECOM",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.28.5.4/32"
+          },
+          "uztfra-eth1": {
+            "ip": "10.230.40.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.28.5.4",
+          "networks": [
+            "10.72.0.0/16"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.230.40.2",
+              "remote_as": 6695
+            }
+          ],
+          "transit_gbps": 100,
+          "peering_gbps": 100,
+          "port_types": [
+            "100GE-LR4"
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clsnyc": {
+      "id": 73,
+      "type": "router",
+      "x": 445,
+      "y": 244,
+      "label": "New York CLS (TAT-14 / Apollo)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "new_york",
+        "lat": 40.58,
+        "lon": -73.95
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.73.1/32"
+          },
+          "clsnyc-eth1": {
+            "ip": "10.200.1.1/30"
+          },
+          "clsnyc-eth2": {
+            "ip": "10.210.1.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65173,
+          "router_id": "10.250.73.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.1.2",
+              "remote_as": 65176
+            },
+            {
+              "ip": "10.210.1.2",
+              "remote_as": 3356
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clsvab": {
+      "id": 74,
+      "type": "router",
+      "x": 438,
+      "y": 263,
+      "label": "Virginia Beach CLS (MAREA / Dunant)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "ashburn",
+        "lat": 36.85,
+        "lon": -75.98
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.74.1/32"
+          },
+          "clsvab-eth1": {
+            "ip": "10.200.2.1/30"
+          },
+          "clsvab-eth2": {
+            "ip": "10.200.9.1/30"
+          },
+          "clsvab-eth3": {
+            "ip": "10.210.2.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65174,
+          "router_id": "10.250.74.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.2.2",
+              "remote_as": 65175
+            },
+            {
+              "ip": "10.200.9.2",
+              "remote_as": 65177
+            },
+            {
+              "ip": "10.210.2.2",
+              "remote_as": 3356
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clsbil": {
+      "id": 75,
+      "type": "router",
+      "x": 689,
+      "y": 230,
+      "label": "Bilbao / Sopelana CLS (MAREA)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "madrid",
+        "lat": 43.38,
+        "lon": -2.99
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.75.1/32"
+          },
+          "clsbil-eth1": {
+            "ip": "10.200.2.2/30"
+          },
+          "clsbil-eth2": {
+            "ip": "10.210.3.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65175,
+          "router_id": "10.250.75.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.2.1",
+              "remote_as": 65174
+            },
+            {
+              "ip": "10.210.3.2",
+              "remote_as": 12715
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clslon": {
+      "id": 76,
+      "type": "router",
+      "x": 684,
+      "y": 192,
+      "label": "Bude Cornwall CLS (TAT-14 / Apollo)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "london",
+        "lat": 50.83,
+        "lon": -4.54
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.76.1/32"
+          },
+          "clslon-eth1": {
+            "ip": "10.200.1.2/30"
+          },
+          "clslon-eth2": {
+            "ip": "10.200.14.1/30"
+          },
+          "clslon-eth3": {
+            "ip": "10.200.15.1/30"
+          },
+          "clslon-eth4": {
+            "ip": "10.210.4.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65176,
+          "router_id": "10.250.76.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.1.1",
+              "remote_as": 65173
+            },
+            {
+              "ip": "10.200.14.2",
+              "remote_as": 26162
+            },
+            {
+              "ip": "10.200.15.2",
+              "remote_as": 65181
+            },
+            {
+              "ip": "10.210.4.2",
+              "remote_as": 5459
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clspar": {
+      "id": 77,
+      "type": "router",
+      "x": 693,
+      "y": 213,
+      "label": "Saint-Hilaire CLS (Dunant)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "paris",
+        "lat": 46.72,
+        "lon": -1.94
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.77.1/32"
+          },
+          "clspar-eth1": {
+            "ip": "10.200.9.2/30"
+          },
+          "clspar-eth2": {
+            "ip": "10.210.5.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65177,
+          "router_id": "10.250.77.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.9.1",
+              "remote_as": 65174
+            },
+            {
+              "ip": "10.210.5.2",
+              "remote_as": 8218
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clsmrs": {
+      "id": 78,
+      "type": "router",
+      "x": 718,
+      "y": 230,
+      "label": "Marseille CLS (SEA-ME-WE-5 / AAE-1)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "milan",
+        "lat": 43.3,
+        "lon": 5.37
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.78.1/32"
+          },
+          "clsmrs-eth1": {
+            "ip": "10.200.5.2/30"
+          },
+          "clsmrs-eth2": {
+            "ip": "10.200.13.2/30"
+          },
+          "clsmrs-eth3": {
+            "ip": "10.210.6.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65178,
+          "router_id": "10.250.78.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.5.1",
+              "remote_as": 65179
+            },
+            {
+              "ip": "10.200.13.1",
+              "remote_as": 65179
+            },
+            {
+              "ip": "10.210.6.2",
+              "remote_as": 15958
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clssin": {
+      "id": 79,
+      "type": "router",
+      "x": 1056,
+      "y": 443,
+      "label": "Tuas CLS (SEA-ME-WE-5 / AAE-1 / Bifrost)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "singapore",
+        "lat": 1.3,
+        "lon": 103.64
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.79.1/32"
+          },
+          "clssin-eth1": {
+            "ip": "10.200.5.1/30"
+          },
+          "clssin-eth2": {
+            "ip": "10.200.10.1/30"
+          },
+          "clssin-eth3": {
+            "ip": "10.200.13.1/30"
+          },
+          "clssin-eth4": {
+            "ip": "10.210.7.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65179,
+          "router_id": "10.250.79.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.5.2",
+              "remote_as": 65178
+            },
+            {
+              "ip": "10.200.10.2",
+              "remote_as": 65180
+            },
+            {
+              "ip": "10.200.13.2",
+              "remote_as": 65178
+            },
+            {
+              "ip": "10.210.7.2",
+              "remote_as": 24115
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clsbom": {
+      "id": 80,
+      "type": "router",
+      "x": 950,
+      "y": 353,
+      "label": "Mumbai CLS (Versova / Prabhadevi)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "mumbai",
+        "lat": 19.13,
+        "lon": 72.82
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.80.1/32"
+          },
+          "clsbom-eth1": {
+            "ip": "10.200.10.2/30"
+          },
+          "clsbom-eth2": {
+            "ip": "10.210.8.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65180,
+          "router_id": "10.250.80.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.10.1",
+              "remote_as": 65179
+            },
+            {
+              "ip": "10.210.8.2",
+              "remote_as": 6453
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clsdxb": {
+      "id": 81,
+      "type": "router",
+      "x": 894,
+      "y": 322,
+      "label": "Fujairah CLS (SEA-ME-WE-5 / AAE-1)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "dubai",
+        "lat": 25.13,
+        "lon": 56.34
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.81.1/32"
+          },
+          "clsdxb-eth1": {
+            "ip": "10.200.15.2/30"
+          },
+          "clsdxb-eth2": {
+            "ip": "10.210.9.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65181,
+          "router_id": "10.250.81.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.15.1",
+              "remote_as": 65176
+            },
+            {
+              "ip": "10.210.9.2",
+              "remote_as": 34989
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clstyo": {
+      "id": 82,
+      "type": "router",
+      "x": 1182,
+      "y": 272,
+      "label": "Chikura CLS (FASTER / Unity / JUPITER)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "tokyo",
+        "lat": 34.96,
+        "lon": 139.95
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.82.1/32"
+          },
+          "clstyo-eth1": {
+            "ip": "10.200.3.2/30"
+          },
+          "clstyo-eth2": {
+            "ip": "10.200.7.2/30"
+          },
+          "clstyo-eth3": {
+            "ip": "10.200.12.2/30"
+          },
+          "clstyo-eth4": {
+            "ip": "10.200.16.1/30"
+          },
+          "clstyo-eth5": {
+            "ip": "10.210.10.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65182,
+          "router_id": "10.250.82.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.3.1",
+              "remote_as": 65183
+            },
+            {
+              "ip": "10.200.7.1",
+              "remote_as": 65188
+            },
+            {
+              "ip": "10.200.12.1",
+              "remote_as": 65184
+            },
+            {
+              "ip": "10.200.16.2",
+              "remote_as": 8674
+            },
+            {
+              "ip": "10.210.10.2",
+              "remote_as": 2914
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clssea": {
+      "id": 83,
+      "type": "router",
+      "x": 271,
+      "y": 231,
+      "label": "Bandon Oregon CLS (FASTER / PC-1)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "seattle",
+        "lat": 43.12,
+        "lon": -124.41
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.83.1/32"
+          },
+          "clssea-eth1": {
+            "ip": "10.200.3.1/30"
+          },
+          "clssea-eth2": {
+            "ip": "10.210.11.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65183,
+          "router_id": "10.250.83.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.3.2",
+              "remote_as": 65182
+            },
+            {
+              "ip": "10.210.11.2",
+              "remote_as": 6939
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clslax": {
+      "id": 84,
+      "type": "router",
+      "x": 292,
+      "y": 279,
+      "label": "Los Angeles CLS (Southern Cross / PLCN)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "los_angeles",
+        "lat": 33.74,
+        "lon": -118.27
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.84.1/32"
+          },
+          "clslax-eth1": {
+            "ip": "10.200.4.1/30"
+          },
+          "clslax-eth2": {
+            "ip": "10.200.11.1/30"
+          },
+          "clslax-eth3": {
+            "ip": "10.200.12.1/30"
+          },
+          "clslax-eth4": {
+            "ip": "10.210.12.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65184,
+          "router_id": "10.250.84.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.4.2",
+              "remote_as": 65185
+            },
+            {
+              "ip": "10.200.11.2",
+              "remote_as": 4635
+            },
+            {
+              "ip": "10.200.12.2",
+              "remote_as": 65182
+            },
+            {
+              "ip": "10.210.12.2",
+              "remote_as": 2914
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clssyd": {
+      "id": 85,
+      "type": "router",
+      "x": 1220,
+      "y": 621,
+      "label": "Sydney CLS (Southern Cross Landing)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "sydney",
+        "lat": -33.91,
+        "lon": 151.25
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.85.1/32"
+          },
+          "clssyd-eth1": {
+            "ip": "10.200.4.2/30"
+          },
+          "clssyd-eth2": {
+            "ip": "10.210.13.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65185,
+          "router_id": "10.250.85.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.4.1",
+              "remote_as": 65184
+            },
+            {
+              "ip": "10.210.13.2",
+              "remote_as": 7575
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clsbjs": {
+      "id": 86,
+      "type": "router",
+      "x": 1104,
+      "y": 198,
+      "label": "Manzhouli Gateway (TAE Silk Road Fiber)",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "beijing",
+        "lat": 49.6,
+        "lon": 117.43
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.86.1/32"
+          },
+          "clsbjs-eth1": {
+            "ip": "10.200.6.2/30"
+          },
+          "clsbjs-eth2": {
+            "ip": "10.210.14.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65186,
+          "router_id": "10.250.86.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.6.1",
+              "remote_as": 65187
+            },
+            {
+              "ip": "10.210.14.2",
+              "remote_as": 4134
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clstas": {
+      "id": 87,
+      "type": "router",
+      "x": 938,
+      "y": 240,
+      "label": "Tashkent Silk Road Optical Crossroads",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.31,
+        "lon": 69.28
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.87.1/32"
+          },
+          "clstas-eth1": {
+            "ip": "10.200.6.1/30"
+          },
+          "clstas-eth2": {
+            "ip": "10.200.8.1/30"
+          },
+          "clstas-eth3": {
+            "ip": "10.210.15.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65187,
+          "router_id": "10.250.87.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.6.2",
+              "remote_as": 65186
+            },
+            {
+              "ip": "10.200.8.2",
+              "remote_as": 9198
+            },
+            {
+              "ip": "10.210.15.2",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clsvld": {
+      "id": 88,
+      "type": "router",
+      "x": 1154,
+      "y": 231,
+      "label": "Vladivostok Optical Cross-Connect",
+      "role": "optical_cls_gateway",
+      "geo": {
+        "city": "moscow",
+        "lat": 43.11,
+        "lon": 131.87
+      },
+      "config": {
+        "daemons": [
+          "zebra",
+          "bgpd"
+        ],
+        "interfaces": {
+          "lo": {
+            "ip": "10.250.88.1/32"
+          },
+          "clsvld-eth1": {
+            "ip": "10.200.7.1/30"
+          },
+          "clsvld-eth2": {
+            "ip": "10.210.16.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 65188,
+          "router_id": "10.250.88.1",
+          "networks": [],
+          "neighbors": [
+            {
+              "ip": "10.200.7.2",
+              "remote_as": 65182
+            },
+            {
+              "ip": "10.210.16.2",
+              "remote_as": 12389
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "ixpuzix": {
+      "id": 89,
+      "type": "switch",
+      "x": 923,
+      "y": 225,
+      "label": "Tashkent-IX (UzIX Peering)",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.2995,
+        "lon": 69.2401
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpdeci": {
+      "id": 90,
+      "type": "switch",
+      "x": 714,
+      "y": 181,
+      "label": "DE-CIX Frankfurt Peering Fabric",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "frankfurt",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpams": {
+      "id": 91,
+      "type": "switch",
+      "x": 701,
+      "y": 169,
+      "label": "AMS-IX Amsterdam Peering Fabric",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "amsterdam",
+        "lat": 52.3676,
+        "lon": 4.9041
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixplinx": {
+      "id": 92,
+      "type": "switch",
+      "x": 684,
+      "y": 174,
+      "label": "LINX London Route Server",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "london",
+        "lat": 51.5074,
+        "lon": -0.1278
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpeqas": {
+      "id": 93,
+      "type": "switch",
+      "x": 418,
+      "y": 237,
+      "label": "Equinix Ashburn Exchange",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "ashburn",
+        "lat": 39.0438,
+        "lon": -77.4874
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpjpix": {
+      "id": 94,
+      "type": "switch",
+      "x": 1166,
+      "y": 254,
+      "label": "JPIX Tokyo Peering Fabric",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "tokyo",
+        "lat": 35.6762,
+        "lon": 139.6503
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpsgix": {
+      "id": 95,
+      "type": "switch",
+      "x": 1042,
+      "y": 428,
+      "label": "SGIX Singapore Exchange",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "singapore",
+        "lat": 1.3521,
+        "lon": 103.8198
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpmsk": {
+      "id": 96,
+      "type": "switch",
+      "x": 814,
+      "y": 152,
+      "label": "MSK-IX Moscow Route Server",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "moscow",
+        "lat": 55.7558,
+        "lon": 37.6173
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixphkix": {
+      "id": 97,
+      "type": "switch",
+      "x": 1078,
+      "y": 321,
+      "label": "HKIX Hong Kong Peering Fabric",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "hong_kong",
+        "lat": 22.3193,
+        "lon": 114.1694
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpmix": {
+      "id": 98,
+      "type": "switch",
+      "x": 716,
+      "y": 204,
+      "label": "MIX Milan Internet eXchange",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "milan",
+        "lat": 45.4642,
+        "lon": 9.19
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpesp": {
+      "id": 99,
+      "type": "switch",
+      "x": 672,
+      "y": 230,
+      "label": "ESpanix Madrid Route Server",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "madrid",
+        "lat": 40.4168,
+        "lon": -3.7038
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpnetn": {
+      "id": 100,
+      "type": "switch",
+      "x": 747,
+      "y": 134,
+      "label": "Netnod Stockholm Peering Fabric",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "stockholm",
+        "lat": 59.3293,
+        "lon": 18.0686
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpplix": {
+      "id": 101,
+      "type": "switch",
+      "x": 757,
+      "y": 170,
+      "label": "PLIX Warsaw Internet eXchange",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "warsaw",
+        "lat": 52.2297,
+        "lon": 21.0122
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpnyi": {
+      "id": 102,
+      "type": "switch",
+      "x": 430,
+      "y": 228,
+      "label": "NYIIX New York Route Server",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "new_york",
+        "lat": 40.7128,
+        "lon": -74.006
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpkinx": {
+      "id": 103,
+      "type": "switch",
+      "x": 1122,
+      "y": 244,
+      "label": "KINX Seoul Peering Fabric",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "seoul",
+        "lat": 37.5665,
+        "lon": 126.978
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "ixpsaob": {
+      "id": 104,
+      "type": "switch",
+      "x": 524,
+      "y": 554,
+      "label": "IX.br Sao Paulo Peering Fabric",
+      "role": "ixp_route_server",
+      "geo": {
+        "city": "sao_paulo",
+        "lat": -23.5505,
+        "lon": -46.6333
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": true
+      }
+    },
+    "clddns1": {
+      "id": 105,
+      "type": "server",
+      "x": 938,
+      "y": 265,
+      "label": "Cloudflare 1.1.1.1 Anycast POP",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.2995,
+        "lon": 69.2401
+      },
+      "config": {
+        "interfaces": {
+          "clddns1-eth1": {
+            "ip": "1.1.1.1/32"
+          }
+        },
+        "gateway": "10.1.1.1"
+      }
+    },
+    "clddns2": {
+      "id": 106,
+      "type": "server",
+      "x": 729,
+      "y": 221,
+      "label": "Google 8.8.8.8 Anycast POP",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "frankfurt",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "interfaces": {
+          "clddns2-eth1": {
+            "ip": "8.8.8.8/32"
+          }
+        },
+        "gateway": "10.1.1.8"
+      }
+    },
+    "clddns3": {
+      "id": 107,
+      "type": "server",
+      "x": 433,
+      "y": 277,
+      "label": "Quad9 9.9.9.9 Anycast POP",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "ashburn",
+        "lat": 39.0438,
+        "lon": -77.4874
+      },
+      "config": {
+        "interfaces": {
+          "clddns3-eth1": {
+            "ip": "9.9.9.9/32"
+          }
+        },
+        "gateway": "10.1.1.17"
+      }
+    },
+    "clddns4": {
+      "id": 108,
+      "type": "server",
+      "x": 1181,
+      "y": 294,
+      "label": "OpenDNS 208.67.222.222 Anycast",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "tokyo",
+        "lat": 35.6762,
+        "lon": 139.6503
+      },
+      "config": {
+        "interfaces": {
+          "clddns4-eth1": {
+            "ip": "208.67.222.222/32"
+          }
+        },
+        "gateway": "10.1.1.23"
+      }
+    },
+    "cldaws1": {
+      "id": 109,
+      "type": "server",
+      "x": 433,
+      "y": 277,
+      "label": "AWS us-east-1 (N. Virginia)",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "ashburn",
+        "lat": 39.0438,
+        "lon": -77.4874
+      },
+      "config": {
+        "interfaces": {
+          "cldaws1-eth1": {
+            "ip": "54.239.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.17"
+      }
+    },
+    "cldaws2": {
+      "id": 110,
+      "type": "server",
+      "x": 729,
+      "y": 221,
+      "label": "AWS eu-central-1 (Frankfurt)",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "frankfurt",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "interfaces": {
+          "cldaws2-eth1": {
+            "ip": "52.58.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.8"
+      }
+    },
+    "cldaws3": {
+      "id": 111,
+      "type": "server",
+      "x": 1057,
+      "y": 468,
+      "label": "AWS ap-southeast-1 (Singapore)",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "singapore",
+        "lat": 1.3521,
+        "lon": 103.8198
+      },
+      "config": {
+        "interfaces": {
+          "cldaws3-eth1": {
+            "ip": "54.254.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.28"
+      }
+    },
+    "cldaws4": {
+      "id": 112,
+      "type": "server",
+      "x": 1181,
+      "y": 294,
+      "label": "AWS ap-northeast-1 (Tokyo)",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "tokyo",
+        "lat": 35.6762,
+        "lon": 139.6503
+      },
+      "config": {
+        "interfaces": {
+          "cldaws4-eth1": {
+            "ip": "54.248.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.23"
+      }
+    },
+    "cldgcp1": {
+      "id": 113,
+      "type": "server",
+      "x": 729,
+      "y": 221,
+      "label": "GCP europe-west3 (Frankfurt)",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "frankfurt",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "interfaces": {
+          "cldgcp1-eth1": {
+            "ip": "34.159.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.8"
+      }
+    },
+    "cldgcp2": {
+      "id": 114,
+      "type": "server",
+      "x": 398,
+      "y": 262,
+      "label": "GCP us-central1 (Iowa/Chicago)",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "chicago",
+        "lat": 41.8781,
+        "lon": -87.6298
+      },
+      "config": {
+        "interfaces": {
+          "cldgcp2-eth1": {
+            "ip": "34.68.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.18"
+      }
+    },
+    "cldgcp3": {
+      "id": 115,
+      "type": "server",
+      "x": 951,
+      "y": 378,
+      "label": "GCP asia-south1 (Mumbai)",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "mumbai",
+        "lat": 19.076,
+        "lon": 72.8777
+      },
+      "config": {
+        "interfaces": {
+          "cldgcp3-eth1": {
+            "ip": "34.93.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.29"
+      }
+    },
+    "cldms1": {
+      "id": 116,
+      "type": "server",
+      "x": 433,
+      "y": 277,
+      "label": "Azure East US (Virginia)",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "ashburn",
+        "lat": 39.0438,
+        "lon": -77.4874
+      },
+      "config": {
+        "interfaces": {
+          "cldms1-eth1": {
+            "ip": "40.76.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.17"
+      }
+    },
+    "cldms2": {
+      "id": 117,
+      "type": "server",
+      "x": 716,
+      "y": 209,
+      "label": "Azure West Europe (Amsterdam)",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "amsterdam",
+        "lat": 52.3676,
+        "lon": 4.9041
+      },
+      "config": {
+        "interfaces": {
+          "cldms2-eth1": {
+            "ip": "40.68.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.9"
+      }
+    },
+    "cldms3": {
+      "id": 118,
+      "type": "server",
+      "x": 938,
+      "y": 265,
+      "label": "Azure Central Asia Cloud Hub",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.2995,
+        "lon": 69.2401
+      },
+      "config": {
+        "interfaces": {
+          "cldms3-eth1": {
+            "ip": "40.80.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.1"
+      }
+    },
+    "cldmeta1": {
+      "id": 119,
+      "type": "server",
+      "x": 762,
+      "y": 174,
+      "label": "Meta Lulea Hyperscale DC",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "stockholm",
+        "lat": 59.3293,
+        "lon": 18.0686
+      },
+      "config": {
+        "interfaces": {
+          "cldmeta1-eth1": {
+            "ip": "157.240.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.12"
+      }
+    },
+    "cldmeta2": {
+      "id": 120,
+      "type": "server",
+      "x": 398,
+      "y": 262,
+      "label": "Meta Altoona Hyperscale DC",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "chicago",
+        "lat": 41.8781,
+        "lon": -87.6298
+      },
+      "config": {
+        "interfaces": {
+          "cldmeta2-eth1": {
+            "ip": "157.240.16.1/24"
+          }
+        },
+        "gateway": "10.1.1.18"
+      }
+    },
+    "cldaka1": {
+      "id": 121,
+      "type": "server",
+      "x": 938,
+      "y": 265,
+      "label": "Akamai Edge Node Tashkent",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.2995,
+        "lon": 69.2401
+      },
+      "config": {
+        "interfaces": {
+          "cldaka1-eth1": {
+            "ip": "23.200.1.1/24"
+          }
+        },
+        "gateway": "10.1.1.1"
+      }
+    },
+    "cldaka2": {
+      "id": 122,
+      "type": "server",
+      "x": 729,
+      "y": 221,
+      "label": "Akamai Edge Node Frankfurt",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "frankfurt",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "interfaces": {
+          "cldaka2-eth1": {
+            "ip": "23.200.2.1/24"
+          }
+        },
+        "gateway": "10.1.1.8"
+      }
+    },
+    "cldaka3": {
+      "id": 123,
+      "type": "server",
+      "x": 445,
+      "y": 268,
+      "label": "Akamai Edge Node New York",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "new_york",
+        "lat": 40.7128,
+        "lon": -74.006
+      },
+      "config": {
+        "interfaces": {
+          "cldaka3-eth1": {
+            "ip": "23.200.3.1/24"
+          }
+        },
+        "gateway": "10.1.1.16"
+      }
+    },
+    "cldaka4": {
+      "id": 124,
+      "type": "server",
+      "x": 1181,
+      "y": 294,
+      "label": "Akamai Edge Node Tokyo",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "tokyo",
+        "lat": 35.6762,
+        "lon": 139.6503
+      },
+      "config": {
+        "interfaces": {
+          "cldaka4-eth1": {
+            "ip": "23.200.4.1/24"
+          }
+        },
+        "gateway": "10.1.1.23"
+      }
+    },
+    "cldyan1": {
+      "id": 125,
+      "type": "server",
+      "x": 829,
+      "y": 192,
+      "label": "Yandex Cloud Sasovo/Moscow DC",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "moscow",
+        "lat": 55.7558,
+        "lon": 37.6173
+      },
+      "config": {
+        "interfaces": {
+          "cldyan1-eth1": {
+            "ip": "87.250.250.1/24"
+          }
+        },
+        "gateway": "10.1.1.6"
+      }
+    },
+    "cldyan2": {
+      "id": 126,
+      "type": "server",
+      "x": 938,
+      "y": 265,
+      "label": "Yandex Cloud Central Asia DC",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.2995,
+        "lon": 69.2401
+      },
+      "config": {
+        "interfaces": {
+          "cldyan2-eth1": {
+            "ip": "87.250.251.1/24"
+          }
+        },
+        "gateway": "10.1.1.1"
+      }
+    },
+    "cldali1": {
+      "id": 127,
+      "type": "server",
+      "x": 1118,
+      "y": 316,
+      "label": "Alibaba Cloud Shanghai DC",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "shanghai",
+        "lat": 31.2304,
+        "lon": 121.4737
+      },
+      "config": {
+        "interfaces": {
+          "cldali1-eth1": {
+            "ip": "47.96.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.26"
+      }
+    },
+    "cldali2": {
+      "id": 128,
+      "type": "server",
+      "x": 1057,
+      "y": 468,
+      "label": "Alibaba Cloud Singapore DC",
+      "role": "global_datacenter",
+      "geo": {
+        "city": "singapore",
+        "lat": 1.3521,
+        "lon": 103.8198
+      },
+      "config": {
+        "interfaces": {
+          "cldali2-eth1": {
+            "ip": "47.88.0.1/24"
+          }
+        },
+        "gateway": "10.1.1.28"
+      }
+    }
+  },
+  "links": {
+    "lk_g001": {
+      "a": {
+        "dev": "clsnyc",
+        "port": 1
+      },
+      "b": {
+        "dev": "clslon",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "33ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 3200,
+        "label": "TAT-14 Transatlantic Optical System (6300 km)",
+        "cable_type": "subsea",
+        "system_id": "tat14",
+        "cls": [
+          "New York (Tuckerton NJ)",
+          "Bude Cornwall UK",
+          "Norden Germany",
+          "Katwijk Netherlands"
+        ],
+        "operator": "TAT-14 Consortium (AT&T, BT, France Telecom et al.)",
+        "ready_year": 2001,
+        "fiber_pairs": 4
+      }
+    },
+    "lk_g002": {
+      "a": {
+        "dev": "clsvab",
+        "port": 1
+      },
+      "b": {
+        "dev": "clsbil",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "34ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 200000,
+        "label": "MAREA Transatlantic Optical System (6600 km)",
+        "cable_type": "subsea",
+        "system_id": "marea",
+        "cls": [
+          "Virginia Beach VA USA",
+          "Sopelana/Bilbao Spain"
+        ],
+        "operator": "Microsoft + Facebook (Meta)",
+        "ready_year": 2017,
+        "fiber_pairs": 8
+      }
+    },
+    "lk_g003": {
+      "a": {
+        "dev": "clssea",
+        "port": 1
+      },
+      "b": {
+        "dev": "clstyo",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "48ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 60000,
+        "label": "FASTER Transpacific Optical System (9000 km)",
+        "cable_type": "subsea",
+        "system_id": "faster",
+        "cls": [
+          "Bandon OR USA",
+          "Chikura Japan",
+          "Shima Japan",
+          "Cho Dau Vietnam",
+          "Tanshui Taiwan"
+        ],
+        "operator": "Google + KDDI + China Telecom + China Mobile + Global Transit + BSNL + SingTel",
+        "ready_year": 2016,
+        "fiber_pairs": 6
+      }
+    },
+    "lk_g004": {
+      "a": {
+        "dev": "clslax",
+        "port": 1
+      },
+      "b": {
+        "dev": "clssyd",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "65ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 20000,
+        "label": "Southern Cross Transpacific Optical System (12500 km)",
+        "cable_type": "subsea",
+        "system_id": "scross",
+        "cls": [
+          "Los Angeles CA USA",
+          "Sydney NSW Australia",
+          "Auckland New Zealand",
+          "Fiji"
+        ],
+        "operator": "Southern Cross Cable Network",
+        "ready_year": 2000,
+        "fiber_pairs": 2
+      }
+    },
+    "lk_g005": {
+      "a": {
+        "dev": "clssin",
+        "port": 1
+      },
+      "b": {
+        "dev": "clsmrs",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "98ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 24000,
+        "label": "SEA-ME-WE-5 Submarine Optical System (20000 km)",
+        "cable_type": "subsea",
+        "system_id": "smw5",
+        "cls": [
+          "Tuas Singapore",
+          "Jeddah Saudi Arabia",
+          "Djibouti",
+          "Marseille France",
+          "Suez Egypt",
+          "Port Sudan",
+          "Mumbai India",
+          "Colombo Sri Lanka"
+        ],
+        "operator": "SMW-5 Consortium (Orange, SingTel, Telstra et al.)",
+        "ready_year": 2016,
+        "fiber_pairs": 4
+      }
+    },
+    "lk_g006": {
+      "a": {
+        "dev": "clstas",
+        "port": 1
+      },
+      "b": {
+        "dev": "clsbjs",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "55ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 10000,
+        "label": "TAE Silk Road Terrestrial Optical Fiber (11000 km)",
+        "cable_type": "wire",
+        "system_id": "taesilk",
+        "cls": [
+          "Tashkent Uzbekistan",
+          "Almaty Kazakhstan",
+          "Urumqi China",
+          "Manzhouli China"
+        ],
+        "operator": "TAE (Trans Asia Europe) Consortium",
+        "ready_year": 1997,
+        "fiber_pairs": 2
+      }
+    },
+    "lk_g007": {
+      "a": {
+        "dev": "clsvld",
+        "port": 1
+      },
+      "b": {
+        "dev": "clstyo",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "50ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 8000,
+        "label": "Trans-Siberian Optical Backbone (TSOB) (9500 km)",
+        "cable_type": "wire",
+        "system_id": "tsob",
+        "cls": [
+          "Vladivostok Russia",
+          "Chikura Japan"
+        ],
+        "operator": "Rostelecom + NTT",
+        "ready_year": 2008,
+        "fiber_pairs": 2
+      }
+    },
+    "lk_g008": {
+      "a": {
+        "dev": "clstas",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubalm",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "16ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 4000,
+        "label": "Central Asian Optical Ring (CAOR) (3200 km)",
+        "cable_type": "wire",
+        "system_id": "caor",
+        "cls": [
+          "Tashkent Uzbekistan",
+          "Almaty Kazakhstan",
+          "Bishkek Kyrgyzstan",
+          "Dushanbe Tajikistan"
+        ],
+        "operator": "Kazakhtelecom + UZTELECOM Consortium",
+        "ready_year": 2010,
+        "fiber_pairs": 2
+      }
+    },
+    "lk_g009": {
+      "a": {
+        "dev": "clsvab",
+        "port": 2
+      },
+      "b": {
+        "dev": "clspar",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "33ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 250000,
+        "label": "Dunant Transatlantic Optical System (6400 km)",
+        "cable_type": "subsea",
+        "system_id": "dunant",
+        "cls": [
+          "Virginia Beach VA USA",
+          "Saint-Hilaire-de-Riez France"
+        ],
+        "operator": "Google LLC",
+        "ready_year": 2021,
+        "fiber_pairs": 12
+      }
+    },
+    "lk_g010": {
+      "a": {
+        "dev": "clssin",
+        "port": 2
+      },
+      "b": {
+        "dev": "clsbom",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "45ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 40000,
+        "label": "Asia-Africa-Europe 1 (AAE-1) Subsea Cable (25000 km)",
+        "cable_type": "subsea",
+        "system_id": "aae1",
+        "cls": [
+          "Tuas Singapore",
+          "Versova Mumbai India",
+          "Fujairah UAE",
+          "Djibouti",
+          "Mombasa Kenya",
+          "Marseille France",
+          "Jeddah Saudi Arabia"
+        ],
+        "operator": "AAE-1 Consortium (Tata, du, SingTel, Ooredoo, Viettel et al.)",
+        "ready_year": 2017,
+        "fiber_pairs": 4
+      }
+    },
+    "lk_g011": {
+      "a": {
+        "dev": "clslax",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubhkg",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "66ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 144000,
+        "label": "Pacific Light Cable Network (PLCN) (12800 km)",
+        "cable_type": "subsea",
+        "system_id": "plcn",
+        "cls": [
+          "Los Angeles CA USA",
+          "Hong Kong",
+          "Taiwan (Toucheng)"
+        ],
+        "operator": "Google + Facebook (Meta) + Pacific Light Data Communication",
+        "ready_year": 2022,
+        "fiber_pairs": 6
+      }
+    },
+    "lk_g012": {
+      "a": {
+        "dev": "clslax",
+        "port": 3
+      },
+      "b": {
+        "dev": "clstyo",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "50ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 20000,
+        "label": "Unity Transpacific Submarine Cable (9600 km)",
+        "cable_type": "subsea",
+        "system_id": "unity",
+        "cls": [
+          "Redondo Beach CA USA",
+          "Chikura Japan",
+          "Exmouth Australia"
+        ],
+        "operator": "Google + KDDI + Bharti Airtel + Global Transit + Pacnet + SingTel",
+        "ready_year": 2010,
+        "fiber_pairs": 4
+      }
+    },
+    "lk_g013": {
+      "a": {
+        "dev": "clssin",
+        "port": 3
+      },
+      "b": {
+        "dev": "clsmrs",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "75ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 96000,
+        "label": "PEACE Cable System (15000 km)",
+        "cable_type": "subsea",
+        "system_id": "peace",
+        "cls": [
+          "Tuas Singapore",
+          "Djibouti",
+          "Mombasa Kenya",
+          "Marseille France",
+          "Port Said Egypt",
+          "Karachi Pakistan"
+        ],
+        "operator": "PEACE Cable International Network",
+        "ready_year": 2020,
+        "fiber_pairs": 6
+      }
+    },
+    "lk_g014": {
+      "a": {
+        "dev": "clslon",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubsao",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "78ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 144000,
+        "label": "Equiano Submarine Cable System (15000 km)",
+        "cable_type": "subsea",
+        "system_id": "equiano",
+        "cls": [
+          "Bude Cornwall UK",
+          "Lagos Nigeria",
+          "Cape Town South Africa",
+          "Lisbon Portugal",
+          "Tenerife Canary Islands",
+          "Namibia",
+          "Sao Paulo Brazil"
+        ],
+        "operator": "Google LLC",
+        "ready_year": 2022,
+        "fiber_pairs": 6
+      }
+    },
+    "lk_g015": {
+      "a": {
+        "dev": "clslon",
+        "port": 3
+      },
+      "b": {
+        "dev": "clsdxb",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "92ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 180000,
+        "label": "2Africa Circumnavigation Subsea System (18000 km)",
+        "cable_type": "subsea",
+        "system_id": "twoafrica",
+        "cls": [
+          "Bude Cornwall UK",
+          "Fujairah UAE",
+          "Lagos Nigeria",
+          "Dakar Senegal",
+          "Cape Town South Africa",
+          "Mombasa Kenya",
+          "Marseille France"
+        ],
+        "operator": "Meta (Facebook) + Bayobab + China Mobile + MTN + Orange + STC + Telecom Egypt + WIOCC + Vodafone",
+        "ready_year": 2024,
+        "fiber_pairs": 16
+      }
+    },
+    "lk_g016": {
+      "a": {
+        "dev": "clstyo",
+        "port": 4
+      },
+      "b": {
+        "dev": "hubsto",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "45ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 30000,
+        "label": "Polar Connect Arctic Terrestrial System (10500 km)",
+        "cable_type": "wire",
+        "system_id": "polar",
+        "cls": [
+          "Chikura Japan",
+          "Vladivostok Russia",
+          "Murmansk Russia",
+          "Stockholm Sweden"
+        ],
+        "operator": "Cinia Oy + MegaFon + KDDI",
+        "ready_year": 2026,
+        "fiber_pairs": 4
+      }
+    },
+    "lk_g017": {
+      "a": {
+        "dev": "clsnyc",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubnyc",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clsnyc <-> hubnyc"
+      }
+    },
+    "lk_g018": {
+      "a": {
+        "dev": "clsvab",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubash",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "3ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clsvab <-> hubash"
+      }
+    },
+    "lk_g019": {
+      "a": {
+        "dev": "clsbil",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubmad",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "4ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clsbil <-> hubmad"
+      }
+    },
+    "lk_g020": {
+      "a": {
+        "dev": "clslon",
+        "port": 4
+      },
+      "b": {
+        "dev": "hublon",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "3ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clslon <-> hublon"
+      }
+    },
+    "lk_g021": {
+      "a": {
+        "dev": "clspar",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubpar",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "4ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clspar <-> hubpar"
+      }
+    },
+    "lk_g022": {
+      "a": {
+        "dev": "clsmrs",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubmil",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clsmrs <-> hubmil"
+      }
+    },
+    "lk_g023": {
+      "a": {
+        "dev": "clssin",
+        "port": 4
+      },
+      "b": {
+        "dev": "hubsin",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clssin <-> hubsin"
+      }
+    },
+    "lk_g024": {
+      "a": {
+        "dev": "clsbom",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubbom",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clsbom <-> hubbom"
+      }
+    },
+    "lk_g025": {
+      "a": {
+        "dev": "clsdxb",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubdxb",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clsdxb <-> hubdxb"
+      }
+    },
+    "lk_g026": {
+      "a": {
+        "dev": "clstyo",
+        "port": 5
+      },
+      "b": {
+        "dev": "hubtyo",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clstyo <-> hubtyo"
+      }
+    },
+    "lk_g027": {
+      "a": {
+        "dev": "clssea",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubsea",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "3ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clssea <-> hubsea"
+      }
+    },
+    "lk_g028": {
+      "a": {
+        "dev": "clslax",
+        "port": 4
+      },
+      "b": {
+        "dev": "hublax",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clslax <-> hublax"
+      }
+    },
+    "lk_g029": {
+      "a": {
+        "dev": "clssyd",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubsyd",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clssyd <-> hubsyd"
+      }
+    },
+    "lk_g030": {
+      "a": {
+        "dev": "clsbjs",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubbjs",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clsbjs <-> hubbjs"
+      }
+    },
+    "lk_g031": {
+      "a": {
+        "dev": "clstas",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubtas",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clstas <-> hubtas"
+      }
+    },
+    "lk_g032": {
+      "a": {
+        "dev": "clsvld",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubmos",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "50ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "CLS Optical Backhaul: clsvld <-> hubmos"
+      }
+    },
+    "lk_g033": {
+      "a": {
+        "dev": "hubtas",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubalm",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "6ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubtas <-> hubalm"
+      }
+    },
+    "lk_g034": {
+      "a": {
+        "dev": "hubtas",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubmos",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "19ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubtas <-> hubmos"
+      }
+    },
+    "lk_g035": {
+      "a": {
+        "dev": "hubtas",
+        "port": 4
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "23ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubtas <-> hubfra"
+      }
+    },
+    "lk_g036": {
+      "a": {
+        "dev": "hubalm",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubast",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubalm <-> hubast"
+      }
+    },
+    "lk_g037": {
+      "a": {
+        "dev": "hubtas",
+        "port": 5
+      },
+      "b": {
+        "dev": "hubbis",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubtas <-> hubbis"
+      }
+    },
+    "lk_g038": {
+      "a": {
+        "dev": "hubtas",
+        "port": 6
+      },
+      "b": {
+        "dev": "hubdus",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "4ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubtas <-> hubdus"
+      }
+    },
+    "lk_g039": {
+      "a": {
+        "dev": "hubmos",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubspb",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "4ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubmos <-> hubspb"
+      }
+    },
+    "lk_g040": {
+      "a": {
+        "dev": "hubspb",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubsto",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "6ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubspb <-> hubsto"
+      }
+    },
+    "lk_g041": {
+      "a": {
+        "dev": "hubfra",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubams",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "3ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubfra <-> hubams"
+      }
+    },
+    "lk_g042": {
+      "a": {
+        "dev": "hubfra",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubpar",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubfra <-> hubpar"
+      }
+    },
+    "lk_g043": {
+      "a": {
+        "dev": "hubfra",
+        "port": 4
+      },
+      "b": {
+        "dev": "hublon",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "6ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubfra <-> hublon"
+      }
+    },
+    "lk_g044": {
+      "a": {
+        "dev": "hubfra",
+        "port": 5
+      },
+      "b": {
+        "dev": "hubmil",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubfra <-> hubmil"
+      }
+    },
+    "lk_g045": {
+      "a": {
+        "dev": "hubfra",
+        "port": 6
+      },
+      "b": {
+        "dev": "hubwar",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "8ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubfra <-> hubwar"
+      }
+    },
+    "lk_g046": {
+      "a": {
+        "dev": "hubmil",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubmad",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "7ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubmil <-> hubmad"
+      }
+    },
+    "lk_g047": {
+      "a": {
+        "dev": "hubams",
+        "port": 2
+      },
+      "b": {
+        "dev": "hublon",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "4ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubams <-> hublon"
+      }
+    },
+    "lk_g048": {
+      "a": {
+        "dev": "hubash",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubnyc",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubash <-> hubnyc"
+      }
+    },
+    "lk_g049": {
+      "a": {
+        "dev": "hubash",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubchi",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "7ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubash <-> hubchi"
+      }
+    },
+    "lk_g050": {
+      "a": {
+        "dev": "hubchi",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubdal",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "6ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubchi <-> hubdal"
+      }
+    },
+    "lk_g051": {
+      "a": {
+        "dev": "hubdal",
+        "port": 2
+      },
+      "b": {
+        "dev": "hublax",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "12ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubdal <-> hublax"
+      }
+    },
+    "lk_g052": {
+      "a": {
+        "dev": "hubsfo",
+        "port": 1
+      },
+      "b": {
+        "dev": "hublax",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "4ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubsfo <-> hublax"
+      }
+    },
+    "lk_g053": {
+      "a": {
+        "dev": "hubsfo",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubsea",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "6ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubsfo <-> hubsea"
+      }
+    },
+    "lk_g054": {
+      "a": {
+        "dev": "hubtyo",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubsel",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "6ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubtyo <-> hubsel"
+      }
+    },
+    "lk_g055": {
+      "a": {
+        "dev": "hubbjs",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubsha",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "6ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubbjs <-> hubsha"
+      }
+    },
+    "lk_g056": {
+      "a": {
+        "dev": "hubsha",
+        "port": 2
+      },
+      "b": {
+        "dev": "hubhkg",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "7ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubsha <-> hubhkg"
+      }
+    },
+    "lk_g057": {
+      "a": {
+        "dev": "hubhkg",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubsin",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "15ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubhkg <-> hubsin"
+      }
+    },
+    "lk_g058": {
+      "a": {
+        "dev": "hubsin",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubbom",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "21ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubsin <-> hubbom"
+      }
+    },
+    "lk_g059": {
+      "a": {
+        "dev": "hubbom",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubdxb",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "14ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubbom <-> hubdxb"
+      }
+    },
+    "lk_g060": {
+      "a": {
+        "dev": "hubdxb",
+        "port": 3
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 7
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "39ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Hub Core Trunk hubdxb <-> hubfra"
+      }
+    },
+    "lk_g061": {
+      "a": {
+        "dev": "lumash",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubash",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Lumen <-> hubash"
+      }
+    },
+    "lk_g062": {
+      "a": {
+        "dev": "lumnyc",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubnyc",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Lumen <-> hubnyc"
+      }
+    },
+    "lk_g063": {
+      "a": {
+        "dev": "lumfra",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 8
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Lumen <-> hubfra"
+      }
+    },
+    "lk_g064": {
+      "a": {
+        "dev": "lumlon",
+        "port": 1
+      },
+      "b": {
+        "dev": "hublon",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Lumen <-> hublon"
+      }
+    },
+    "lk_g065": {
+      "a": {
+        "dev": "arelsto",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsto",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Arelion <-> hubsto"
+      }
+    },
+    "lk_g066": {
+      "a": {
+        "dev": "arelfra",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 9
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Arelion <-> hubfra"
+      }
+    },
+    "lk_g067": {
+      "a": {
+        "dev": "arellon",
+        "port": 1
+      },
+      "b": {
+        "dev": "hublon",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Arelion <-> hublon"
+      }
+    },
+    "lk_g068": {
+      "a": {
+        "dev": "arelsin",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsin",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Arelion <-> hubsin"
+      }
+    },
+    "lk_g069": {
+      "a": {
+        "dev": "ntttyo",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtyo",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: NTT <-> hubtyo"
+      }
+    },
+    "lk_g070": {
+      "a": {
+        "dev": "nttsin",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsin",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: NTT <-> hubsin"
+      }
+    },
+    "lk_g071": {
+      "a": {
+        "dev": "nttlax",
+        "port": 1
+      },
+      "b": {
+        "dev": "hublax",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: NTT <-> hublax"
+      }
+    },
+    "lk_g072": {
+      "a": {
+        "dev": "nttfra",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 10
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: NTT <-> hubfra"
+      }
+    },
+    "lk_g073": {
+      "a": {
+        "dev": "cognyc",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubnyc",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Cogent <-> hubnyc"
+      }
+    },
+    "lk_g074": {
+      "a": {
+        "dev": "cogfra",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 11
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Cogent <-> hubfra"
+      }
+    },
+    "lk_g075": {
+      "a": {
+        "dev": "coglon",
+        "port": 1
+      },
+      "b": {
+        "dev": "hublon",
+        "port": 6
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Cogent <-> hublon"
+      }
+    },
+    "lk_g076": {
+      "a": {
+        "dev": "cogchi",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubchi",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Cogent <-> hubchi"
+      }
+    },
+    "lk_g077": {
+      "a": {
+        "dev": "tatbom",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubbom",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Tata <-> hubbom"
+      }
+    },
+    "lk_g078": {
+      "a": {
+        "dev": "tatsin",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsin",
+        "port": 6
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Tata <-> hubsin"
+      }
+    },
+    "lk_g079": {
+      "a": {
+        "dev": "tatdxb",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubdxb",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Tata <-> hubdxb"
+      }
+    },
+    "lk_g080": {
+      "a": {
+        "dev": "tatlon",
+        "port": 1
+      },
+      "b": {
+        "dev": "hublon",
+        "port": 7
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Tata <-> hublon"
+      }
+    },
+    "lk_g081": {
+      "a": {
+        "dev": "hesfo",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsfo",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Hurricane Electric <-> hubsfo"
+      }
+    },
+    "lk_g082": {
+      "a": {
+        "dev": "hefra",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 12
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Hurricane Electric <-> hubfra"
+      }
+    },
+    "lk_g083": {
+      "a": {
+        "dev": "heash",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubash",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Hurricane Electric <-> hubash"
+      }
+    },
+    "lk_g084": {
+      "a": {
+        "dev": "hesin",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsin",
+        "port": 7
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Hurricane Electric <-> hubsin"
+      }
+    },
+    "lk_g085": {
+      "a": {
+        "dev": "ctbjs",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubbjs",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: China Telecom <-> hubbjs"
+      }
+    },
+    "lk_g086": {
+      "a": {
+        "dev": "ctsha",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsha",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: China Telecom <-> hubsha"
+      }
+    },
+    "lk_g087": {
+      "a": {
+        "dev": "cthkg",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubhkg",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: China Telecom <-> hubhkg"
+      }
+    },
+    "lk_g088": {
+      "a": {
+        "dev": "ctfra",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 13
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: China Telecom <-> hubfra"
+      }
+    },
+    "lk_g089": {
+      "a": {
+        "dev": "rosmos",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubmos",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Rostelecom <-> hubmos"
+      }
+    },
+    "lk_g090": {
+      "a": {
+        "dev": "rosspb",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubspb",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Rostelecom <-> hubspb"
+      }
+    },
+    "lk_g091": {
+      "a": {
+        "dev": "rostas",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtas",
+        "port": 7
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Rostelecom <-> hubtas"
+      }
+    },
+    "lk_g092": {
+      "a": {
+        "dev": "rosfra",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 14
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Rostelecom <-> hubfra"
+      }
+    },
+    "lk_g093": {
+      "a": {
+        "dev": "kazalm",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubalm",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Kazakhtelecom <-> hubalm"
+      }
+    },
+    "lk_g094": {
+      "a": {
+        "dev": "kazast",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubast",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Kazakhtelecom <-> hubast"
+      }
+    },
+    "lk_g095": {
+      "a": {
+        "dev": "kaztas",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtas",
+        "port": 8
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Kazakhtelecom <-> hubtas"
+      }
+    },
+    "lk_g096": {
+      "a": {
+        "dev": "kazfra",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 15
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: Kazakhtelecom <-> hubfra"
+      }
+    },
+    "lk_g097": {
+      "a": {
+        "dev": "uzttas",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtas",
+        "port": 9
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: UZTELECOM <-> hubtas"
+      }
+    },
+    "lk_g098": {
+      "a": {
+        "dev": "uztalm",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubalm",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: UZTELECOM <-> hubalm"
+      }
+    },
+    "lk_g099": {
+      "a": {
+        "dev": "uztmos",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubmos",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: UZTELECOM <-> hubmos"
+      }
+    },
+    "lk_g100": {
+      "a": {
+        "dev": "uztfra",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 16
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Transit Peering: UZTELECOM <-> hubfra"
+      }
+    },
+    "lk_g101": {
+      "a": {
+        "dev": "ixpuzix",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtas",
+        "port": 10
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: Tashkent-IX (UzIX Peering)"
+      }
+    },
+    "lk_g102": {
+      "a": {
+        "dev": "ixpdeci",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 17
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: DE-CIX Frankfurt Peering Fabric"
+      }
+    },
+    "lk_g103": {
+      "a": {
+        "dev": "ixpams",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubams",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: AMS-IX Amsterdam Peering Fabric"
+      }
+    },
+    "lk_g104": {
+      "a": {
+        "dev": "ixplinx",
+        "port": 1
+      },
+      "b": {
+        "dev": "hublon",
+        "port": 8
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: LINX London Route Server"
+      }
+    },
+    "lk_g105": {
+      "a": {
+        "dev": "ixpeqas",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubash",
+        "port": 6
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: Equinix Ashburn Exchange"
+      }
+    },
+    "lk_g106": {
+      "a": {
+        "dev": "ixpjpix",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtyo",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: JPIX Tokyo Peering Fabric"
+      }
+    },
+    "lk_g107": {
+      "a": {
+        "dev": "ixpsgix",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsin",
+        "port": 8
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: SGIX Singapore Exchange"
+      }
+    },
+    "lk_g108": {
+      "a": {
+        "dev": "ixpmsk",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubmos",
+        "port": 6
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: MSK-IX Moscow Route Server"
+      }
+    },
+    "lk_g109": {
+      "a": {
+        "dev": "ixphkix",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubhkg",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: HKIX Hong Kong Peering Fabric"
+      }
+    },
+    "lk_g110": {
+      "a": {
+        "dev": "ixpmix",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubmil",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: MIX Milan Internet eXchange"
+      }
+    },
+    "lk_g111": {
+      "a": {
+        "dev": "ixpesp",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubmad",
+        "port": 3
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: ESpanix Madrid Route Server"
+      }
+    },
+    "lk_g112": {
+      "a": {
+        "dev": "ixpnetn",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsto",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: Netnod Stockholm Peering Fabric"
+      }
+    },
+    "lk_g113": {
+      "a": {
+        "dev": "ixpplix",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubwar",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: PLIX Warsaw Internet eXchange"
+      }
+    },
+    "lk_g114": {
+      "a": {
+        "dev": "ixpnyi",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubnyc",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: NYIIX New York Route Server"
+      }
+    },
+    "lk_g115": {
+      "a": {
+        "dev": "ixpkinx",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsel",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: KINX Seoul Peering Fabric"
+      }
+    },
+    "lk_g116": {
+      "a": {
+        "dev": "ixpsaob",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsao",
+        "port": 2
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "IXP Peering Port: IX.br Sao Paulo Peering Fabric"
+      }
+    },
+    "lk_g117": {
+      "a": {
+        "dev": "clddns1",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtas",
+        "port": 11
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Cloudflare 1.1.1.1 Anycast POP"
+      }
+    },
+    "lk_g118": {
+      "a": {
+        "dev": "clddns2",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 18
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Google 8.8.8.8 Anycast POP"
+      }
+    },
+    "lk_g119": {
+      "a": {
+        "dev": "clddns3",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubash",
+        "port": 7
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Quad9 9.9.9.9 Anycast POP"
+      }
+    },
+    "lk_g120": {
+      "a": {
+        "dev": "clddns4",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtyo",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: OpenDNS 208.67.222.222 Anycast"
+      }
+    },
+    "lk_g121": {
+      "a": {
+        "dev": "cldaws1",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubash",
+        "port": 8
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: AWS us-east-1 (N. Virginia)"
+      }
+    },
+    "lk_g122": {
+      "a": {
+        "dev": "cldaws2",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 19
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: AWS eu-central-1 (Frankfurt)"
+      }
+    },
+    "lk_g123": {
+      "a": {
+        "dev": "cldaws3",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsin",
+        "port": 9
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: AWS ap-southeast-1 (Singapore)"
+      }
+    },
+    "lk_g124": {
+      "a": {
+        "dev": "cldaws4",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtyo",
+        "port": 6
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: AWS ap-northeast-1 (Tokyo)"
+      }
+    },
+    "lk_g125": {
+      "a": {
+        "dev": "cldgcp1",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 20
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: GCP europe-west3 (Frankfurt)"
+      }
+    },
+    "lk_g126": {
+      "a": {
+        "dev": "cldgcp2",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubchi",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: GCP us-central1 (Iowa/Chicago)"
+      }
+    },
+    "lk_g127": {
+      "a": {
+        "dev": "cldgcp3",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubbom",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: GCP asia-south1 (Mumbai)"
+      }
+    },
+    "lk_g128": {
+      "a": {
+        "dev": "cldms1",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubash",
+        "port": 9
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Azure East US (Virginia)"
+      }
+    },
+    "lk_g129": {
+      "a": {
+        "dev": "cldms2",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubams",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Azure West Europe (Amsterdam)"
+      }
+    },
+    "lk_g130": {
+      "a": {
+        "dev": "cldms3",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtas",
+        "port": 12
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Azure Central Asia Cloud Hub"
+      }
+    },
+    "lk_g131": {
+      "a": {
+        "dev": "cldmeta1",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsto",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Meta Lulea Hyperscale DC"
+      }
+    },
+    "lk_g132": {
+      "a": {
+        "dev": "cldmeta2",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubchi",
+        "port": 5
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Meta Altoona Hyperscale DC"
+      }
+    },
+    "lk_g133": {
+      "a": {
+        "dev": "cldaka1",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtas",
+        "port": 13
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Akamai Edge Node Tashkent"
+      }
+    },
+    "lk_g134": {
+      "a": {
+        "dev": "cldaka2",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubfra",
+        "port": 21
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Akamai Edge Node Frankfurt"
+      }
+    },
+    "lk_g135": {
+      "a": {
+        "dev": "cldaka3",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubnyc",
+        "port": 6
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Akamai Edge Node New York"
+      }
+    },
+    "lk_g136": {
+      "a": {
+        "dev": "cldaka4",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtyo",
+        "port": 7
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Akamai Edge Node Tokyo"
+      }
+    },
+    "lk_g137": {
+      "a": {
+        "dev": "cldyan1",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubmos",
+        "port": 7
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Yandex Cloud Sasovo/Moscow DC"
+      }
+    },
+    "lk_g138": {
+      "a": {
+        "dev": "cldyan2",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubtas",
+        "port": 14
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Yandex Cloud Central Asia DC"
+      }
+    },
+    "lk_g139": {
+      "a": {
+        "dev": "cldali1",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsha",
+        "port": 4
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Alibaba Cloud Shanghai DC"
+      }
+    },
+    "lk_g140": {
+      "a": {
+        "dev": "cldali2",
+        "port": 1
+      },
+      "b": {
+        "dev": "hubsin",
+        "port": 10
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 5000,
+        "medium": "wire",
+        "capacity_gbps": 100,
+        "label": "Datacenter Cross-Connect: Alibaba Cloud Singapore DC"
+      }
+    }
+  },
+  "p4_programs": {},
+  "controllers": {},
+  "scenarios": {}
+}
