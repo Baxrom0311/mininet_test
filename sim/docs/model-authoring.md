@@ -108,17 +108,81 @@ opaque `Value` compound (`sim/modules/model/include/netlab/model/model.hpp:118`)
 written by this build stays readable by an older one until `fsm_version` is raised, and the codec
 already refuses a version it does not know **by name** rather than by crashing.
 
-### 3.2 The generator
+### 3.2 The generator — BUILT
 
-From (FSM + blocks) emit one C++ translation unit: a class deriving from `process::Process`, the
-state variables as members, the function block as member functions, one method per state entry and
-exit, one `bool` method per transition condition, and a `bind(Bindings&)` that registers each under
-the name the FSM uses. The user's code is placed inside those method bodies behind `#line`
-directives, so a compiler diagnostic names **the user's own line in the user's own block**, not a
-line of generated scaffolding.
+`netlab::process::generate(const FsmDef&, const GenOptions&)` in
+`sim/modules/process/{include/netlab/process/generate.hpp, src/generate.cpp}`.
 
-The generator is a pure function from model to text, which means it is testable without a compiler:
-given a model, assert the emitted unit. That is how it will be tested.
+From (FSM + blocks) it emits one C++ translation unit: the header block at file scope, a class
+deriving from `process::Process`, the state and temporary variables as members, the function block
+as member functions, one method per state entry and exit that has a body, one `bool` method per
+transition condition and one `void` per transition executive, `diagnostic()` and `terminate()`, a
+`table()` that rebuilds the `FsmDef`, a `bind(Binder&)` registering each method under the name the
+table carries, and an `extern "C"` entry point that registers the model under the author's own name.
+
+Four things it does on purpose:
+
+- **A method is emitted only where there is a body.** An empty one would be dead code in the
+  artefact, bound to nothing and called by nothing.
+- **The table names the generated method where the author wrote code, and keeps the model's own
+  name where they did not.** A model that binds its own hand-written C++ still works; the generator
+  does not invent a name that no method answers to.
+- **`#line` around every author block, both ways, and named per BLOCK.** Opening it points the
+  compiler at the author's own line; closing it hands our own file back, without which every
+  diagnostic *after* a block would be reported against the author's file at a line it does not
+  have. The file name it gives is `<origin>/<owner>.<kind>` — `my_mac.nlm/idle.enter`,
+  `my_mac.nlm/tr_again.cond`, `my_mac.nlm/function` — and **not** the model's name, because every
+  block opens at line 1: with one shared name, a diagnostic reported at line 1 could not be
+  attributed to any of them. `LineMap` cannot settle it either, since it is keyed on the
+  *generated* line number and the directive is exactly what stops the compiler reporting those.
+  So the two lookups are for the two cases, and both exist: `by_tag` when the directives are on,
+  `at` / `author_line` when they are off.
+- **It is a pure function.** Nothing in it opens a file, runs a compiler or reads a clock. That is
+  what lets the tests assert the emitted text on a machine with no toolchain, and
+  `test_generate.cpp` asserts the purity itself: the same model twice gives the same bytes.
+
+It refuses these structural things and nothing else: a model with no name, a name with no character
+that can appear in an identifier, two names that generate one method (**both** are named in the
+message), a state with no name, a transition that carries code but has no name to call its method
+after, and two names that are simply the same. The identifier a name becomes also avoids the three
+words the generator itself emits into those scopes — a model called `diagnostic`, `terminate` or
+`process` would collide with a method or with the namespace alias beside it — while the **registry
+key stays the author's own name**; only the class is renamed. It does **not** check that the
+author's code is valid C++ — that is the compiler's
+job, and doing it here would mean writing a second C++ front end that disagrees with the first.
+
+**Two deviations, recorded rather than hidden:**
+
+1. State variables and temporary variables are both emitted as members, so a temporary survives an
+   invocation when the model says it should not. Making it so needs a reset the process calls on
+   entry, which belongs to 3.3 because only there is there a process to call it.
+2. `diagnostic()` and `terminate()` are emitted as ordinary methods. `process::Process` has no
+   virtual for either, so nothing calls them yet; 3.3 is where they get wired.
+
+**Verified** on this machine, Debug with ASan and UBSan: 17 cases in
+`sim/modules/process/tests/test_generate.cpp`, and the suite passing at 87 cases / 3897 assertions.
+Separately and by hand — not as a test, because it needs a toolchain — the unit emitted for a model
+with something in all six blocks was compiled by GCC 15.2.0 against the real headers with
+`-Wall -Wextra -Werror`, to confirm that the text is not merely as expected but is C++. It compiles
+clean.
+
+The `#line` claim was then checked the only way it can be: by breaking the author's code on
+purpose. A syntax error introduced into one transition's condition block was reported by the
+compiler as
+
+```
+my_mac.nlm/tr_again.cond: In member function 'bool …::tr_tr_again_cond()':
+my_mac.nlm/tr_again.cond:1:16: error: expected primary-expression before ';' token
+```
+
+and a second error, put in a *state's* enter block instead, as
+
+```
+my_mac.nlm/idle.enter:1:3: error: 'seen$' was not declared in this scope; did you mean 'seen'?
+```
+
+— which block, which line of it, which column. That is the whole of the input 3.4 needs, and it
+exists today rather than being hoped for.
 
 ### 3.3 Compile and load
 
