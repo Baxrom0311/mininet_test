@@ -302,7 +302,10 @@ TEST_CASE("every gesture either editor offers is one undo entry that puts the mo
              connect_drag(diagram->viewport(), f.pixel_of("gen"), f.pixel_of("drain"), 10);
          }},
         {"move a module by dragging it",
-         [&] { drag(diagram->viewport(), f.pixel_of("queue"), f.pixel_of("queue") + QPoint(60, 40), 10); }},
+         [&] {
+             drag(diagram->viewport(), f.pixel_of("queue"),
+                  f.pixel_of("queue") + QPoint(60, 40), 10);
+         }},
         {"arrange the node model automatically",
          [&] { ne->action_arrange()->trigger(); }},
         {"disconnect a connection in the middle of the list",

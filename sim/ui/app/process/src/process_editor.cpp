@@ -751,7 +751,8 @@ void ProcessEditor::on_move(const QString& state, double x, double y, bool conti
     // `submit_coalescing`, which is what makes a whole drag ONE undo entry - and, here, one
     // previous state table kept rather than one per mouse event. The view is what knows which
     // this is, because only the view knows where the gesture began.
-    const EditError e = continuing ? submit_coalescing(std::move(command)) : submit(std::move(command));
+    const EditError e =
+        continuing ? submit_coalescing(std::move(command)) : submit(std::move(command));
     last_error_ = e;
     if (e == EditError::Ok || e == EditError::NothingToDo) return;
     // The drag ends rather than reporting the same refusal on every mouse event after it.

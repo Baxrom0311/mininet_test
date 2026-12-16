@@ -591,7 +591,8 @@ TEST_CASE("one step of a state drag is one edit and not several", "[process][rev
     press(f.sheet(), at);
     move_to(f.sheet(), at + QPoint(12, 0));  // the first step, which opens the entry
     int k = 0;
-    const double step = median_ms(5, [&f, at, &k] { move_to(f.sheet(), at + QPoint(14 + ++k, 3)); });
+    const double step =
+        median_ms(5, [&f, at, &k] { move_to(f.sheet(), at + QPoint(14 + ++k, 3)); });
     release(f.sheet(), at + QPoint(30, 3));
 
     std::printf("\n[process review, %s] a 201-state machine, dragging the hub:"

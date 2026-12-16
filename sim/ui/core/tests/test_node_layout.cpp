@@ -753,9 +753,15 @@ TEST_CASE("a two-hundred-module node model is readable once it is arranged", "[n
     for (int i = 0; i < kPorts; ++i) {
         const double row = static_cast<double>(i) * 60.0;
         for (model::Module& mod : m.node_models[0].modules) {
-            if (mod.name == "rx_" + std::to_string(i)) { mod.x = -400.0; mod.y = row; mod.has_position = true; }
-            if (mod.name == "tx_" + std::to_string(i)) { mod.x = 400.0; mod.y = row; mod.has_position = true; }
-            if (mod.name == "q_" + std::to_string(i)) { mod.x = 0.0; mod.y = row; mod.has_position = true; }
+            const auto place = [&mod, row](const std::string& want, double x) {
+                if (mod.name != want) return;
+                mod.x = x;
+                mod.y = row;
+                mod.has_position = true;
+            };
+            place("rx_" + std::to_string(i), -400.0);
+            place("tx_" + std::to_string(i), 400.0);
+            place("q_" + std::to_string(i), 0.0);
         }
     }
     for (model::Module& mod : m.node_models[0].modules) {

@@ -342,5 +342,6 @@ TEST_CASE("a process model with no machine at all keeps its empty state table") 
     auto doc = ui::Document::open(path);
     REQUIRE(doc.has_value());
     CHECK(doc->arranged_on_open() == 3);  // the modules only
-    CHECK(doc->model().process_models.front().state_table == one_node_model().process_models.front().state_table);
+    CHECK(doc->model().process_models.front().state_table ==
+          one_node_model().process_models.front().state_table);
 }
