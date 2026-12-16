@@ -256,11 +256,24 @@ case notes **section 11** has the before-and-after.
 
 The collision counts went from -85 % to -2 %, the attempts per frame to -0.1 % and -1.0 %, the
 light-load frame delay from the case's one `inconclusive` to a pass, and no band, seed, window,
-reduction or reference file moved. **One residual is open**: the loaded-point frame delay is
-4.03982 ms against 4.5054 ms, 10.3 % low - we now collide at the reference's rate and still deliver
-a frame sooner, so what differs is how long a frame WAITS. Three candidates are ranked in case
-notes section 11, and `Ethcoax.Deference Time (sec)` is the statistic that would separate them;
-adding it to the case is the next piece of work.
+reduction or reference file moved. **One residual is open**: the loaded-point frame delay is about
+a tenth low - we now collide at the reference's rate and still deliver a frame sooner, so what
+differs is how long a frame WAITS. Three candidates are ranked in case notes section 11, and
+`Ethcoax.Deference Time (sec)` is the statistic that would separate them; adding it to the case is
+the next piece of work.
+
+**The deference model's own shape was tried against that residual on 2026-12-17 and did not close
+it.** `eth_defer_v2` had two states where the reference's has seven, and it could not see the MAC's
+frame-waiting wire, so its release at the end of an interframe gap was unconditional where the
+reference's is a decision; it now has the seven states, both wires, the reference's meaning for
+`Ethcoax.Frame Waiting` and the reference's running-total `Ethcoax.Deference Time (sec)` (section 2
+of `sim/docs/ethernet.md`, "The coax deference process"). The loaded delay read -12.13 % against
+-10.33 %, which at twenty seeds the case cannot distinguish from no change at all (the two 95 %
+confidence intervals each contain the other's point estimate), and the summary moved from
+`6 pass, 0 fail, 4 inconclusive` to `4 pass, 0 fail, 6 inconclusive` because two light-point lines
+slipped inside their bands when a new statistic wire shifted same-time event ordering. **So the
+next step on that residual is NOT another model change: it is more seeds, or a statistic that is
+not the delay** - case notes section 13 has both measurements and the argument.
 
 Two ctest gates, and the second one is a gate on that disagreement:
 - `netlab_validate_suite` runs the ten agreeing cases over their full seed lists with
@@ -268,7 +281,8 @@ Two ctest gates, and the second one is a gate on that disagreement:
   on 2026-12-12 and took `ptp-link-throughput-delay` from 7 statistics to 9). The cases are NAMED on the
   command line so that none can join or leave the gate silently. MEASURED: 572 s alone.
 - `netlab_validate_case_eth_coax_collisions` runs the loaded coax case and asserts its exact
-  summary line - `6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error` - through
+  summary line - `4 pass, 0 fail, 6 inconclusive, 0 without reference, 0 error` since 2026-12-17,
+  `6 pass, 0 fail, 4 inconclusive` before it - through
   `PASS_REGULAR_EXPRESSION`, so any movement in either direction fails the test until someone
   updates the line with the case notes. It stays out of the suite gate while any comparison is
   unresolved: `run` exits 2 on an inconclusive verdict. MEASURED: 768 s alone before the E-V6 fix;
@@ -337,10 +351,13 @@ outside the repo (GPL), only numbers come in.
    the second part is not, and at the gap's expiry transmission begins independent of carrier
    sense. The collision count went from 85 % low to 2.05 % and 1.90 % low, and the case from
    4 pass / 5 fail / 1 inconclusive to **6 pass / 0 fail / 4 inconclusive**. What is left is the
-   loaded-point frame delay, 10.3 % low and inside its band: we now collide at the reference's
-   rate, so what differs is how long a frame WAITS, not how often it fails. The statistic that
-   separates the three candidates is still `Ethcoax.Deference Time (sec)`, which both sides
-   register.
+   loaded-point frame delay, about a tenth low and inside its band: we now collide at the
+   reference's rate, so what differs is how long a frame WAITS, not how often it fails. The
+   statistic that separates the three candidates is still `Ethcoax.Deference Time (sec)`, which
+   both sides register and which our deference process now writes the way the reference writes it.
+   **Taking the deference model to the reference's seven states (2026-12-17) did not close this**,
+   and the case at twenty seeds cannot tell that attempt's result from no change - see the
+   paragraph above.
 2. **Every case now has a reference scenario.** The three that were open closed on 2026-12-10
    and -11, and each left something behind that the next scenario builder needs:
    - `ptp-link-throughput-delay` settled the naming question for link statistics: a duplex

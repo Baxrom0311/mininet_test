@@ -402,10 +402,12 @@ struct BusProbe {
     std::vector<double> collisions;  // per station, number of Collision Count samples
     std::vector<double> frames;      // per station, frames handed to the MAC
     std::vector<double> attempts;    // per station, mean attempts per transmitted frame
-    // Per station, the length of every completed deference interval. The deference process writes
-    // one sample per interval, so this says how long a station waited each time it found the
-    // medium busy - which is how the audit below tells "never sensed the carrier" apart from
-    // "sensed it again at the instant its own deference expired".
+    // Per station, the length of every completed deference interval. `Ethcoax.Deference Time
+    // (sec)` is a RUNNING TOTAL on both sides - one sample each time deference is lowered, each
+    // one the sum of every interval so far - so the intervals are its successive differences.
+    // They say how long a station waited each time it found the medium busy, which is how the
+    // audit below tells "never sensed the carrier" apart from "sensed it again at the instant its
+    // own deference expired".
     std::vector<std::vector<double>> deference_s;
 };
 
@@ -453,8 +455,13 @@ BusProbe run_forced_bus(const std::vector<double>& offsets, double interval_s, d
         out.attempts.push_back(att == nullptr || att->empty() ? 0.0 : sum / static_cast<double>(att->size()));
         const auto* def = net.local_stat(st[static_cast<std::size_t>(i)].defer, "Ethcoax.Deference Time (sec)");
         std::vector<double> intervals;
-        if (def != nullptr)
-            for (const auto& s : *def) intervals.push_back(s.value);
+        if (def != nullptr) {
+            double prev = 0.0;
+            for (const auto& s : *def) {
+                intervals.push_back(s.value - prev);
+                prev = s.value;
+            }
+        }
         out.deference_s.push_back(std::move(intervals));
     }
     return out;
@@ -648,3 +655,4 @@ TEST_CASE("a deferring station is released one interframe gap after its own tap 
     // And the collision the release produces is recorded.
     CHECK(p.collisions[2] > 0.5 * p.frames[2]);
 }
+

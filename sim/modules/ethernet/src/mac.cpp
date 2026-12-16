@@ -78,7 +78,7 @@ const FsmDef& EthernetMac::table() {
             {"TX_ABORT", "FRM_END", "EXCESS_OR_LATE_COL", "", "tr_13"},
             {"TX_ABORT", "BACKOFF", "default", "SET_ENTRY", "tr_14"},
             {"BACKOFF", "TX_START", "BACKOFF_END_DEF_OFF", "", "tr_15"},
-            {"BACKOFF", "DEF_WAIT", "BACKOFF_END_DEF_ON", "", "tr_16"},
+            {"BACKOFF", "DEF_WAIT", "BACKOFF_END_DEF_ON", "SET_FRM_WAIT", "tr_16"},
             {"BACKOFF", "BACKOFF", "default", "SET_REENTRY", "tr_17"},
             {"FRM_END", "TX_WAIT", "QUEUE_EMPTY", "", "tr_18"},
             {"FRM_END", "FRM_START", "default", "", "tr_19"},
@@ -132,6 +132,9 @@ void EthernetMac::bind(Binder& b) {
     b.exec("fdx_exit", &EthernetMac::fdx_exit);
     b.exec("SET_ENTRY", [this] { reentry_ = 0; });
     b.exec("SET_REENTRY", [this] { reentry_ = 1; });
+    // A backoff that ends with the medium busy: the frame is waiting again while the station
+    // defers, so the deference process knows it must release this station at the end of the gap.
+    b.exec("SET_FRM_WAIT", [this] { write_frame_waiting(true); });
 
     b.cond("INIT_DONE", [this] { return intrpt().type == IntrptType::Self && !c_unconnected(); });
     b.cond("INIT_DONE_UNCONNECTED", [this] { return intrpt().type == IntrptType::Self && c_unconnected(); });
@@ -716,13 +719,23 @@ void EthernetMac::accept_from_llc() {
         log("queue insertion failed: frame dropped");
         write_load_falling_edge();
     }
-    write_frame_waiting();
 }
 
-// `Ethcoax.Frame Waiting`: 1 while the transmission queue holds a frame, 0 when it runs empty.
-void EthernetMac::write_frame_waiting() {
+// `Ethcoax.Frame Waiting`: the output statistic the deference process takes on its instat 0. It
+// is 1 while this MAC holds a frame it may start transmitting - one it has taken off the queue
+// and not yet put on the wire, or one whose backoff has just run out and which has not been
+// retransmitted yet - and 0 otherwise.
+//
+// It is NOT "the queue is not empty", which is what this model used to publish and nothing read.
+// The difference matters now that the deference process reads it: deference is released at the
+// end of an interframe gap only for a station that has a frame in hand at that instant, and a
+// frame sitting in the queue behind one that is being transmitted is not in hand. The three
+// places it changes are the three the reference changes it in: FRM_START takes a frame off the
+// queue, TX_START puts it on the wire, and a backoff that ends with the medium busy puts the
+// frame back in hand while the station goes on deferring.
+void EthernetMac::write_frame_waiting(bool waiting) {
     if (medium_ != MediumKind::Bus) return;
-    (void)op_stat_write(frame_waiting_, op_subq_empty(0).value_or(true) ? 0.0 : 1.0);
+    (void)op_stat_write(frame_waiting_, waiting ? 1.0 : 0.0);
 }
 
 void EthernetMac::fdx_send(packet::Packet pk) {
@@ -812,7 +825,7 @@ void EthernetMac::frm_start_enter() {
     current_frame_ = std::move(*pk);
     attempts_ = 0;
     tx_comp_status_ = kStatusOk;
-    write_frame_waiting();
+    write_frame_waiting(true);
 }
 
 void EthernetMac::def_wait_enter() {
@@ -827,6 +840,8 @@ void EthernetMac::tx_start_enter() {
     auto copy = op_pk_copy(*current_frame_);
     if (!copy) return;
     ++attempts_;
+    // The frame is no longer waiting: it is going on the wire now.
+    write_frame_waiting(false);
     frame_start_time_ = op_sim_time().value_or(SimTime{});
     const bool bursting = svars_ && svars_->burst == BurstStatus::On;
     if (bit_rate_ == kRate1G && !bursting && copy->size_bits() < kGigabitMinFrameSize)

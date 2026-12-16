@@ -167,12 +167,12 @@ TEST_CASE("the coax MAC publishes exactly the Ethcoax statistic set", "[bus][sta
     for (const char* name : {"Ethcoax.Burst ON/OFF", "Ethcoax.Burst Duration (sec)",
                              "Ethcoax.Burst Size (packets)", "Ethernet.Load (packets)"})
         CHECK(b.s.n().local_stat(b.st[0].mac, name) == nullptr);
-    // `Frame Waiting` rises when a frame is queued and falls when the queue runs empty.
+    // `Frame Waiting` rises when a frame comes off the queue and is therefore in hand, and falls
+    // when it goes on the wire: one pair per frame, not one write per queue change.
     const auto waiting = stat(b.s.n(), b.st[0].mac, "Ethcoax.Frame Waiting");
     REQUIRE(waiting.size() >= 3);
     CHECK(waiting.front().value == 0.0);
     CHECK(waiting.back().value == 0.0);
-    // One write per queue change (three insertions and the dequeues between them).
     CHECK(stat_count(b.s.n(), b.st[0].mac, "Ethcoax.Frame Waiting", 1.0) >= 3);
     CHECK(stat_count(b.s.n(), b.st[0].mac, "Ethcoax.Frame Waiting", 0.0) >= 1);
 }

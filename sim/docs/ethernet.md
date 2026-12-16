@@ -60,6 +60,114 @@ The bus medium is one process per segment. A tap hands it a frame at the start o
 transmission; the medium derives, for every tap, the carrier-sense and collision statistics at
 `|offset_i - offset_j|` and delivers the frame to the taps that heard it without an overlap.
 
+### The coax deference process (`eth_defer_v2`)
+
+It carries no packets. Its whole interface is three statistic wires and one recorded statistic,
+and `EthBuilder::add_coax_station` is what wires them:
+
+| wire | direction | carries |
+|---|---|---|
+| instat 0 | MAC -> defer | `Ethcoax.Frame Waiting`: 1 while the MAC holds a frame it may start transmitting |
+| instat 1 | medium -> defer | the per-tap carrier sense, `bus receiver.busy <tap>` |
+| outstat 0 | defer -> MAC | `deference`, the level the MAC reads: 1 = do not start a transmission |
+| - | recorded only | `Ethcoax.Deference Time (sec)`, the running total of this station's deference |
+
+**Seven states**, three of them forced (they run and leave within one invocation) and four of them
+blocking on a statistic interrupt. Deference is raised when the medium goes busy with nothing of
+ours waiting, and lowered one interframe gap after it goes idle again:
+
+| state | forced | what it does |
+|---|---|---|
+| `INIT` | yes | read the attributes, register the two statistics, zero the timers. Writes nothing |
+| `DEF_OFF` | yes | deference may go off: bank the interval that ended and write 0 |
+| `FRM_WAIT` | no | a frame is waiting on a free medium, deference off: wait |
+| `BSY_WAIT` | no | nothing waiting on a free medium: wait for the medium to go busy |
+| `DEF_ON` | yes | the medium is busy: write 1 and stamp the start of the interval |
+| `FREE_WAIT` | no | deferring: wait for the medium to go idle |
+| `SPACING` | no | time one interframe gap, then decide again in `DEF_OFF` |
+
+**Fourteen transitions.** Thirteen of them are the reference's, two of those thirteen read
+differently from it, and the fourteenth is ours. Evaluation order is declaration order and
+`default` is always tried last. `CHANNEL BUSY` and `FRAME WAITING` are the two wire *levels*,
+sampled by the exit executive of the state being left; `BUSY HIGH`/`BUSY LOW` and
+`FRAME WAITING LOW` additionally require the interrupt to have come over that wire:
+
+| # | from -> to | condition | note |
+|---|---|---|---|
+| tr_0 | `INIT` -> `DEF_OFF` | unconditional | |
+| tr_1 | `DEF_OFF` -> `FRM_WAIT` | `FRAME WAITING && !CHANNEL BUSY` | **ours**: the reference tests `FRAME WAITING` alone |
+| tr_2 | `DEF_OFF` -> `BSY_WAIT` | `!FRAME WAITING && !CHANNEL BUSY` | |
+| tr_3 | `DEF_OFF` -> `DEF_ON` | default | |
+| tr_4 | `FRM_WAIT` -> `BSY_WAIT` | `FRAME WAITING LOW && !CHANNEL BUSY` | |
+| tr_5 | `FRM_WAIT` -> `DEF_ON` | `!(interrupt on instat 0) && CHANNEL BUSY` | **ours**: the reference tests `!FRAME WAITING LOW` |
+| tr_6 | `FRM_WAIT` -> `FRM_WAIT` | default | |
+| tr_7 | `BSY_WAIT` -> `DEF_ON` | `BUSY HIGH` | |
+| tr_8 | `BSY_WAIT` -> `BSY_WAIT` | default | |
+| tr_9 | `DEF_ON` -> `FREE_WAIT` | unconditional | |
+| tr_10 | `FREE_WAIT` -> `SPACING` | `BUSY LOW`, arming the gap | |
+| tr_11 | `FREE_WAIT` -> `FREE_WAIT` | default | |
+| tr_12 | `SPACING` -> `DEF_OFF` | the gap's own self interrupt | |
+| tr_13 | `SPACING` -> `SPACING` | default | **ours**, and it has no counterpart |
+
+The release at the end of a gap is the point of the whole shape, and it is a **disjunction**:
+`DEF_OFF` writes 0 when a frame is waiting **or** the medium is free. A station holding a frame is
+therefore released even into a live carrier, which is what IEEE 802.3 clause 4.2.3.2.1 a) requires
+("transmission is initiated independent of the value of carrierSense") and what issue **E-V6**
+below is about; a station holding nothing is not released at all and tr_3 takes it straight back to
+`DEF_ON`. The two-state machine this replaced could not tell the two apart, because nothing wired
+the MAC's frame-waiting statistic to it, and released both.
+
+**The three differences, and why each one is there.** All three come from the same place - our
+kernel's statistic wires are not the reference's - and none of them is a choice about Ethernet:
+
+* **tr_1 and tr_3.** Our medium publishes carrier sense as a 0/1 level: 1 while anything at all is
+  audible at the tap. The reference's is a count of the receptions overlapping there, so its
+  deference process gets an edge whenever another station joins or leaves an ongoing
+  transmission and ours gets none. A station released under tr_1 into a live carrier would
+  therefore keep a deference level of 0 for the rest of that busy period, and its BACKOFF would
+  expire later in the same period reading the medium as free - which 802.3 clause 4.2.3.2.1
+  forbids. So tr_1 is taken only when the medium is actually free, and a release with the medium
+  busy falls through to tr_3, which raises the level again at the same instant. The 0 is written
+  first and it is what the MAC acts on, so this cannot take the transmission away from it. This is
+  "latent defect 1" of issue E-V6, in the machine that replaced the one it was found in.
+* **tr_5.** The reference enables only the falling edge on the frame-waiting wire, so a rising
+  edge never reaches it and `!FRAME WAITING LOW` can only be about carrier sense. Our kernel
+  updates an input statistic's level when an interrupt is delivered over the wire rather than when
+  the source writes it, so a wire with the rising edge switched off would never show a 1 at all;
+  the wire carries both edges and tr_5 ignores the rising one instead, which leaves exactly the
+  reference's set of transitions live.
+* **tr_13.** The reference switches both statistic wires off for the whole of `SPACING` and on
+  again on the way out, so nothing but the gap's own interrupt can happen there. In our kernel a
+  disabled statistic interrupt is dropped *before* the level behind it is updated, and `DEF_OFF`
+  is about to read exactly those levels, so switching them off would leave it reading the medium as
+  it was one edge ago. We deliver and ignore instead, which leaves the levels true and the state
+  machine unmoved.
+
+**Two more things the reference's shape decides, and we follow it in both.** It has **no
+begin-simulation interrupt**, and needs none: `INIT` and `DEF_OFF` are both forced and `DEF_OFF`
+decides on the two levels rather than on the edge that woke it, so the first invocation - whichever
+statistic interrupt it is - initialises the model and is acted on correctly in the same breath.
+And `Ethcoax.Deference Time (sec)` is a **running total**, one sample each time deference is
+lowered, each one the sum of every interval so far; the intervals are its successive differences.
+Two quirks of that accounting are reproduced rather than tidied, because a statistic is only worth
+comparing with the reference's if it is computed the way the reference computes it: the interval
+clock starts at zero, so a first `DEF_OFF` that lowers deference banks the whole span since
+`t = 0`; and an interval that `DEF_ON` re-stamps without a `DEF_OFF` in between is dropped from the
+total rather than added to it.
+
+**`interframe spacing part1`** (bit times, 0 .. 64, default 0) is ours and has no counterpart:
+802.3 clause 4.2.7.2 makes Part 1 of the gap a parameter and the reference's behaviour is Part 1 =
+0, the whole gap non-deferring. At the default `SPACING` ignores carrier sense completely; a
+positive value makes it defer to a carrier arriving in the first Part 1 of the gap - the pending
+release is dropped and the gap is timed again from the instant the medium next goes idle - which is
+tr_13's other job.
+
+**`Ethcoax.Frame Waiting`** means what the reference means by it, which is *not* "the transmission
+queue is not empty": it is 1 while the MAC holds a frame it may start transmitting - one taken off
+the queue and not yet put on the wire, or one whose backoff has run out and which has not been
+retransmitted yet. `FRM_START` raises it, `TX_START` lowers it, and the `BACKOFF` -> `DEF_WAIT`
+transition raises it again, which are the three places the reference changes it.
+
 ## 3. Statistics
 
 Registered with the names and the write sequences of spec sections 5.3, 6.3, 10.6 and 11.6:
@@ -1000,7 +1108,7 @@ taps every carrier that can reach a station at a decisive instant reaches it at 
 gap, never inside Part 1, so the parameter is unobservable here. It is still a parameter, because
 the standard says it is one and because a scenario with a different topology could see it.
 
-#### What is still open: the loaded frame delay, 10.3 % low
+#### What is still open: the loaded frame delay, about a tenth low
 
 Four comparisons now read `inconclusive` - neither equivalence nor a difference established at
 twenty seeds. Three of them are thin: the two collision counts are 2.05 % and 1.90 % low against
@@ -1028,6 +1136,51 @@ long a frame waits**, not in how often it collides. The candidates, in the order
 `Ethcoax.Deference Time (sec)` is the statistic that would separate the first from the second, and
 both sides register it; adding it to the case is the next thing to do, and it is what section 10.7
 of the case notes already asked for before any of this was fixed.
+
+#### The deference model was taken to the reference's seven states, and the residual did NOT close (2026-12-17)
+
+The deference process was the leading suspect for the residual above, and it was two states where
+the reference's is seven: the model could not see the MAC's frame-waiting wire at all, so its
+release at the end of an interframe gap was unconditional where the reference's is a decision. It
+now has the reference's seven states and both of its input wires ("The coax deference process" in
+section 2 has the whole machine, the three differences that remain and why each is there), the
+MAC's `Ethcoax.Frame Waiting` means what the reference means by it, and
+`Ethcoax.Deference Time (sec)` is a running total as the reference's is.
+
+**That did not close the gap.** `netlab-validate run eth-coax-collisions`, the same 20 seeds, the
+same window and the same reference file, development build (GCC 15, Debug, ASan+UBSan):
+
+| quantity (probed station) | offered load | reference | two states | seven states | band |
+|---|---|---|---|---|---|
+| collisions in the window | 29.7 % | 220.75 | 217.2 (-1.61 %) | 209.75 (-4.98 %) | 7.63 % |
+| collisions in the window | 69.2 % | 3752.75 | 3682.5 (-1.87 %) | 3651.45 (-2.70 %) | 3.25 % |
+| transmission attempts per frame | 29.7 % | 1.14691 | 1.14564 (-0.11 %) | 1.14056 (-0.55 %) | 0.945 % |
+| transmission attempts per frame | 69.2 % | 2.08218 | 2.06112 (-1.01 %) | 2.05939 (-1.09 %) | 1.30 % |
+| mean frame delay | 29.7 % | 1.00551 ms | 1.00870 ms (+0.32 %) | 1.00425 ms (-0.13 %) | 1.28 % |
+| **mean frame delay** | **69.2 %** | **4.5054 ms** | **4.03982 ms (-10.33 %)** | **3.95900 ms (-12.13 %)** | **10.69 %** |
+
+`summary: 6 pass, 0 fail, 4 inconclusive` became `summary: 4 pass, 0 fail, 6 inconclusive`, and the
+ctest gate's pinned line moved with it.
+
+**The right reading of -12.13 % against -10.33 % is "unchanged", not "worse".** At twenty seeds our
+loaded delay has a standard deviation of 0.71 to 1.01 ms on a mean near 4 ms, so the standard error
+of the mean is about 5 % and the two 95 % confidence intervals - [3.706, 4.373] ms and
+[3.486, 4.432] ms - each contain the other's point estimate. The case cannot separate a
+1.8-percentage-point move from zero, which is itself a finding: all three candidates listed above
+are of that size, so **this case at twenty seeds cannot test them one at a time**, and the next
+step is more seeds or a statistic that is not the delay. `Ethcoax.Deference Time (sec)` is now
+computed the way the reference computes it, which is what adding it to the case needed.
+
+**Two light-point lines slipped from `pass` to `inconclusive` and no behaviour was lost.** Both
+stay inside their bands (-1.77 % of 2.98 %, -0.55 % of 0.945 %) and both are at the light point,
+where a per-second rate series holds about 25 samples in the window and one sample crossing the
+window edge is worth about 4 %. The cause is not deference: the new statistic wire puts events in
+the queue that were not there before, every later event's sequence number shifts, and the event
+key breaks same-time ties on that sequence. Two checks say the model did not lose anything - a
+six-station segment at the loaded interval over six seeds offers and receives the same frames to
+within those still in flight at the cutoff (0 to 2 of about 4900, no stalls, no station reaching
+the 16-attempt limit), and the three `[isolation]` geometries still read 1.64 collisions per
+forced event. Section 13 of `sim/validation/cases/eth-coax-collisions.md` has both measurements.
 
 #### What the independent audit of the case changed (2026-12-10)
 

@@ -323,15 +323,68 @@ void BusMedium::idle_exit() {
 }
 
 // ---- eth_defer_v2 -----------------------------------------------------------------------------
+//
+// Seven states. Three of them are forced (they run and leave in the same invocation) and four
+// block waiting for a statistic interrupt:
+//
+//   INIT       F  read the attributes, register the two statistics, zero the timers
+//   DEF_OFF    F  deference may be lowered: write 0 and add the interval that just ended to the
+//                 running total. Entered from INIT and from the end of every interframe gap
+//   FRM_WAIT      a frame is waiting and deference is off; wait for the medium or for the frame
+//   BSY_WAIT      nothing is waiting and the medium is idle; wait for the medium to go busy
+//   DEF_ON     F  the medium went busy with nothing of ours waiting: write 1, stamp the interval
+//   FREE_WAIT     deferring; wait for the medium to go idle
+//   SPACING       time one interframe gap, then go back to DEF_OFF
+//
+// and fourteen transitions. Thirteen of them are the reference's, and two of those thirteen read
+// differently from it; the `eth_defer_v2` state table in sim/docs/ethernet.md has the whole
+// machine, both differences and why each is there. The fourteenth, tr_13, is SPACING's default self loop and is discussed where
+// SPACING is implemented below.
+//
+// What the shape buys, and why the two-state machine this replaces could not have it: the release
+// at the end of the gap is conditional. DEF_OFF lowers deference when a frame is waiting OR the
+// medium is idle, so a station that has a frame in hand when its gap runs out is released into
+// whatever carrier sense then says - IEEE 802.3 clause 4.2.3.2.1 a), "transmission is initiated
+// independent of the value of carrierSense" - while a station with nothing to send is not released
+// at all and goes straight back to DEF_ON. The old machine had no way to tell the two apart,
+// because it could not see the MAC's frame-waiting wire, and released both.
+//
+// Part 1 and Part 2 of the gap (clause 4.2.7.2) are the `interframe spacing part1` attribute. At
+// its default of 0 the whole gap is Part 2 and SPACING ignores carrier sense completely, which is
+// what the reference does; a positive value makes SPACING defer to a carrier arriving in the first
+// Part 1 of the gap and time the gap again from the instant the medium next goes idle.
 
 const FsmDef& DeferProcess::table() {
     static const FsmDef def = [] {
         FsmDef d;
         d.model = "eth_defer_v2";
-        d.initial = "init";
-        d.states = {{"init", true, "init", "", "register the deference statistic"},
-                    {"wait", false, "", "handle", "track the carrier and the interframe spacing"}};
-        d.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "", "", "tr_1"}};
+        d.initial = "INIT";
+        d.states = {
+            {"INIT", true, "init", "", "register the statistics and read the attributes"},
+            {"DEF_OFF", true, "def_off", "", "lower deference and bank the interval that ended"},
+            {"FRM_WAIT", false, "", "frm_wait", "a frame is waiting and the medium is free"},
+            {"BSY_WAIT", false, "", "bsy_wait", "nothing waiting and the medium is free"},
+            {"DEF_ON", true, "def_on", "", "raise deference and stamp the interval"},
+            {"FREE_WAIT", false, "", "free_wait", "deferring: wait for the medium to go idle"},
+            {"SPACING", false, "", "spacing_exit", "time one interframe gap"},
+        };
+        // Declaration order is evaluation order; `default` is always tried last.
+        d.transitions = {
+            {"INIT", "DEF_OFF", "", "", "tr_0"},
+            {"DEF_OFF", "FRM_WAIT", "FRAME_WAITING_AND_FREE", "", "tr_1"},
+            {"DEF_OFF", "BSY_WAIT", "FREE_AND_NOTHING_WAITING", "", "tr_2"},
+            {"DEF_OFF", "DEF_ON", "default", "", "tr_3"},
+            {"FRM_WAIT", "BSY_WAIT", "FRAME_WAITING_LOW_AND_FREE", "", "tr_4"},
+            {"FRM_WAIT", "DEF_ON", "BUSY_AND_NOT_FRAME_WAITING_EDGE", "", "tr_5"},
+            {"FRM_WAIT", "FRM_WAIT", "default", "", "tr_6"},
+            {"BSY_WAIT", "DEF_ON", "BUSY_HIGH", "", "tr_7"},
+            {"BSY_WAIT", "BSY_WAIT", "default", "", "tr_8"},
+            {"DEF_ON", "FREE_WAIT", "", "", "tr_9"},
+            {"FREE_WAIT", "SPACING", "BUSY_LOW", "START_SPACING", "tr_10"},
+            {"FREE_WAIT", "FREE_WAIT", "default", "", "tr_11"},
+            {"SPACING", "DEF_OFF", "SPACING_ELAPSED", "", "tr_12"},
+            {"SPACING", "SPACING", "default", "", "tr_13"},
+        };
         d.attributes = {
             {"data rate", process::AttrValue{kRate10M}, "bits/sec", "bus data rate", {}},
             // 802.3 clause 4.2.7.2 puts `interFrameSpacingPart1` in the range 0 .. 2/3 of the
@@ -339,8 +392,16 @@ const FsmDef& DeferProcess::table() {
             {"interframe spacing part1", process::AttrValue{static_cast<std::int64_t>(kIfsPart1Default)},
              "bit times", "802.3 interFrameSpacingPart1: the deferring part of the interframe gap", {}},
         };
-        d.intrpts.begsim = true;
-        d.doc = "Deference process of the coax MAC: deference goes off one IFS after the carrier.";
+        d.state_vars = {"double def_on_time, def_off_time, total_deference_time",
+                        "int frame_waiting, carrier_sense"};
+        // No begin-simulation interrupt, and none is needed: INIT and DEF_OFF are both forced and
+        // DEF_OFF decides on the two wire LEVELS rather than on the edge that woke it, so the
+        // process's first invocation - whichever statistic interrupt it is - initialises the model
+        // and is then acted on correctly in the same breath. The old two-state machine had to
+        // enable it, because its unforced `wait` state would otherwise have swallowed the first
+        // carrier edge (sim/docs/process.md section 2).
+        d.intrpts.begsim = false;
+        d.doc = "Deference process of the coax MAC: the deference variable and the deference time.";
         return d;
     }();
     return def;
@@ -348,7 +409,54 @@ const FsmDef& DeferProcess::table() {
 
 void DeferProcess::bind(Binder& b) {
     b.exec("init", &DeferProcess::init_enter);
-    b.exec("handle", &DeferProcess::wait_exit);
+    b.exec("def_off", &DeferProcess::def_off_enter);
+    b.exec("def_on", &DeferProcess::def_on_enter);
+    b.exec("START_SPACING", &DeferProcess::spacing_enter);
+    b.exec("spacing_exit", &DeferProcess::spacing_exit);
+    b.exec("frm_wait", &DeferProcess::frm_wait_exit);
+    b.exec("bsy_wait", &DeferProcess::bsy_wait_exit);
+    b.exec("free_wait", &DeferProcess::free_wait_exit);
+
+    b.cond("FRAME_WAITING_AND_FREE", &DeferProcess::c_waiting_and_idle);
+    b.cond("FREE_AND_NOTHING_WAITING", &DeferProcess::c_idle_and_nothing_waiting);
+    b.cond("FRAME_WAITING_LOW_AND_FREE", &DeferProcess::c_frame_waiting_low_and_idle);
+    b.cond("BUSY_AND_NOT_FRAME_WAITING_EDGE", &DeferProcess::c_busy_without_frame_edge);
+    b.cond("BUSY_HIGH", &DeferProcess::c_busy_high);
+    b.cond("BUSY_LOW", &DeferProcess::c_busy_low);
+    b.cond("SPACING_ELAPSED", &DeferProcess::c_spacing_elapsed);
+}
+
+double DeferProcess::instat_level(int index) const {
+    auto v = op_stat_local_read(index);
+    // A wire nothing has written to yet reads as invalid. The reference ends the run on that,
+    // because its kernel keeps a statistic wire's level live from the instant the source
+    // registers the statistic; ours only updates an input level when an interrupt is delivered
+    // over the wire, so a wire that has not carried one yet is the ordinary state of affairs at
+    // the first invocation and 0 is the right reading of it.
+    if (!v || *v == OPC_DBL_INVALID) return 0.0;
+    return *v;
+}
+
+bool DeferProcess::on_carrier_wire() const {
+    const process::Interrupt& in = intrpt();
+    return in.type == IntrptType::Stat && in.stat == kDeferCarrierInstat;
+}
+
+bool DeferProcess::on_frame_waiting_wire() const {
+    const process::Interrupt& in = intrpt();
+    return in.type == IntrptType::Stat && in.stat == kDeferFrameWaitingInstat;
+}
+
+bool DeferProcess::c_spacing_elapsed() const {
+    const process::Interrupt& in = intrpt();
+    return in.type == IntrptType::Self && in.code == kBusDeferOff;
+}
+
+void DeferProcess::require_stat_interrupt(std::string_view state) {
+    if (intrpt().type == IntrptType::Stat) return;
+    (void)op_sim_end(std::format("Ethernet deference: state {} was woken by something other than a "
+                                 "statistic interrupt, which this model has no meaning for",
+                                 state));
 }
 
 void DeferProcess::init_enter() {
@@ -363,86 +471,112 @@ void DeferProcess::init_enter() {
         return;
     }
     ifs_part1_ = bit_time(static_cast<std::uint64_t>(part1), rate_);
+    def_on_time_ = SimTime{};
+    def_off_time_ = SimTime{};
+    total_deference_ = SimTime{};
     if (auto h = op_stat_reg("deference", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL)) deference_ = *h;
     if (auto h = op_stat_reg("Ethcoax.Deference Time (sec)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL)) def_time_ = *h;
+    // Neither statistic is written here: the reference writes the deference variable only where
+    // it changes, in DEF_ON and DEF_OFF, so a station that never hears a carrier publishes no
+    // sample at all and the MAC reads the wire as free. INIT is reached from the first interrupt
+    // and DEF_OFF follows it in the same invocation, so the first sample is never late.
+}
+
+// Deference may go off. The reference lowers it when a frame is waiting OR the medium is free,
+// and that disjunction is the model's whole decision: a station holding a frame is released even
+// into a live carrier, a station holding nothing is not released at all and tr_3 takes it
+// straight back to DEF_ON, where the interval it is already inside is re-stamped.
+//
+// tr_3 also catches the case the reference leaves to its carrier-sense wire. A station released
+// into a live carrier has to go on deferring to it, or its BACKOFF would expire later in the same
+// busy period and read the medium as free: so when the medium is still busy here, whether or not
+// a frame is waiting, the next state is DEF_ON and the level is raised again at this same instant.
+// The reference reaches the same place because its carrier sense counts the receptions
+// overlapping at the tap and so gives it an edge whenever another station joins or leaves; ours
+// is a 0/1 level and gives none. The 0 written below is what the MAC acts on and it is written
+// first, so raising the level again cannot take that transmission away.
+//
+// The interval accounting is the reference's, including the part that looks like an accident and
+// is not: `def_on_time` starts at zero, so if the very first DEF_OFF lowers deference the whole
+// span from t = 0 is banked as deference time, and an interval that DEF_ON re-stamps without a
+// DEF_OFF in between is dropped from the total rather than added to it. Both are visible in
+// `Ethcoax.Deference Time (sec)` and both are reproduced, because the statistic is only worth
+// comparing with the reference's if it is computed the way the reference computes it.
+void DeferProcess::def_off_enter() {
+    sample_carrier();
+    sample_frame_waiting();
+    if (!frame_waiting_ && carrier_sense_) return;
+    def_off_time_ = op_sim_time().value_or(SimTime{});
+    total_deference_ = total_deference_ + (def_off_time_ - def_on_time_);
+    (void)op_stat_write(def_time_, total_deference_.seconds());
     (void)op_stat_write(deference_, 0.0);
 }
 
-// Deference, per IEEE 802.3 clause 4.2.3.2.1. While carrierSense is asserted the station defers;
-// when it is deasserted the station times one interFrameGap and then transmits. The gap is timed
-// in two parts, and the second part is the whole of this process's subtlety:
+void DeferProcess::def_on_enter() {
+    def_on_time_ = op_sim_time().value_or(SimTime{});
+    (void)op_stat_write(deference_, 1.0);
+}
+
+// One interframe gap, timed from the instant the medium went idle.
 //
-//   * `interFrameSpacingPart1` - a carrier appearing here is deferred to. The pending release is
-//     cancelled and the gap will be timed again from the instant the medium next goes idle;
-//   * `interFrameSpacingPart2`, the remainder - a carrier appearing here is NOT deferred to. The
-//     station finishes the gap and transmits into it, which is what clause 4.2.3.2.1 a) requires
-//     in its own body text: "transmission is initiated independent of the value of carrierSense".
-//     If that produces a collision, the collision is the correct outcome and the MAC's
-//     collision-detect, jam and backoff path (802.3 clauses 4.2.3.2.4 and 4.2.3.2.5) deals with
-//     it. Part 1's length is an attribute, 0 by default: see constants.hpp.
-//
-// The instant the gap expires is the last instant of Part 2, so a carrier that reaches the tap at
-// EXACTLY the instant a station's deference expires can never suppress that station's
-// transmission. That case is not a curiosity: on a line of taps it is the generic one. If Z
-// transmits and X and Y both defer to it with X nearer Z, then X is released
-// `d(Z,X) + gap` after the frame ends and its own carrier needs `d(X,Y)` to reach Y, while Y is
-// released at `d(Z,Y) + gap` - and on a line `d(Z,Y) = d(Z,X) + d(X,Y)` exactly, so X's carrier
-// arrives at Y at the very instant Y is due to start. Without Part 2 every such pair silently
-// avoids the collision that a real segment would have, which is what issue E-V6 of
-// sim/docs/ethernet.md measured: 6.5x too few collisions on a loaded six-station segment.
-//
-// Nothing here depends on the order of two events that carry the same timestamp, which is why the
-// rule is a model rule and not an event-priority convention: the release is kept pending whatever
-// order the carrier interrupt and the release arrive in.
-void DeferProcess::wait_exit() {
-    const process::Interrupt& in = intrpt();
+// The reference switches both statistic wires off for the whole gap and switches them on again on
+// the way out, so the only thing that can happen in this state is the gap running out. We leave
+// them on and ignore what arrives instead - tr_13, the one transition this machine has that the
+// reference's does not - because in our kernel a disabled statistic interrupt is dropped before
+// the input level behind it is updated, and DEF_OFF is about to read exactly those two levels.
+// Delivering and ignoring an edge leaves the levels true and the state machine unmoved, which is
+// what the reference gets from disabling the interrupts; dropping it would leave DEF_OFF reading
+// the medium as it was one edge ago.
+// The gap is armed by the transition into SPACING rather than by entering the state, because
+// tr_13 re-enters SPACING and an enter executive runs again on a self loop: arming there would
+// start the gap over every time an edge arrived during it.
+void DeferProcess::spacing_enter() {
     const SimTime now = op_sim_time().value_or(SimTime{});
-    if (in.type == IntrptType::Stat && in.stat == 1) {
-        if (in.stat_value > 0.0) {
-            // Carrier on. Inside Part 2 of a gap we are committed: leave the pending release
-            // alone and say nothing, so the station starts transmitting as scheduled.
-            if (in_part2(now)) return;
-            (void)op_intrpt_clear_self();
-            gap_open_ = false;
-            if (!deferring_) {
-                deferring_ = true;
-                defer_start_ = now;
-                (void)op_stat_write(deference_, 1.0);
-            }
-        } else {
-            // Carrier off: time one whole gap, and remember when its Part 2 begins.
-            gap_open_ = true;
-            gap_part2_start_ = now + ifs_part1_;
-            (void)op_intrpt_schedule_self(now + ifs_, kBusDeferOff);
+    part2_start_ = now + ifs_part1_;
+    gap_abandoned_ = false;
+    if (auto ev = op_intrpt_schedule_self(now + ifs_, kBusDeferOff)) gap_ev_ = *ev;
+}
+
+void DeferProcess::spacing_exit() {
+    const process::Interrupt& in = intrpt();
+    if (in.type != IntrptType::Stat || in.stat != kDeferCarrierInstat) return;
+    if (ifs_part1_ <= SimTime{}) return;  // the whole gap is Part 2: nothing here can move us
+    const SimTime now = op_sim_time().value_or(SimTime{});
+    sample_carrier();
+    if (carrier_sense_) {
+        // 802.3 clause 4.2.3.2.1: a carrier inside Part 1 is deferred to. Drop the pending
+        // release; the gap will be timed again from the instant the medium next goes idle. The
+        // instant Part 2 begins already belongs to Part 2, so the test is strict.
+        if (now < part2_start_) {
+            (void)op_ev_cancel_if_pending(gap_ev_);
+            gap_ev_ = Evhandle{};
+            gap_abandoned_ = true;
         }
         return;
     }
-    if (in.type == IntrptType::Self && in.code == kBusDeferOff) {
-        gap_open_ = false;
-        if (deferring_) {
-            deferring_ = false;
-            (void)op_stat_write(deference_, 0.0);
-            (void)op_stat_write(def_time_, (now - defer_start_).seconds());
-        }
-        // Carrier sense is a LEVEL, and the release above may have been taken with a carrier on
-        // the tap - that is exactly what Part 2 of the gap allows. Say so again at once, so that
-        // the MAC sees the truth later: it reads this variable when its backoff expires, and a
-        // station whose backoff runs out while the medium is still busy must defer (802.3
-        // clause 4.2.3.2.1), not transmit into it. The MAC has already been released by the 0.0
-        // written above - one statistic interrupt earlier - so re-asserting here cannot take the
-        // transmission away from it.
-        if (carrier_on()) {
-            deferring_ = true;
-            defer_start_ = now;
-            (void)op_stat_write(deference_, 1.0);
-        }
+    if (gap_abandoned_) {
+        part2_start_ = now + ifs_part1_;
+        gap_abandoned_ = false;
+        if (auto ev = op_intrpt_schedule_self(now + ifs_, kBusDeferOff)) gap_ev_ = *ev;
     }
 }
 
-bool DeferProcess::carrier_on() const {
-    auto v = op_stat_local_read(1);
-    if (!v || *v == OPC_DBL_INVALID) return false;
-    return *v > 0.0;
+// The three waiting states. Each refreshes exactly the wires its own transitions read, which is
+// how the reference reads them: FRM_WAIT needs both, the other two only carrier sense.
+void DeferProcess::frm_wait_exit() {
+    require_stat_interrupt("FRM_WAIT");
+    sample_carrier();
+    sample_frame_waiting();
+}
+
+void DeferProcess::bsy_wait_exit() {
+    require_stat_interrupt("BSY_WAIT");
+    sample_carrier();
+}
+
+void DeferProcess::free_wait_exit() {
+    require_stat_interrupt("FREE_WAIT");
+    sample_carrier();
 }
 
 void register_bus_models(process::ProcessModelRegistry& reg) {

@@ -506,7 +506,7 @@ Only an outline; the duplex `ethernet_mac_v2` above is the primary model for wav
   on the two per-second ones, all at the same instant - again one row per frame on the cumulative
   pair. Neither group is flushed at the end of the run.
 - `eth_mac_v2` (ethcoax): same constants (`ATTEMPT_LIMIT 16`, `BACKOFF_LIMIT 10`, `SLOT_TIME 512/bit_rate`, `JAM_SIZE 32`, `MIN_FRAME_SIZE 512`, `PREAMBLE 64`, `MAX_DATA_SIZE 12000`), same state names (`INIT, TX_WAIT, FRM_START, DEF_WAIT, TX_START, TXEV_WAIT, COLLISION, TX_ABORT, BACKOFF, FRM_END`), fixed streams (0 = bus transceivers, 1 = higher layer), three input statistic wires (0 deference, 1 collision detect, 2 transmitting) and one output statistic (`frame waiting`). Deference and collision are read from statistic wires driven by the bus receiver and by the `eth_defer_v2` process. Statistics are named `Ethcoax.*` (`Load` and `Traffic Received` in the four packet/bit variants, `Collision Count`, `Delay (sec)`, `Transmission Attempts`, `Frame Waiting`) - twelve names, and no `Ethcoax.Burst *`: frame bursting is a 1000BaseX feature and the coax MAC runs at 10 Mbps. Attributes `MAC Parameters`: `Address`, `Promiscuous Mode`.
-- `eth_defer_v2`: inputs `frame waiting` (instat 0) and `carrier sense` (instat 1, from the bus receiver), output `deference` (outstat 0). States: FRM_WAIT / BSY_WAIT / FREE_WAIT style: deference := 1 when the channel becomes busy; when the channel becomes free, wait `INTERFRAME_SPACING 9.6e-6` then deference := 0; a frame arriving while the channel is free passes immediately. Statistic: cumulative deference time.
+- `eth_defer_v2`: inputs `frame waiting` (instat 0) and `carrier sense` (instat 1, from the bus receiver), output `deference` (outstat 0). Seven states - `INIT`, `DEF_OFF`, `FRM_WAIT`, `BSY_WAIT`, `DEF_ON`, `FREE_WAIT`, `SPACING` - and thirteen transitions, with no begin-simulation interrupt: deference := 1 when the channel becomes busy with nothing waiting; when it becomes free, time `INTERFRAME_SPACING 9.6e-6` and then decide again on the two wire levels, lowering deference when a frame is waiting OR the channel is free. A frame arriving while the channel is free passes immediately. Statistic: cumulative deference time, as a running total.
 - Bus pipeline (`dbu_*`) `[ps:dbu]`: `dbu_txdel` = size/rate; `dbu_propdel` = per-unit `delay` attribute x tap distance; `dbu_coll` increments `OPC_TDA_BU_NUM_COLLS` on both packets when a new transmission starts before the previous one's end-of-reception; `dbu_ecc` rejects a packet if it had any collision or node failure, else accepts if `errors/length <= ecc threshold`; `dbu_closure` = always true; `dbu_error` = same binomial draw as `dpt_error`.
 
 ---
@@ -1096,11 +1096,14 @@ change any observable quantity of a scenario; where one could, it is named.
    exemption (a station that was itself the transmitter waits out Part 1 without resetting it);
    at the shipped default of 0 the exemption is unreachable, and a scenario that configures a
    non-zero Part 1 should know it is not modelled.
-9. **The coax deference process** reads the carrier-sense wire only. The MAC publishes
-   `Ethcoax.Frame Waiting` (the statistic the studied `eth_defer_v2` takes on its instat 0), but
-   the wire is not connected, because our deference rule derives the "a frame arriving while the
-   channel is free passes immediately" case from the carrier alone. Wiring it would add one stat
-   interrupt per queue change without changing any deference decision.
+9. **The coax deference process** has the studied model's seven states and both of its input
+   wires since 2026-12-17 (`sim/docs/ethernet.md`, "The coax deference process"). Three
+   transitions still read differently from the studied model's and all three follow from our
+   kernel's statistic wires rather than from any decision about Ethernet: our carrier sense is a
+   0/1 level where the studied model's counts the receptions overlapping at the tap, our input
+   levels are updated on delivery rather than on the source's write, and a disabled statistic
+   interrupt drops the level update with it. `interframe spacing part1` is ours and has no
+   counterpart; at its default of 0 the gap behaves as the studied model's does.
 10. **Not implemented** (hooks only): QoS output queues, MSTP/PVST/LACP, SAR segmentation between
    different MAC types, HSRP virtual MACs, bgutil, IPX, packet-analyzer capture and the
    spanning-tree info file written at endsim.
