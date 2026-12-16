@@ -12,16 +12,20 @@
 //   - the header block, verbatim, at file scope, before anything of ours that could shadow it;
 //   - a class deriving from `process::Process` whose `fsm()` returns a static table built from
 //     the model, and whose `bind()` registers one callable per executive NAME in that table;
-//   - the state variables and the temporary variables, both as members. That BOTH are members is
-//     the one place the emitted unit does not yet carry the distinction the model draws: a
-//     temporary should not survive an invocation, and making it so needs a reset the process
-//     calls on entry, which belongs to 3.3 because only there is there a process to call it;
+//   - the state variables and the temporary variables, each as a private BASE of the class, both
+//     value-initialised by a generated constructor (so a declaration with no initialiser starts
+//     at zero rather than at whatever was there), and the temporaries assigned a fresh value by a
+//     `reset_temporaries()` override that `ProcessorModule::run_process` calls before every
+//     invocation - which is what makes a temporary genuinely not survive one while a state
+//     variable does. Bases and not members because the author writes `scratch = 1;` and not
+//     `tmp_.scratch = 1;`, and a base's names are in scope unqualified;
 //   - the function block as member functions;
 //   - one method per state entry and exit, one `bool` method per transition condition and one
 //     `void` method per transition executive, with the author's body inside;
-//   - `diagnostic()` and `terminate()`, the two blocks the kernel calls rather than the machine -
-//     emitted as ordinary methods, because `Process` has no virtual for either yet and nothing
-//     calls them until the loader of 3.3 exists;
+//   - `diagnostic()` and `terminate()`, the two blocks the kernel calls rather than the machine,
+//     as overrides of the virtuals `Process` declares for them, and only where the author wrote
+//     one: `Network` runs every live process's termination block at the end of the run, and
+//     `Network::diagnose` runs a diagnostic block when something asks for it;
 //   - a registration function, so that loading the unit makes the model available by name.
 //
 // Every one of the author's bodies is emitted behind a `#line` directive, so a compiler

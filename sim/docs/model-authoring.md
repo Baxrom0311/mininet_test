@@ -1,8 +1,11 @@
 # Authoring a model: how a user's own code becomes simulation behaviour
 
-Status: **design, nothing implemented.** This document settles the shape of the work and names what
-is still unmeasured. It is written before the code so that the decision can be argued with rather
-than discovered afterwards.
+Status: **3.1, 3.2 and 3.3 are built; 3.4, 3.5 and 3.6 are still design.** An authored model runs:
+its author's code becomes a C++ translation unit, a compiler turns that into a shared object, the
+simulator loads it and the kernel invokes it. What is left is the editor around it — the
+diagnostics mapping, the commands that create a model, and the code window. This document was
+written before any of the code so that the decisions could be argued with rather than discovered
+afterwards; each phase keeps that text and adds what was actually built and measured.
 
 ## 1. The gap this closes
 
@@ -184,20 +187,156 @@ my_mac.nlm/idle.enter:1:3: error: 'seen$' was not declared in this scope; did yo
 — which block, which line of it, which column. That is the whole of the input 3.4 needs, and it
 exists today rather than being hoped for.
 
-### 3.3 Compile and load
+### 3.3 Compile and load — BUILT
 
-Invoke the system C++ compiler to produce a shared object, `dlopen` it, and take a factory from one
-`extern "C"` entry point. Cache on a hash of (emitted source, compiler identity, flags) so that a
-model whose code did not change is not rebuilt. Determinism of the run is unaffected: the artefact
-is a function of the model, and the kernel calls it at instants it already scheduled.
+`netlab::process::{find_toolchain, compile_model, load_model, load_models, lint_determinism}` in
+`sim/modules/process/{include/netlab/process/compile.hpp, src/compile.cpp}`, with the three entry
+points the module now calls on `process::Process` and the two deviations of 3.2 closed.
+
+The pipeline, and the whole of it:
+
+```
+generate(def)    the model becomes text          3.2, a pure function, needs no toolchain
+compile_model    the text becomes a shared object a compiler is run, or the cache answers
+load_model       the object registers the model   dlopen, then one extern "C" entry point
+```
+
+`load_model` ends with the model in the `ProcessModelRegistry` under **the author's own name**, so
+a module whose `process model` attribute names it starts as any other module does and the engine
+never learns that the callable came from a file compiled ten milliseconds earlier.
+
+**The compiler.** `$NETLAB_MODEL_CXX`, then `$CXX`, then `c++`, `g++`, `clang++` on `$PATH`. The
+first that answers `--version` wins, and its first output line is its *identity*, which goes into
+the cache key: the same model built by a different compiler is a different artefact.
+
+**The flags are not a matter of taste, and this was measured rather than reasoned.** An artefact is
+compiled with the same C++ standard, the same position independence and **the same sanitizers** as
+the binary that will load it. The flags are read off the `netlab_warnings` target that the root
+`CMakeLists.txt` configures, so `-DNETLAB_SANITIZE=OFF` or `-DNETLAB_TSAN=ON` cannot leave the two
+disagreeing. The warning options are deliberately *not* passed on — `-Werror` over an author's own
+code would turn a warning in their model into a refusal to run it — and `-Wall` alone is, so that
+3.4 has warnings to show. What the mismatch costs, on this machine, GCC 15.2.0:
+
+| host | artefact | result |
+|---|---|---|
+| ASan+UBSan | ASan+UBSan | loads and runs; the author's code is checked by the same sanitizers as ours |
+| ASan+UBSan | neither | loads and runs, and the author's code is the one part of the process nothing checks |
+| neither | ASan+UBSan | **refuses to load**: `ASan runtime does not come first in initial library list` |
+
+The third row is why this is machinery and not a default. The second row is why matching is
+preferred even where mismatching works: the author's code is exactly the code that most needs a
+sanitizer, and libstdc++'s container annotations are only consistent when both sides agree.
+
+**A binary that loads authored models must export its own symbols.** The artefact calls back into
+`Process`, `Binder` and the KP layer, which live in the executable and not in any shared library,
+so without `-rdynamic` (`ENABLE_EXPORTS` in CMake, set on `netlab_process_tests`) `dlopen` fails at
+load time on undefined symbols. Every program that is to load authored models needs it; the
+simulator's other binaries do not have it yet, and will need it when they grow a path to 3.5.
+
+**Loading over a model that is already registered is refused rather than ignored.** The registry
+keeps the *first* registration of a name and reports a duplicate, which the generated entry point
+has no way to pass back, so a second load would leave the run using the other model — the previous
+build of the same model during an editing loop, or a model compiled into this product whose name
+the author happened to reuse. `load_model` checks before it compiles and says which. A run builds
+its own registry, so the ordinary edit-compile-run loop never meets this.
+
+**An empty include path is its own error.** The generated unit includes this product's headers, and
+with nothing to say where they are the compile fails on the first `#include` with a diagnostic
+about a file the author never wrote. It is the most likely deployment mistake and the most
+confusing symptom, so it is caught before the compiler is run.
+
+**The cache** is a directory of `<key>.so` and `<key>.cpp`, keyed on a 128-bit hash of the emitted
+source, the compiler's command and identity, every flag, the include path, **and the newest
+modification time of the headers in that include path**. The last is not in this design's original
+list and is here because the design's list does not hold in a development tree: the headers move
+under the cache, and an artefact built against an older `Process` than the binary loading it is a
+crash with no line of ours in the trace. In a shipped product the headers travel with the binary
+and the compiler identity would have covered it; here they do not. It costs a few hundred `stat` calls, which the measurement
+below shows is nothing beside the compile. The source is kept beside the artefact because it is
+what a compiler diagnostic is *about*.
+
+**An artefact, once loaded, is never unloaded.** The registry holds a factory that lives in the
+artefact's code, every process created from it has a vtable pointing into that code, and its
+`FsmDef` is a static inside it. `dlclose` while any of those exists turns a model into a crash with
+no line of ours in the trace, so `LoadedModel` does not own the handle in the destructor sense. A
+model recompiled during an editing session produces a *new* key and therefore a new artefact; the
+old one stays mapped, costing the tens of kilobytes it occupies.
+
+**Determinism is unaffected, and that is tested rather than asserted.** The artefact is a function
+of the model, the registration happens before the run, and the kernel calls the author's code at
+instants it had already scheduled. `test_compile.cpp` runs an authored model that draws from the
+process's own generator, counts, and sends packets across a partition boundary to a model compiled
+into this build, at 1 and 2 partitions and 1, 2 and 4 threads, and requires every sample of every
+statistic and every scalar to be identical — the same shape as the M/M/1 determinism suite.
+
+#### The two deviations of 3.2, closed
+
+**1. A temporary variable no longer survives an invocation.** Both variable blocks are now emitted
+as private *bases* of the generated class rather than as runs of members in it, which buys three
+things at once:
+
+- resetting the temporaries is one assignment of a value-initialised aggregate.
+  `Process::reset_temporaries()` is a virtual the generated class overrides with exactly that, and
+  `ProcessorModule::run_process` calls it immediately before every invocation. That is the whole of
+  the distinction the model file draws between the two blocks, and with both as plain members
+  there was no way to draw it;
+- **both blocks now start at zero.** A generated constructor value-initialises each base, so an
+  author who wrote `int seen` gets 0 and not whatever the allocator left there. This was not in the
+  plan and is not cosmetic: an indeterminate initial value is the exact opposite of a reproducible
+  run, and an author of a C process model expects zeroed process memory;
+- the author still writes `seen = 0;` and not `sv_.seen = 0;`, because a base's names are in scope
+  unqualified inside the class's own methods.
+
+**2. `diagnostic()` and `terminate()` are called.** `Process` declares a virtual for each, doing
+nothing, which every model compiled into this build inherits; the generator emits an override only
+where the author wrote that block. `Network::run_until` runs every live process's **termination
+block** once, after the last endsim interrupt and before anything reads the results, in module
+creation order and then slot order — a property of the topology and not of the partitioning, so it
+is the same for every thread count. `Network::diagnose(module)` and `diagnose_all()` run the
+**diagnostic block**, which nothing in a run calls: it answers a question, and the caller that asks
+it in the reference is the debugger. Neither is an invocation — the FSM does not advance and no
+interrupt is current, so a KP that needs one answers `NoContext` while logging, statistics and
+scalars work, which is what an end-of-run obligation is made of.
+
+#### What was verified, and on which build
+
+Debug with ASan and UBSan, GCC 15.2.0, this machine, `netlab_process_tests`: **97 cases / 4123
+assertions**, the nine new ones of `test_compile.cpp` included (a tenth, the measurement, is
+tagged `[.]` and runs only when asked for). The authored model of `test_compile.cpp` carries
+something in every one of the six blocks; the suite asserts that it compiles, loads, registers,
+runs, counts in a state variable, counts 1 and only 1 in a temporary on every invocation, sends
+packets that a compiled-in `sink` receives, writes its scalar from the termination block, prints
+from the diagnostic block only when asked, is answered from the cache the second time and not the
+first, produces a different key for one changed character, refuses to load over a name the registry
+already holds, and gives bit-identical results at 1/2 partitions and 1/2/4 threads. A deliberate
+syntax error in one state's exit block is reported by the compiler as `test.nlm/idle.exit:...`,
+which is the input 3.4 needs.
+
+The same suite passes in the **optimised build** (Release, `-DNETLAB_SANITIZE=OFF`), where the
+artefact is built with `-O2` and no sanitizers: 97 cases / 4123 assertions.
+
+It was also run in the **ThreadSanitizer** build
+(`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`), where `NETLAB_MODEL_HOST_FLAGS` becomes
+`-fsanitize=thread` and the artefact is built with it: 97 cases / 4123 assertions, no race
+reported, the authored model's cross-partition determinism case included. Those two builds are the
+only thing that exercises the flag-tracking machinery, which is why they were run rather than
+reasoned about.
+
+The cases that need a compiler ask for one first and **skip** rather than fail, so the suite passes
+on a machine with no toolchain. The cases that need none — which models carry code, what happens
+when there is no compiler, the determinism lint — are not guarded and run everywhere.
 
 ### 3.4 Diagnostics in the editor
 
 Parse the compiler's output, map file and line back through the `#line` map to the block and offset
-the user typed in, and show it on that state or transition. **This stage decides whether the feature
-is a product or a demonstration.** A compiler error that arrives as a wall of text about a generated
-file the user never saw is not usable; the same error attached to the state whose enter block has
-the typo is. It is listed as its own phase for that reason and must not be folded into 3.3.
+the user typed in, and show it on that state or transition. 3.3 carries the compiler's output to it
+verbatim and unparsed, in `LoadError::output`, together with the `LineMap` whose `by_tag` turns the
+file name the compiler quotes back into the author's block — nothing in the loader parses a
+diagnostic, because a parser of compiler output belongs to the editor. **This stage decides
+whether the feature is a product or a demonstration.** A compiler error that arrives as a wall of
+text about a generated file the user never saw is not usable; the same error attached to the state
+whose enter block has the typo is. It is listed as its own phase for that reason and must not be
+folded into 3.3.
 
 ### 3.5 Creating models
 
@@ -250,12 +389,90 @@ a display.
 - **The user's code runs inside the simulation process.** It can therefore crash the simulator, and
   it can break determinism — by reading a clock, by iterating a container in pointer order, by
   reading uninitialised memory. The reference has exactly this property. The decision to accept it
-  is deliberate and belongs in writing here rather than being discovered later; what mitigations are
-  worth it (a determinism lint over the emitted unit, a guard page, running the compile in a
-  sandbox) is **not settled** and should be decided with a measurement, not an argument.
-- **Compile latency** enters the edit loop. A process model is small and a warm compiler should cost
-  about a second, but that is a guess and is marked as one: it must be measured on this machine
-  before any figure is quoted, the way every other figure in these documents is.
+  is deliberate. **The mitigation set is now settled, and by the measurement 3.3 asked for rather
+  than by argument — section 4b.**
+- **Compile latency** enters the edit loop. It was a guess here and is now a figure: **1.54 s** for
+  a six-block model in the development build (1.22 s in an optimised one), and under a millisecond
+  when the cache answers. Section 4b has the table and the build each figure came from.
+
+## 4b. The measurements, and what they decided
+
+Measured on this machine (32 cores, Ubuntu 26.04, GCC 15.2.0) by `netlab_process_tests
+"[measure]"` — a case tagged `[.]`, so `ctest` never runs it and every figure here can be
+reproduced with one command. **Both builds were measured**, because the two things being compared
+do not scale together: a compile is a child process whose cost barely moves, while an invocation
+of the author's code is thirty-odd times cheaper once the sanitizers are gone. The model is the
+one `test_compile.cpp` uses, with something in all six blocks — about 60 lines of the author's
+code, 190 lines emitted. Compiles are the median of 7; the machine was shared with other work, and
+a second run of the development column gave compile medians within 4% of these.
+
+| | development build<br>Debug, ASan+UBSan | optimised build<br>Release, no sanitizers |
+|---|---|---|
+| compile, that build's own artefact flags | **1.54 s** (1.53–1.58) | **1.22 s** (1.18–1.27) |
+| compile, `-O2` and no sanitizers, for comparison | 1.19 s | 1.18 s |
+| cache hit: generate, hash, find the artefact | 0.77 ms | 0.083 ms |
+| cache hit, then `dlopen` and register | 0.78 ms | 0.083 ms |
+| the determinism lint over the whole model | 0.028 ms | 0.004 ms |
+| **one invocation of the authored model**, whole run ÷ invocations | 21.97 µs | **0.382 µs** |
+| **one round trip over a process boundary**, pipe to a child that echoes | 3.19 µs | 4.57 µs |
+
+The invocation row is the whole run divided by the number of invocations, so it includes the
+kernel's scheduling, the packet the model sends and the sink that receives it: it is an *upper*
+bound on the author's own share. The round trip is the cheapest process boundary there is — one
+byte each way over a pipe — so it is a *lower* bound on what moving an invocation out of process
+would cost. Both bounds lean against the conclusion drawn from them, which is the point.
+
+**What the latency decided.** 1.5 s is an edit-compile-read loop a person tolerates and does not
+enjoy, and almost all of it is our own headers: the author's 60 lines are nothing beside
+`process.hpp` and the kernel it pulls in — the same unit with the sanitizers off still costs 1.18 s.
+Three consequences, two taken and one refused:
+
+- the cache is **not** an optimisation, it is the feature. 0.08–0.8 ms against 1.2–1.5 s is the
+  difference between a model that is recompiled when its code changes and one that is recompiled
+  whenever anything asks for it;
+- a compile is worth doing **before** it is needed — at the editor's own `Compile` action, which
+  3.4 exists for, rather than at the start of the run;
+- a precompiled header for the generated unit's fixed prologue is the obvious next lever and is
+  **not** taken: it would make every artefact depend on a second build product whose staleness is
+  one more thing to get wrong, and 1.2 s does not yet justify it. Revisit if 3.6 makes the loop
+  tighter than the compile.
+
+**What the mitigation set is, and what each cost.** Four were considered; the measurement sorted
+them.
+
+- **A determinism lint over the author's blocks: adopted.** `lint_determinism` scans every block
+  for the names by which a model stops being a function of its seed — a random device, the C
+  library's generator, a clock, a hash-ordered container, `getenv`, a thread of the model's own —
+  and reports the block, the line within it and why, once per reason rather than once per name.
+  It costs **0.028 ms**, which is one
+  fifty-thousandth of a compile, so there is no case for leaving it out. It is a text scan and
+  never a parse: a false positive costs a warning the author can ignore, while a parser costs a
+  second C++ front end that disagrees with the first one. It **warns and never refuses**: a model
+  that reads a clock is a model whose results are not reproducible, which is the author's decision
+  to make and ours to point out.
+- **Zero-initialising both variable blocks: adopted**, and it is the cheapest of the four — it
+  costs the braces in a generated constructor. Reading uninitialised memory is one of the three
+  ways section 4 named for an author to break determinism, and for the variables the model itself
+  declares it is now impossible rather than discouraged.
+- **Running the author's code out of process, behind a process boundary: refused, and the
+  measurement is the reason — though not by the margin this document would have guessed.** In the
+  optimised build one invocation costs 0.382 µs and the cheapest possible round trip costs
+  4.57 µs, so the boundary is **twelve times the cost of the entire invocation**: a run of a
+  million invocations would go from 0.4 s to about 5 s. Not the thousandfold an argument might have
+  claimed, and more than enough — a simulator whose every run is thirteen times slower is a
+  different product. Note how the development build inverts the appearance: there an invocation
+  costs 21.97 µs against a 3.19 µs round trip, and the boundary looks like a 15% overhead. A
+  decision taken on the development build's numbers would have been taken on the wrong ones, which
+  is why both columns are here. What is given up by refusing it is diagnosed instead: the artefact
+  carries the host's sanitizers (section 3.3), so a crash in the author's code arrives as an ASan
+  or UBSan report naming their own block and line.
+- **Sandboxing the compile: adopted in the weak form, which is the only one that is free.** The
+  compiler is run with `posix_spawn` and no shell, so nothing a model's name or an include path
+  contains can be read as a shell operator; it is given no flag an author controls; it writes into
+  the cache directory and nowhere else; and the artefact is built into a unique temporary and
+  renamed, so a half-written `.so` is never visible under its key. A container or a seccomp profile
+  around the compiler is **not** adopted: the input to that compiler is a file this product wrote
+  from a document the user is editing, which is the same trust boundary as the document itself.
 
 ## 4a. The geometry decision is REVERSED: positions are stored in the model
 
@@ -317,7 +534,11 @@ models large enough that no automatic arrangement can serve them.
 
 ## 5. Clean room
 
-Nothing here was copied. The block set, the pipeline and the external-compiler requirement are
+Nothing here was copied. The loader of 3.3 is POSIX (`posix_spawn`, `dlopen`, `dlsym`) against our
+own `Process` and `ProcessModelRegistry`; that the reference drives an external compiler is
+behaviour observed on the installation, and how it drives one was neither read nor reproduced.
+
+The block set, the pipeline and the external-compiler requirement are
 behaviour observed on the reference installation and described in our own words; the file format
 below the observation is not reproduced, the generator's output is our own design against our own
 `process::Process` and `Bindings`, and no symbol of the reference's API appears in it. Study notes
@@ -329,10 +550,43 @@ stay outside the repository under `~/netlab-oracles/`.
    over: the reference has six (section 2), and all six are adopted, with the reason each is
    needed, in section 3.1.
 2. Whether a transition condition should be an expression rather than a statement block.
-3. What happens to a document whose models carry code when it is opened where no compiler exists —
-   refuse the run with a clear reason, or run the models that need no compilation.
-4. Whether the compiled artefact is cached inside the document or beside it.
-5. Everything in section 4's second and third bullets: the mitigation set, and the latency.
+3. ~~What happens to a document whose models carry code when it is opened where no compiler
+   exists.~~ **Closed 2026-12-17. The document opens and edits; the RUN is refused, as a whole,
+   before any of it starts.** `load_models` finds the toolchain before it compiles a single model,
+   so a machine with no compiler produces one error naming every model that would have needed one
+   and leaves the registry exactly as it was. The alternative — running the models that need no
+   compilation — was refused for a reason the product cannot talk its way out of: a node whose
+   process model is missing is a hole in the network, and a run with a hole in it produces results
+   that look valid and are not. A user who cannot see the hole cannot discount the numbers. Editing
+   is unaffected, because nothing about reading or changing a block needs a compiler: this is
+   exactly the line between "the simulator keeps working without one" and "the authoring path does
+   not", which section 4's first bullet draws. The error names what was looked for and
+   `NETLAB_MODEL_CXX`, so the fix is in the message.
+4. ~~Whether the compiled artefact is cached inside the document or beside it.~~ **Closed
+   2026-12-17: beside it, never inside, in a directory of its own.** `$NETLAB_MODEL_CACHE`, else
+   `$XDG_CACHE_HOME/netlab/models`, else `~/.cache/netlab/models`. Four reasons, in the order they
+   decided it:
+   - a document carrying a binary stops being portable. The artefact is a function of *this*
+     machine's compiler and flags, so a document written here and opened elsewhere would carry an
+     object that cannot load — and the writer's rule that one model always produces one byte
+     sequence would break, because the bytes would depend on who compiled it last;
+   - a binary inside a shared document is an execution vector. Opening someone's document would
+     load their compiled code with no compile step in between, which is a different and much worse
+     trust boundary than "a compiler the user ran turned the user's own code into an object";
+   - losing the cache costs a compile and nothing else — 1.5 s by section 4b — because the artefact
+     is reproducible from the model. A document is not allowed to grow for something that cheap to
+     rebuild;
+   - the key already carries the compiler's identity and the flags, so one cache serves every
+     document on the machine and two documents with the same model share one artefact. A cache
+     inside each document could not.
+5. ~~Everything in section 4's second and third bullets: the mitigation set, and the latency.~~
+   **Closed 2026-12-17 in section 4b**, with the measurement that was asked for, taken in both
+   builds because the quantities being compared do not scale together: the latency is 1.54 s cold
+   and 0.77 ms cached in the development build, 1.22 s and 0.083 ms in an optimised one; the lint
+   and the zero-initialisation are adopted at 0.028 ms and nothing; the weak sandbox is adopted
+   because it is free; and out-of-process execution of the author's code is refused because a
+   process boundary measures twelve times the cost of a whole invocation in the optimised build —
+   a margin the development build's own numbers would have got backwards.
 6. Inside the geometry decision of 4a, which settles *that* positions are stored but not these:
    what a coordinate's unit is, and whether it is clamped on read or on write; whether a position
    is optional per module — so that a module added to an arranged model is placed by the layout

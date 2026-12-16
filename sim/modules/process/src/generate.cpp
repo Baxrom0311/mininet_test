@@ -32,7 +32,7 @@ constexpr auto kKeywords = std::to_array<std::string_view>({
     "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
     // Not keywords, but ours: a generated member with one of these names would hide or clash
     // with something `Process` already has.
-    "fsm", "bind", "table", "self", "engine", "rng",
+    "fsm", "bind", "table", "self", "engine", "rng", "reset_temporaries",
     // ... and the three the generator emits into the very scopes a model name lands in. A model
     // called `diagnostic` would declare `struct diagnostic { void diagnostic(); }`, a model
     // called `process` would clash with the `namespace process =` alias emitted beside it.
@@ -385,37 +385,79 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
     e.blank();
     e.line("namespace process = ::netlab::process;");
     e.blank();
-    e.line("class " + cls + " final : public process::Process {");
+
+    // ---- the two variable blocks -------------------------------------------------------------
+    // Each is a private BASE of the class rather than a run of members in it, and the shape buys
+    // three things that members did not:
+    //
+    //   - a temporary can be made not to survive an invocation. Resetting one is then a single
+    //     assignment of a value-initialised aggregate, which `reset_temporaries()` does and
+    //     `ProcessorModule::run_process` calls before every invocation. That is the whole of the
+    //     distinction the model file draws between the two blocks, and with both as plain members
+    //     there was no way to draw it;
+    //   - both start at zero. A generated constructor value-initialises each base, so an author
+    //     who wrote `int seen` gets 0 and not whatever the allocator left there. An indeterminate
+    //     initial value is the exact opposite of a reproducible run, and a C process model's
+    //     author expects zeroed process memory;
+    //   - the author still writes `seen = 0;` and not `sv_.seen = 0;`, because the names of a
+    //     base are in scope unqualified inside the class's own methods.
+    //
+    // The two struct names are derived from the class name, so a model called `m_state` and a
+    // model called `m` name one type between them. That is not a problem the way a clash inside
+    // ONE unit would be: each artefact is opened RTLD_LOCAL and holds exactly one model, so the
+    // two never meet in one scope.
+    std::string state_text;
+    for (const std::string& v : def.state_vars) append_var_decl(state_text, v);
+    std::string temp_text;
+    for (const std::string& v : def.temp_vars) append_var_decl(temp_text, v);
+    const std::string state_cls = cls + "_state";
+    const std::string temp_cls = cls + "_temporaries";
+
+    if (!state_text.empty()) {
+        e.line("// ---- state variables: these live for the life of one process -----------------");
+        e.line("struct " + state_cls + " {");
+        unit.map.spans.push_back(
+            e.author(BlockKind::StateVars, "", state_text, opt, tag_for(BlockKind::StateVars, "")));
+        e.line("};");
+        e.blank();
+    }
+    if (!temp_text.empty()) {
+        e.line("// ---- temporary variables: these do not survive one invocation ----------------");
+        e.line("struct " + temp_cls + " {");
+        unit.map.spans.push_back(
+            e.author(BlockKind::TempVars, "", temp_text, opt, tag_for(BlockKind::TempVars, "")));
+        e.line("};");
+        e.blank();
+    }
+
+    std::string bases = "public process::Process";
+    if (!state_text.empty()) bases += ", private " + state_cls;
+    if (!temp_text.empty()) bases += ", private " + temp_cls;
+    e.line("class " + cls + " final : " + bases + " {");
     e.line(" public:");
+    if (!state_text.empty() || !temp_text.empty()) {
+        std::string init;
+        if (!state_text.empty()) init = state_cls + "{}";
+        if (!temp_text.empty()) init += (init.empty() ? "" : ", ") + temp_cls + "{}";
+        // The braces are what make every declaration without an initialiser start at zero.
+        e.line("    " + cls + "() : " + init + " {}");
+    }
     e.line("    static const process::FsmDef& table();");
     e.line("    const process::FsmDef& fsm() const override { return table(); }");
     e.line("    void bind(process::Binder& b) override;");
-    e.blank();
-    e.line("    // The two blocks the kernel calls rather than the state machine. They are");
-    e.line("    // emitted as ordinary methods: `Process` has no virtual for either yet, so");
-    e.line("    // nothing calls them until the loader of section 3.3 wires them up.");
-    e.line("    void diagnostic();");
-    e.line("    void terminate();");
+    if (!temp_text.empty()) {
+        e.line("    // A temporary variable does not survive an invocation: the module calls this");
+        e.line("    // before every one of them (sim/docs/model-authoring.md 3.3).");
+        e.line("    void reset_temporaries() override { static_cast<" + temp_cls + "&>(*this) = " +
+               temp_cls + "{}; }");
+    }
+    // The two blocks the kernel calls rather than the state machine, emitted only where the
+    // author wrote one - like every other block, and for the same reason: an empty override would
+    // be dead code in the artefact. `Process` declares both as virtuals that do nothing.
+    if (!def.diagnostic_block.empty()) e.line("    void diagnostic() override;");
+    if (!def.termination_block.empty()) e.line("    void terminate() override;");
     e.blank();
     e.line(" private:");
-
-    e.line("    // ---- state variables: these live for the life of one process ---------------");
-    {
-        std::string text;
-        for (const std::string& v : def.state_vars) append_var_decl(text, v);
-        unit.map.spans.push_back(e.author(BlockKind::StateVars, "", text, opt, tag_for(BlockKind::StateVars, "")));
-    }
-    // Emitted verbatim, exactly like the state variables, and today that is ALL the difference
-    // between the two: both are members. Making a temporary genuinely per-invocation needs a
-    // generated reset the process calls on entry, which is phase 3's business because only then
-    // is there a process to call it. Recorded as a deviation rather than faked here.
-    e.line("    // ---- temporary variables ---------------------------------------------------");
-    {
-        std::string text;
-        for (const std::string& v : def.temp_vars) append_var_decl(text, v);
-        unit.map.spans.push_back(e.author(BlockKind::TempVars, "", text, opt, tag_for(BlockKind::TempVars, "")));
-    }
-    e.blank();
     e.line("    // ---- function block: the helpers the states call ---------------------------");
     unit.map.spans.push_back(e.author(BlockKind::Function, "", def.function_block, opt, tag_for(BlockKind::Function, "")));
     e.blank();
@@ -458,16 +500,20 @@ std::expected<GeneratedUnit, GenError> generate(const FsmDef& def, const GenOpti
     e.line("};");
     e.blank();
 
-    e.line("void " + cls + "::diagnostic() {");
-    unit.map.spans.push_back(e.author(BlockKind::Diagnostic, "", def.diagnostic_block, opt,
-                                      tag_for(BlockKind::Diagnostic, "")));
-    e.line("}");
-    e.blank();
-    e.line("void " + cls + "::terminate() {");
-    unit.map.spans.push_back(e.author(BlockKind::Termination, "", def.termination_block, opt,
-                                      tag_for(BlockKind::Termination, "")));
-    e.line("}");
-    e.blank();
+    if (!def.diagnostic_block.empty()) {
+        e.line("void " + cls + "::diagnostic() {");
+        unit.map.spans.push_back(e.author(BlockKind::Diagnostic, "", def.diagnostic_block, opt,
+                                          tag_for(BlockKind::Diagnostic, "")));
+        e.line("}");
+        e.blank();
+    }
+    if (!def.termination_block.empty()) {
+        e.line("void " + cls + "::terminate() {");
+        unit.map.spans.push_back(e.author(BlockKind::Termination, "", def.termination_block, opt,
+                                          tag_for(BlockKind::Termination, "")));
+        e.line("}");
+        e.blank();
+    }
 
     // ---- the table ---------------------------------------------------------------------------
     // The code fields are NOT emitted here. They are in the method bodies above, and a second
