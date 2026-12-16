@@ -414,6 +414,99 @@ strong check of our arithmetic and of the mechanisms (transmission and propagati
 collision detection, the random streams) but says nothing about *fidelity to OPNET's choices* where
 OPNET had a choice. The reports say which of the two each line rests on.
 
+### Nine modules with no case at all: the specifications (2026-12-17)
+
+Eleven cases cover `netmodel`, `process`, `ethernet`, `ip`, `tcp`, `udp`, `apps`, `rip` and `ospf`.
+**Nine modules have no comparison case of any kind**, and coverage is not fidelity: `bgp`, `eigrp`,
+`isis`, `mpls`, `multicast`, `arp`, `atm`, `framerelay`, `wireless` are pure coverage today.
+
+One **specification** per module is now written, in `sim/validation/cases/`, each labelled as a
+specification in its own first line. A specification is not case notes: it is written *before* any
+reference data exists and says what topology and configuration is to be run on both sides, which
+statistics are compared by their exact registered names and at what dimension, what the acceptance
+band is and where that number comes from, what would make the case inconclusive rather than failing,
+and what the case does **not** test. The reason to write one is the rule of section 8 step 5 - a
+seed list and a band must be declared before the capture, so the history shows the order - extended
+from the band to the whole case definition.
+
+| case id | module | status | the comparison |
+|---|---|---|---|
+| `eigrp-line-convergence` | `eigrp` | **specified, not yet measured** | five routers in a line, one AS, link 2 broken at 60 s. Traffic rates, `EIGRP AS.Routing Table Size` and the forwarding table at three instants through the OT channel. Nearly deterministic on both sides: the protocol draws exactly one jitter, of at most 1e-5 s, on each side |
+| `isis-l1-l2-convergence` | `isis` | **specified, not yet measured** | four routers, one level-1 area, five point-to-point links, one failure at 120 s - `ospf-convergence`'s graph with a different protocol on it. The forwarding tables at two instants and nothing else; it would be the first case whose entire evidence comes through the OT routing-table channel |
+| `bgp-two-as-prefix-exchange` | `bgp` | **specified, blocked** | four routers, two ASes, one eBGP and two iBGP sessions, ten prefixes per AS. Message counts per type index plus the Loc-RIB through the OT channel |
+| `mpls-rsvp-te-signalling` | `mpls` | **specified, blocked** | four label-switching routers in a line, one RSVP-TE LSP. The control plane only: Path and Resv rates, and the path, reservation and blockade state counts |
+| `igmp-pim-sparse-join` | `multicast` | **specified, not yet measured** | a source, an RP, two routers, two receivers on two segments. The IGMP exchange, the PIM-SM control and register traffic, and the replication ratio at the IP layer |
+| `arp-resolution-and-ageing` | `arp` | **specified, blocked** | `eth-switched-lan`'s four stations and bridge with a real IP stack, the cache timing out repeatedly. Built entirely out of Ethernet and IP statistics |
+| `atm-aal5-pvc-switching` | `atm` | **specified, not yet measured** | two hosts, one switch, one CBR PVC, AAL5, lossless and uncongested. Cell and AAL5 delays, the per-class delays, the cell-loss ratio and the switch's per-port rates |
+| `framerelay-pvc-cir-policing` | `framerelay` | **specified, not yet measured** | two FRADs and one switch, offered at 1.675x CIR so the policer tags and discards nothing. Seventeen per-PVC numbers |
+| `wlan-dcf-two-station` | `wireless` | **specified, not yet measured** | two stations ten metres apart, no access point, clean channel. Load and throughput, one transmission attempt per frame, and the backoff distribution against the standard's 15.5 slots |
+
+**Five of the nine are blocked only by mechanical work** - `eigrp`, `isis`, `atm`, `framerelay`,
+`wireless` - which is the same list in each file: the module's library on `netlab_validate`'s link
+line, a `case_*.cpp` with a runner in `builtin_runners()`, an entry in `cases.cpp`, `--require-pass`
+raised, and an EMA generator beside `nlrip.em.c` outside this repository.
+
+**Four are blocked structurally**, and each file names the blocker in its second section:
+
+* **`bgp`** - the `tcp` module hands a datagram down with an ICI whose destination address is a
+  *string* and `ip_encap` reads it as an integer, so BGP has no forwarding path and every network
+  test runs against a relay stub. A case on that stub would be comparing our stub against their
+  stack.
+* **`mpls`** - our `ip` never fills the FEC name and never invokes the MPLS manager, so no FTN entry
+  can match on a real IP path. The data plane is unreachable; the specification is for the
+  signalling plane, which is, and it asks for three repairs first.
+* **`arp`** - ARP cannot run next to the real `ip` module (it requires a module-data type tag `ip`
+  does not publish, and reaches its own fatal path) and has never been wired to the real `ethernet`
+  MAC.
+* **`multicast`** - only for part of its set: the four `IP Interface.*` names need a statistic rename
+  here and carry background traffic there.
+
+**What the specifications established about the two sides' statistic vocabularies**, which is the
+part worth keeping whatever happens to the cases:
+
+* **`framerelay` is 35 of 35 attested verbatim, in both directions**: every name our module
+  registers is in the installation, and every `Frame Relay*` name in the installation is one we
+  register. No other module in the set is exact in both directions.
+* **`atm` is 39 of 39 reference names** - 25 as joined `Group.Name` literals and 14 as (group, name)
+  pairs, which is what a dimensioned registration produces, because it passes the two as separate
+  arguments and the joined string never exists in the file. `sim/docs/atm.md`'s count of 25 is right
+  and its withdrawal of open item 35 is right; the method lesson - **check both forms** - now has a
+  second worked example.
+* **`bgp` (9 names, 13 registrations), `eigrp` (13) and `wireless` (32 WLAN names)** are each
+  attested verbatim and name-for-name complete against the install's own statistic groups, with two
+  exceptions: the reference's base WLAN MAC also registers a global
+  `Wireless LAN.Network Load (bits/sec)` which we do not, and `radio receiver.signal/noise ratio
+  (dB)` is **attested nowhere in the installation** - it is a house name, and since the harness
+  compares by name a target carrying it could never match.
+* **`multicast`** is 20 of 24 verbatim; the four `IP Interface.*` names are the composition mismatch
+  above, and `sim/docs/spec-ip-multicast.md` 23.3 states the base names with a prefix the reference
+  does not use.
+* **`isis`** is the opposite case and corrects this project's own record. `sim/docs/spec-isis.md`
+  18.1 states that the reference's `isis` process model declares **no** statistics and that there is
+  no global `ISIS.Traffic Sent (bits/sec)`. Both are wrong: a plain string scan prints nine names
+  outside the model's C block, and its declaration table - decoded, and cross-validated against the
+  `rsvp` model whose 13-local/2-global split is independently countable from its registration calls
+  - reads **6 local and 3 global**, the third global being exactly the traffic name said not to
+  exist. What survives, and is the important half, is that **nothing under the install's `isis/`
+  tree ever registers any of them**: there is no registration, write or handle declaration in any of
+  its twenty-two files, so the five traffic declarations produce zero samples in any reference run
+  and only the four convergence names get handles, through the shared package.
+* **`arp` registers nothing on either side**, and that is measured rather than assumed: the
+  installation's ARP process model's C body has zero registration calls and no `ARP`-prefixed
+  statistic-group literal exists anywhere in the install.
+
+**What four of the nine agree about and cannot compare: the convergence statistics.** `bgp`,
+`eigrp`, `isis` and `multicast` all declare the reference's `Router`/`Network Convergence Duration`
+and `Activity` names, all four are attested in the install, and in every case the series come from
+the reference's shared routing-convergence package, which has no equivalent here. BGP registers none
+of its four at all; EIGRP registers all four and never writes the two Durations; IS-IS writes all
+four under **our own** quiet-period rule, exposed as a simulation attribute, which was chosen here
+and not measured there; multicast never registers the two network-wide ones. `rip-convergence`
+refused its two convergence statistics on the same grounds in 2026-12-10 and the refusal has held
+up. **A convergence-duration comparison is impossible for every routing protocol in this project
+until that package's rule is measured**, and that measurement - not any individual case - is the
+single highest-value piece of reference-side work outstanding.
+
 ### The simulator-vs-simulator comparisons
 
 Four of the eight are written up here, in the order they were made; the other four have sections of
@@ -1273,6 +1366,17 @@ list over seven requested configurations, which is why every determinism gate li
 
 ## 11. Known gaps
 
+* **Nine modules have no case at all, and now have a specification each** (section 6, "Nine modules
+  with no case at all"). Coverage is not fidelity: `bgp`, `eigrp`, `isis`, `mpls`, `multicast`,
+  `arp`, `atm`, `framerelay` and `wireless` are pure coverage today, and nothing in the eleven cases
+  below touches any of them. The specifications say what each comparison would be, which statistic
+  each side registers under which exact name, and - for the four that are blocked structurally -
+  what has to be built before the case can exist. Two of the gaps they name are not about any one
+  module and belong here: **no convergence-duration comparison is possible for any routing protocol**
+  until the reference's shared routing-convergence package's quiet-period rule is measured, and
+  **no radio comparison is possible at all**, because nine of the fourteen WLAN pipeline stages are
+  protocol-specific overrides whose sources are not in the extracted library and are not anywhere on
+  this machine.
 * **Every one of the eleven ready cases now has an `opnet.ref`.** The last three were captured
   on 2026-12-10 and -11: `ptp-link-throughput-delay` (section 18), `aloha-bus-collisions`
   (section 19) and `mm1-queue` (section 20). What is left is not capture but RE-capture, and it
@@ -1355,9 +1459,22 @@ list over seven requested configurations, which is why every determinism gate li
   reference side, and two of `ip-forward-chain`'s parameters were wrong in the same way
   (section 14). A placeholder is for writing the case down early; it must never be trusted until
   it is measured.
-* The reference side is not reachable at all while the in-VM poller is down, so none of the above
-  can be settled from here (it was up throughout 2026-12-10; a ten-seed capture of the coax case
-  is about eight minutes of wall clock, most of it the poller's one-second polling interval). Everything downstream of a capture is exercised against a test double
+* ~~The reference side is not reachable at all while the in-VM poller is down, so none of the above
+  can be settled from here.~~ **The relay is up, measured 2026-12-17**, and the gap it describes is
+  closed for now: `netlab-validate probe-vm` reports `status available / the VM answered the probe`,
+  and the installation's batch runner answers a `-help` through the relay. What the investigation
+  found is worth recording, because the diagnosis it replaces was reached from the wrong evidence:
+  the poller was indeed dead from some time on 2026-12-12 until the container restarted, but it was
+  revived by that restart - the host rebooted on 2026-12-16 at 13:28 UTC with a kernel upgrade, the
+  container came up with it, and **the poller autostarted and drained the backlog within eleven
+  seconds**, executing a job that had sat in `in/` since 2026-12-12 15:26. There are **two**
+  autostart hooks in the guest, not none: a copy of the poller in the user's Startup folder, which
+  is the instance actually running, and a scheduled task registered to run at system start-up as
+  SYSTEM, whose last run reports a non-zero result (it cannot reach the share as SYSTEM, so the
+  Startup copy is what keeps the relay alive). The earlier reading of "nothing written since
+  2026-12-12 11:57" came from the modification times of the batch files in `done/`, which a move
+  preserves: those are **submission** times, not processing times, and they cannot show when a job
+  ran. Everything downstream of a capture is exercised against a test double
   of the scripts and against hand-written staging samples, and the capture path refuses rather than
   guesses: a case with no statistic selection, a staging file with no seed, a reference with fewer
   than two runs, a summary export that was not clipped to the case's window, and a pattern that
