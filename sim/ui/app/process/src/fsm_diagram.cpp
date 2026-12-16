@@ -375,6 +375,12 @@ void FsmDiagram::paint_transitions(QPainter& p) {
                               sel_.transition == t.index;
         QColor colour = selected ? highlight : ink;
         if (t.unreachable) colour = QColor(150, 110, 20);  // dead code: not ink, not an error
+        // A compiler refused the code on this transition. It overrides the selection's colour on
+        // purpose: an author who has just pressed Compile is looking for the red one, and the
+        // selected transition is already drawn with a thicker pen.
+        if (const auto it = diag_transitions_.find(t.index); it != diag_transitions_.end()) {
+            colour = it->second ? QColor(190, 50, 40) : QColor(190, 140, 20);
+        }
         QPen pen(colour);
         pen.setWidthF(selected ? 3.0 : 1.6);
         // Dead code is dashed, which is the one thing about a transition that is visible without
@@ -499,6 +505,16 @@ void FsmDiagram::paint_states(QPainter& p) {
             p.drawEllipse(circle.adjusted(-6.0, -6.0, 6.0, 6.0));
         }
 
+        // A compiler refused this state's enter or exit block. A SOLID ring, where the engine's
+        // own warning is a dashed one: the two mean different things - "the engine will not like
+        // this" against "a compiler would not take this" - and an author has to be able to tell
+        // which of them they are looking at without reading anything.
+        if (const auto it = diag_states_.find(s.name); it != diag_states_.end()) {
+            p.setPen(QPen(it->second ? QColor(190, 50, 40) : QColor(190, 140, 20), 2.2));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(circle.adjusted(-10.0, -10.0, 10.0, 10.0));
+        }
+
         if (!labels) continue;
         p.setPen(ink);
         const QFontMetrics metrics(font());
@@ -511,6 +527,20 @@ void FsmDiagram::paint_states(QPainter& p) {
         p.drawText(under, Qt::AlignCenter,
                    s.forced ? QStringLiteral("forced") : QStringLiteral("unforced"));
     }
+}
+
+void FsmDiagram::set_diagnostics(std::map<std::string, bool, std::less<>> states,
+                                 std::map<std::size_t, bool> transitions) {
+    diag_states_ = std::move(states);
+    diag_transitions_ = std::move(transitions);
+    viewport()->update();
+}
+
+void FsmDiagram::clear_diagnostics() {
+    if (diag_states_.empty() && diag_transitions_.empty()) return;
+    diag_states_.clear();
+    diag_transitions_.clear();
+    viewport()->update();
 }
 
 void FsmDiagram::paint_pending(QPainter& p) {

@@ -25,6 +25,8 @@
 #include <QString>
 #include <cstddef>
 #include <functional>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -79,6 +81,21 @@ public:
     std::vector<std::size_t> order_of(const std::string& state) const;
 
     // --- selection ------------------------------------------------------------------------
+
+    // --- what a compile said ----------------------------------------------------------------
+    //
+    // The diagram draws a diagnostic where the author wrote the code it is about, which is the
+    // whole point of phase 3.4: a state whose enter block will not compile is marked on the
+    // DIAGRAM, not only in a wall of text about a generated file. It is handed names and
+    // positions and nothing else - which severity belongs to which state is worked out by
+    // `ui::DiagnosticSet` in `sim/ui/core`, where it is tested without a window.
+    //
+    // `true` in either map means an error (or worse); `false` means a warning only. A state or a
+    // transition the maps do not mention is drawn exactly as it was.
+    void set_diagnostics(std::map<std::string, bool, std::less<>> states,
+                         std::map<std::size_t, bool> transitions);
+    void clear_diagnostics();
+    bool has_diagnostics() const { return !diag_states_.empty() || !diag_transitions_.empty(); }
 
     const DiagramSelection& selection() const { return sel_; }
     void select_state(const std::string& name);
@@ -158,6 +175,12 @@ private:
     // own cost test could not see: its machines have no warnings at all. `sim/docs/ui-process.md`
     // section 8.6.
     std::set<std::string, std::less<>> warned_states_;
+    // What the last compile said, by the name or the position of the thing it was about. Kept
+    // across a repaint and across an edit: a diagnostic goes stale when the code it is about
+    // changes, and the editor is what decides that (it clears them when it recompiles or when the
+    // machine it is showing changes), because only the editor knows what was compiled.
+    std::map<std::string, bool, std::less<>> diag_states_;
+    std::map<std::size_t, bool> diag_transitions_;
     bool has_machine_ = false;
 
     DiagramSelection sel_;
