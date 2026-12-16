@@ -1075,22 +1075,37 @@ were found by both reviews and are recorded there once.
     17.31 MB, both inside the noise of a shared machine at load average 15, and an unmeasurable
     micro-optimisation to another agent's hot path is not what a review should leave behind. It is
     recorded here so the next person can take it with a proper measurement.
-35. **Five of the eleven `ATM Switch.*` statistic names are ours, not the reference's, and the
-    other six are dimensioned differently.** Fact F14 says all eleven were read off the install.
-    A grep of the whole extracted library for the literal `ATM Switch.` returns exactly **six**
-    names: `Cell Latency (secs)`, and `Traffic Sent` / `Traffic Received` / `Traffic Dropped`
-    — and of those three, only `Traffic Dropped (packets/sec)` exists, not a bits/sec twin. The
-    remaining four names this module registers under the `ATM Switch.` group — `Buffer Usage
-    (packets)`, `Buffer Usage (bytes)`, `Queuing Delay (sec)` and `Queue Delay Deviation (sec)` —
-    do exist in the reference, in the **IP Interface** group (`ip_output_iface`), not in the ATM
-    switch's. Dimensioning differs too: the reference registers `Cell Latency (secs)` with no
-    index (one per switch, which we match) and the five traffic counters with dimension index
-    **0** — one set for the whole switch — where we register one set per port. Since the only
-    reason to copy a name is that the validation harness compares by name, five of our eleven
-    will never match anything on the reference side and the six that do will be compared against
-    a different dimension. Renaming or re-dimensioning a statistic changes every series the
-    harness reads, so it is not done by a determinism review; it is recorded with the evidence so
-    the fidelity owner can decide.
+35. ~~**Five of the eleven `ATM Switch.*` statistic names are ours, not the reference's.**~~
+    **WITHDRAWN on 2026-12-17. The claim was wrong, and section 9.3 was right all along: all
+    eleven names are the reference's, letter for letter.**
+
+    The error was in the method, and it is worth recording because it is easy to repeat. The item
+    was written from a grep of the extracted library for the literal string `ATM Switch.` — the
+    group, a dot, the name — which found six. But the reference registers the other five through
+    a **dimensioned** registration that takes the group name and the statistic name as **two
+    separate arguments**, so the joined string never appears anywhere in the file and a grep for
+    it cannot find them. Reading the registrations instead of grepping for the joined name shows
+    all eleven: `Cell Latency (secs)`, the six `Traffic Sent`/`Received`/`Dropped` counters in
+    their packets and bits forms, `Buffer Usage (packets)`, `Buffer Usage (bytes)`,
+    `Queuing Delay (sec)` and `Queue Delay Deviation (sec)`.
+
+    Two further things the withdrawn item got wrong. It said the four `Buffer Usage` / delay names
+    exist only in the reference's **IP Interface** group — they exist in both, and the ATM switch
+    registers its own. And it said the reference registers the traffic counters at dimension index
+    0, one set for the whole switch, against our one set per port: both forms exist in the
+    reference, the index-0 ones on its ATM **cloud** device and the dimensioned ones on a switch
+    with ports, which is exactly what section 9.3 already says.
+
+    **What survives, and it is the only part that was ever actionable:** the *dimension* still
+    differs. The reference dimensions the ten statistics other than `Cell Latency` per **queue**;
+    ours are per **port**. And `Cell Latency (secs)` is still a different quantity on each side —
+    an input drawn from a distribution there, a measurement here. Section 9.3 states both, with
+    the evidence, and is the entry to trust.
+
+    The lesson for the next fidelity check: **a statistic name that is assembled from parts at
+    registration cannot be found by searching for the assembled name.** Grepping the install for
+    a joined string proves nothing when it comes back empty.
+
 36. **The AAL5 CRC serialises the whole SDU twice per PDU, once on each side.** `crc_image`
     calls `Packet::to_bytes()`, which allocates and fills a byte vector of the SDU, and the pad
     octets are fed to `crc32_update` one byte at a time in up to 47 separate calls. It is O(SDU)
