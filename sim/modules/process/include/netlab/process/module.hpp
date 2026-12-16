@@ -218,6 +218,16 @@ public:
     void set_modmem(void* m) { modmem_ = m; }
     std::size_t live_processes() const;
 
+    // The two blocks a model's author writes for the kernel rather than for the state machine
+    // (sim/docs/model-authoring.md 3.3). Neither is an invocation: the FSM does not advance, no
+    // interrupt is current, and a KP that needs one answers KpError::NoContext. Logging,
+    // statistics and scalars work.
+    KpStatus run_diagnostic(ProHandle h);  // one process's diagnostic block
+    KpStatus diagnose();                   // every live process's, in slot order
+    // Every live process's termination block, in slot order. Called once by Network at the end
+    // of the run; a model compiled into this build has none and this costs it a virtual call.
+    void run_terminations();
+
     // the current invocation
     const Interrupt* current_interrupt() const { return cur_intrpt_; }
     bool executing() const { return kctx_ != nullptr; }
@@ -411,6 +421,11 @@ public:
     SimTime now() const { return sim_->now(); }
     bool started() const { return started_; }
     bool finished() const { return finished_; }
+    // Ask a module's live processes (or every module's) to run their diagnostic block. This is
+    // the caller that the reference's debugger is: the block says what the model wants to say
+    // about itself, through the log. Nothing in a run calls it.
+    KpStatus diagnose(ObjId module_id);
+    void diagnose_all();  // module creation order, then slot order
 
     // errors / messages
     std::vector<RunError> errors() const;  // sorted by (time, module, order)

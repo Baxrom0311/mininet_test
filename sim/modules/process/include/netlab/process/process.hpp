@@ -53,6 +53,25 @@ public:
     // Bind executives and conditions by name (Binder::exec / Binder::cond).
     virtual void bind(Binder& b) = 0;
 
+    // The three entry points the MODULE calls rather than the state machine. They exist for the
+    // authoring path (sim/docs/model-authoring.md 3.3): a generated model overrides them, every
+    // model compiled into this build ignores them, and the default of each does nothing.
+    //
+    // Called immediately before every invocation, by ProcessorModule::run_process. An authored
+    // model's temporary variables live in a base of the generated class and this assigns that
+    // base a fresh value, which is what makes a temporary genuinely not survive an invocation
+    // while a state variable does. It is NOT called for the nested re-entry of a process that is
+    // already running, because that is refused before it gets here.
+    virtual void reset_temporaries() {}
+    // The model's diagnostic block: what it wants to say about itself when asked. Called from
+    // outside an invocation (ProcessorModule::run_diagnostic / Network::diagnose), so the KPs
+    // that need an interrupt return KpError::NoContext while logging and statistics work.
+    virtual void diagnostic() {}
+    // The model's termination block, called once per live process at the end of the run, after
+    // the last endsim interrupt, in (module creation order, slot order). Writing statistics and
+    // scalars from here works; scheduling does not, because there is nothing left to run.
+    virtual void terminate() {}
+
     // Valid once the module has created the process.
     ProHandle self() const { return self_; }
     ProId id() const;

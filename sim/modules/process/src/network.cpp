@@ -347,9 +347,25 @@ KpStatus Network::run_until(SimTime end, bool final) {
         }
         auto r2 = sim_->run_until(t);
         finished_ = true;
+        // The termination blocks, after the last endsim interrupt and before anything reads the
+        // results: a model's end-of-run obligation is the last thing the run does. The order is
+        // module creation order and then slot order, which is a property of the topology and not
+        // of the partitioning, so it is the same for every thread count. They run even when the
+        // kernel ended badly - a counter that has to be flushed still has to be flushed.
+        for (auto& m : mods_) m->run_terminations();
         if (!r2) return kp_fail(KpError::Kernel);
     }
     return {};
+}
+
+KpStatus Network::diagnose(ObjId module_id) {
+    ProcessorModule* m = module(module_id);
+    if (!m) return kp_fail(KpError::InvalidObject);
+    return m->diagnose();
+}
+
+void Network::diagnose_all() {
+    for (auto& m : mods_) (void)m->diagnose();
 }
 
 // ---- errors / messages ------------------------------------------------------------------------

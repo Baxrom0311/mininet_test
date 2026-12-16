@@ -153,6 +153,11 @@ KpStatus ProcessorModule::run_process(Process& p, InvokeMode mode, ProHandle inv
     p.invoker_ = invoker;
     p.argmem_ = argmem;
     ++p.active_;
+    // A temporary variable does not survive an invocation; a state variable does. On an authored
+    // model each block is a base of the generated class, and this assigns the temporaries' base a
+    // fresh value - which is the whole of the distinction the model file draws between the two.
+    // Every model compiled into this build inherits the default, which does nothing.
+    p.reset_temporaries();
     auto r = p.engine_.invoke();
     --p.active_;
     p.argmem_ = prev_arg;
@@ -221,6 +226,41 @@ KpStatus ProcessorModule::destroy_process(ProHandle h) {
         dead_.push_back(h.slot);  // destroying itself (or an ancestor on the stack): defer
     }
     return {};
+}
+
+// ---- the blocks the module calls, not the machine ---------------------------------------------
+// Both run with this module current (so the KP layer resolves) and with no interrupt of their
+// own: they are not invocations, the FSM does not advance, and a KP that needs an interrupt
+// answers KpError::NoContext rather than reading a stale one. Logging, statistics and scalars
+// work, which is what a diagnostic and an end-of-run obligation are made of.
+
+KpStatus ProcessorModule::run_diagnostic(ProHandle h) {
+    Process* p = process(h);
+    if (!p) return kp_fail(KpError::InvalidProcess);
+    ScopedContext sc(this, kctx_, cur_intrpt_);
+    cur_proc_ = p;
+    p->diagnostic();
+    return {};
+}
+
+KpStatus ProcessorModule::diagnose() {
+    // Slot order, which is creation order and is the same for every thread count.
+    KpStatus st;
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        if (!slots_[i].alive || !slots_[i].proc) continue;
+        if (auto r = run_diagnostic(slots_[i].proc->self()); !r) st = r;
+    }
+    return st;
+}
+
+void ProcessorModule::run_terminations() {
+    for (std::size_t i = 0; i < slots_.size(); ++i) {
+        if (!slots_[i].alive || !slots_[i].proc) continue;
+        Process* p = slots_[i].proc.get();
+        ScopedContext sc(this, kctx_, cur_intrpt_);
+        cur_proc_ = p;
+        p->terminate();
+    }
 }
 
 void ProcessorModule::reap() {

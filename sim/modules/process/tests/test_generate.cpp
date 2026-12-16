@@ -149,9 +149,21 @@ TEST_CASE("the author's code is emitted verbatim, once, in the method named for 
     // model carried rather than inventing a name no method answers to.
     CHECK_FALSE(has(src, "st_INIT_exit\", &"));
 
-    // The two blocks the kernel calls are definitions, not helpers.
+    // The two blocks the kernel calls are definitions of the virtuals `Process` declares for
+    // them, so that the module and the end of the run actually reach the author's code (3.3).
+    CHECK(has(src, "void diagnostic() override;"));
+    CHECK(has(src, "void terminate() override;"));
     CHECK(has(src, "void my_mac::diagnostic()"));
     CHECK(has(src, "void my_mac::terminate()"));
+
+    // The two variable blocks are bases, each value-initialised by a generated constructor - so
+    // that a declaration with no initialiser starts at zero - and the temporaries are given a
+    // fresh value before every invocation, which is what makes them temporary (3.3).
+    CHECK(has(src, "struct my_mac_state {"));
+    CHECK(has(src, "struct my_mac_temporaries {"));
+    CHECK(has(src, "my_mac() : my_mac_state{}, my_mac_temporaries{} {}"));
+    CHECK(has(src, "void reset_temporaries() override { static_cast<my_mac_temporaries&>(*this) = "
+                   "my_mac_temporaries{}; }"));
 
     // The unit registers the model under the name the author gave it, not the identifier.
     CHECK(has(src, "extern \"C\" void netlab_register_my_mac("));
@@ -234,12 +246,19 @@ TEST_CASE("a #line puts a compiler's diagnostic on the author's own line") {
 
     // A line of OURS maps to nothing. If it mapped to a block, a diagnostic about generated
     // scaffolding would be shown to the author as an error in code they never wrote.
+    const std::string decl =
+        "class my_mac final : public process::Process, private my_mac_state, private "
+        "my_mac_temporaries {";
+    REQUIRE(has(r->source, decl));  // or the loop below would assert nothing at all
+    bool checked_one_of_ours = false;
     for (std::size_t i = 0; i < ls.size(); ++i) {
-        if (ls[i] == "class my_mac final : public process::Process {") {
+        if (ls[i] == decl) {
             CHECK(r->map.at(i + 1) == nullptr);
             CHECK(r->map.author_line(i + 1) == 0);
+            checked_one_of_ours = true;
         }
     }
+    CHECK(checked_one_of_ours);
 
     // Every span is a contiguous run of the author's text with nothing of ours inside it. The
     // author_line arithmetic is only correct because of this, so it is asserted rather than
@@ -402,6 +421,34 @@ TEST_CASE("a model that carries no code at all still generates, and binds nothin
     CHECK_FALSE(has(r->source, "b.exec("));
     CHECK_FALSE(has(r->source, "b.cond("));
     CHECK(r->map.spans.empty());
+}
+
+TEST_CASE("a block the model does not have costs the artefact nothing") {
+    // One variable block and not the other: one base, one initialiser, and no reset of something
+    // that is not there. The same rule as every other block - nothing empty is emitted.
+    FsmDef d;
+    d.model = "m";
+    d.states.push_back(st("a"));
+    d.state_vars = {"int seen"};
+    auto r = generate(d);
+    REQUIRE(r.has_value());
+    CHECK(has(r->source, "struct m_state {"));
+    CHECK_FALSE(has(r->source, "m_temporaries"));
+    CHECK(has(r->source, "m() : m_state{} {}"));
+    CHECK_FALSE(has(r->source, "reset_temporaries"));
+
+    // Neither block, no blocks the kernel calls: no constructor of ours, and no override that
+    // would be dead code in the artefact.
+    FsmDef bare;
+    bare.model = "m";
+    bare.states.push_back(st("a"));
+    auto b = generate(bare);
+    REQUIRE(b.has_value());
+    CHECK_FALSE(has(b->source, "m() :"));
+    CHECK_FALSE(has(b->source, "reset_temporaries"));
+    CHECK_FALSE(has(b->source, "diagnostic"));
+    CHECK_FALSE(has(b->source, "terminate"));
+    CHECK(has(b->source, "class m final : public process::Process {"));
 }
 
 TEST_CASE("duplicate exact state or coded-transition names are refused, code-less transitions may repeat") {
