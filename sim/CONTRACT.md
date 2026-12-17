@@ -2,11 +2,58 @@
 
 Goal: a from-scratch C++23 discrete-event network simulator with OPNET-class functionality.
 
-## Clean-room rule (non-negotiable)
-OPNET (Riverbed) code, headers, model files and documentation text are proprietary.
-Never copy or transliterate them. Study behaviour (public docs, observable results, RFCs/standards),
-then implement independently. No OPNET file may be added to this repo. Reference notes live
-outside the repo (docs/opnet-study, untracked). Do not paste long excerpts of them into code/comments.
+## Using the reference's source (changed 2026-12-18)
+Until 2026-12-18 this section was a clean-room rule: no OPNET file could enter the repository, and
+behaviour had to be re-implemented from observation alone. The owner has lifted it, stating that
+Riverbed/OPNET has permitted this project to use OPNET Modeler's code and asking for that
+permission to be exercised in full. The provenance of the permission is recorded here rather than
+assumed, so that a later reader knows exactly what the basis is.
+
+**What is now allowed.**
+- Read the reference's source without restriction and use it as the basis for our code. The old
+  list of "what may be learnt" (state names, transitions, attributes, defaults, statistic names,
+  packet field layouts, pipeline-stage ordering - "that list is exhaustive on purpose") is
+  withdrawn. It was a clean-room boundary and there is no longer one.
+- Copy reference files into the repository, adapt them, and modify them freely.
+- Quote reference code in commit messages, pull requests and comments.
+
+**What does NOT change, and must not be assumed to.**
+- **The third-party section below stands exactly as written.** Riverbed can permit the use of
+  Riverbed's code and nothing else. ns-3 (GPLv2), OMNeT++, INET (LGPL), FRR/BIRD/Quagga and the
+  Linux kernel are still forbidden as sources, and the permissive-only
+  `sim/third_party/<name>/` rule still governs everything that is neither ours nor OPNET's.
+- Qt 6 Widgets stays LGPL, dynamically linked and confined to `sim/ui/app`. Qt Charts is refused.
+- `sim/docs/validation.md` is untouched: a figure still has to come from a run on this machine and
+  say which build, and determinism is still bit-identical across thread counts and partitionings.
+  Ported code is held to the same tests as our own, and much of it will not pass them unchanged -
+  the reference's kernel is not ours (see the porting note below).
+
+**What this requires of every contributor.**
+- **Mark the provenance of anything taken from the reference.** A file copied in keeps a header
+  saying where it came from; a function adapted from reference code says so in a comment above it.
+  This is not a licence formality. It is the only way to answer, later, which parts of this product
+  are our own work, and what would have to be rewritten if the permission's scope turns out
+  narrower than understood. Once the two are mixed without marks, that information is not
+  recoverable.
+- `sim/tools/opnet/cleanroom_scan.py` is kept, and its meaning changes: it is no longer a gate that
+  must report zero, it is an **inventory**. Run it to see what overlaps the reference and to check
+  that the overlap is declared, not to prove there is none.
+
+**Porting note, because "copy the code" does not mean "paste the code".** The reference's C is
+written against the reference's kernel - its KPs, its `Objid`, `Packet*` and `List*`, its memory
+model and its FSM macros. Pasted into this tree it does not compile, and if it were made to
+compile it would silently carry a different kernel's semantics with it. Use it as the authority on
+*what* the model does - the arithmetic, the orderings, the thresholds, the defaults - and write
+that into our kernel, with the provenance marked. The 43-entry disagreement register produced by
+the first reading (2026-12-18) is the worked example of the difference.
+
+Two decisions made under the old rule are NOT reverted by this one:
+- `FsmDef::state_vars` and `temp_vars` describe what OUR class holds, in our names and our types
+  (2026-12-17, `sim/docs/model-authoring.md`). It was argued as a clean-room consequence but
+  stands on its own: 47 of those entries once named types this repository does not contain.
+- Our own naming of layers we implement differently (`atm_switch`/`atm_uni` against the reference's
+  twenty `ams_*`; `fr_access`/`fr_switch` against its five `frms_*`) is a design decision. Revisit
+  it on its merits if the reference's split turns out to be better, not because copying is allowed.
 
 ## Third-party and open-source code (non-negotiable)
 Other simulators and stacks are mature and tempting. The rule is: **study and test against them,
@@ -63,22 +110,44 @@ Depend on other modules only through their public headers. `core` is shared (Sim
 - Every feature ships with tests (theory/analytic where possible). No feature is "done" untested.
 - Commit on your own branch with small, descriptive commits. Never push. Never touch main.
 
-## Studying the real OPNET (reference only)
-A real OPNET Modeler 14.5 installation exists for behavioural study. Access is READ-ONLY and for
-understanding, never for copying:
+## The reference installation: what is actually in it
+A real OPNET Modeler 14.5 installation is on the server. Everything in it may be read and used
+(see the section above). Measured 2026-12-18, the extraction at `~/opnet_std/std/` holds:
+
+| extension | files | size | what it is |
+|---|---|---|---|
+| `.ex.c` | 383 | 15 MB | hand-written C: the algorithms, the pipeline stages, the utilities |
+| `.pr.c` | 172 | 16 MB | generated process-model C - FSM tables, enter/exit executives, `#define NAME op_sv_ptr->NAME` |
+| `.h` | 525 | 3 MB | headers: types, constants, inter-module interfaces |
+| `.pr.m` | 353 | 32 MB | the editable process models (172 of them also present as `.pr.c`) |
+| `.nd.m` | 404 | 37 MB | node models, binary - read with `Ema_Model_Code_Gen`, see `sim/docs/node-models.md` |
+| `.pk.m` | 205 | 1 MB | packet formats |
+| `.ic.m` | 138 | - | ICI formats |
+
+Read the `.ex.c` files first: they are hand-written rather than generated, and they hold the
+arithmetic.
+
+**Do not assume a library is unreadable.** Two of this project's own open items were recorded as
+unsettleable "because the reference computes them inside a library that ships as a header and a
+binary" (`sim/docs/atm.md`, the queue-delay jitter and the EFCI threshold). That is false:
+`~/opnet_std/std/utilities/oms/` holds **48 `.ex.c` files, 1.9 MB of source**, `oms_qm.ex.c` among
+them at 185 KB with the round-robin queue-select table in plain sight - and the EFCI threshold is
+not even there, it is in `ams_tm_support.ex.c`. Check before concluding something cannot be known.
+Earlier waves lost work to this assumption.
+
+Access details:
 - Server (flaky SSH, retry up to 5x with `sleep 4`): `sshpass -p 0 ssh -o StrictHostKeyChecking=no user@100.73.187.66`.
   Standard model library extracted at `~/opnet_std/std/<protocol>/` (.pr.m process models, .nd.m node
   models, .lk.m link models, .pk.m packet formats, .ps.c pipeline stages, .ex.c external code, include/*.h).
-  Use `strings`, `grep`, `xxd` to learn state names, transitions, attributes, defaults, statistic names,
-  packet field layouts and pipeline-stage ordering. That list is exhaustive on purpose. A
-  **declaration** is not on it: a state-variable block is C in the reference's own header types and
-  identifiers, so `FsmDef::state_vars` and `temp_vars` describe what OUR class holds, in our names
-  and our types (decided 2026-12-17; see sim/docs/model-authoring.md).
+  `strings`, `grep` and `xxd` still work on the binary `.m` files. The `state_vars` / `temp_vars`
+  convention stays as decided on 2026-12-17 (see the section above and sim/docs/model-authoring.md).
 - Windows VM with OPNET GUI/CLI: `~/bin/winrun '<cmd.exe command>' [timeout_s]` on the server, e.g.
   `winrun 'dir "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin"'`.
 - Study notes: /Users/baxrom/ish_full/mininet_test/docs/opnet-study/*.md (local, untracked).
-Record what you learned as behaviour specs in your own words in sim/docs/<module>.md
-(state machine tables, attribute lists, formulas). Never commit OPNET text, code or files.
+Record what you learned in sim/docs/<module>.md (state machine tables, attribute lists, formulas),
+and cite the reference file and line you took it from, so the next reader can check it rather than
+trust it. The first reading found two of this project's own recorded "facts" to be wrong
+(`atm.md` F12, `spec-ethernet-arp.md` section 2); a citation is what makes that findable.
 
 ## Building on the server (32 cores shared by many agents)
 Use Ninja and at most `-j8` per agent: `cmake -S sim -B sim/build -G Ninja && cmake --build sim/build -j8 && ctest --test-dir sim/build -j4 --output-on-failure`.

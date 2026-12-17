@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Clean-room overlap scanner (sim/CONTRACT.md).
+"""Reference overlap inventory (sim/CONTRACT.md).
+
+CHANGED 2026-12-18: this was a clean-room gate, and the clean-room rule has been lifted -- the
+reference's source may now be read, copied and adapted. So a non-zero count is no longer a
+failure. The tool keeps its whole job except the verdict: it tells you WHAT of ours overlaps the
+reference word for word, and the contract asks that such overlap be *declared* (a provenance
+header on a copied file, a comment above an adapted function), not that there be none of it.
+Run it to find undeclared overlap, not to prove the count is zero.
 
 Reports every window of text we ship that also occurs, word for word, in the reference model's
-sources, so that copied *prose* cannot survive a review unnoticed. It is a tool, not a unit test:
-the reference tree lives outside this repository and is passed in as an argument.
+sources. It is a tool, not a unit test: the reference tree is passed in as an argument.
 
     python3 sim/tools/opnet/cleanroom_scan.py ~/opnet_std/std/ospf \
         --allow sim/tools/opnet/cleanroom_allow_ospf.txt \

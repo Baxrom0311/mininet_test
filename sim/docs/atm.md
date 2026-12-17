@@ -310,7 +310,14 @@ any cell time.
 One queue per VC on each port. `dequeue` walks the five categories in the fixed order of
 `ServiceCategory` — CBR, rt-VBR, nrt-VBR, ABR, UBR — and round-robins within a category, or
 weighted round-robins when the port is configured for it. The reference's switch accepts only
-round robin and weighted round robin and errors out on anything else (F12).
+round robin and weighted round robin and errors out on anything else (F12). **F12 is wrong --
+corrected 2026-12-18**: the fatal-error function `ams_atm_sw_port_buffer_priority_error` is inside
+`#if 0 ... #endif` in `ams_atm_sw_v3.pr.c:958-976`, its prototype is commented out at line 192 and
+it has no live caller, so Priority Queuing is a supported scheme. The reference's own *default* is
+round robin (`ams_tm_support.ex.c:448`), overridden by the port's `Queuing Scheme` attribute, and
+a priority ordering is built only under PQ and is by configured Weight, not by service category.
+Our strict priority between service categories is therefore not what the reference does by
+default; this is an open finding, and open item 31's premise rests on F12 and falls with it.
 
 Strict priority between categories is what gives a CBR VC a bounded cell delay variation while
 UBR absorbs the slack. Measured, in the end-to-end test: with a 4 Mbit/s egress port (9434
@@ -446,8 +453,10 @@ section overstates what was reproduced:
 One thing in this group is deliberately **not** the variance: `Queue Delay Deviation (sec)` is a
 standard deviation, because its name carries the unit `(sec)` and a variance of a delay is not in
 seconds. The reference hands this series to its shared queue-manager library under a "queuing
-delay jitter" selector, and that library is only a header and a binary in the install, so what it
-computes could not be read. The name was followed instead of guessing. The AAL's `Delay
+delay jitter" selector. **That library is NOT a header and a binary** -- corrected 2026-12-18:
+`~/opnet_std/std/utilities/oms/oms_qm.ex.c` is 185 KB of source and "jitter" appears in it, so
+what it computes can be read and this is an open finding rather than an unknown. The name was
+followed instead of guessing, which may still turn out to be right. The AAL's `Delay
 Variation` names, which carry no unit, are the variance - see 9.1.
 
 Open item 21.
@@ -844,9 +853,15 @@ and the names are registered local *and* global) and F17 (the cell-loss denomina
 once per cell by the injecting node, in counters global to the simulation). Three further facts
 - the dimensioning of the switch statistics, the units of the EPD/PPD thresholds, and
 `Cell Latency` being a drawn rather than a measured latency - turned out to differ from what this
-module does and are now open items 21 and 22. Two more could not be settled from the install at
-all, because the reference computes them inside a library that ships as a header and a binary:
-the queue-delay jitter and the EFCI threshold.
+module does and are now open items 21 and 22. Two more were recorded as impossible to settle from the
+install "because the reference computes them inside a library that ships as a header and a binary:
+the queue-delay jitter and the EFCI threshold". **That was wrong, and was corrected on
+2026-12-18.** `~/opnet_std/std/utilities/oms/` holds 48 `.ex.c` files, 1.9 MB of source, including
+`oms_qm.ex.c` at 185 KB with the round-robin queue-select dispatch table in it; and the EFCI
+threshold is not in that library at all, but in `ams_tm_support.ex.c` around line 1845, where it
+is computed as `efci_thres * q_size / 100` and compared with strict `>` against that queue's
+absolute cell count. Both items are settleable from source and are now open findings, not
+unknowns.
 
 | | Fact | What was found |
 |---|---|---|
@@ -861,7 +876,7 @@ the queue-delay jitter and the EFCI threshold.
 | F9 | GCRA | strict `<` against the limit; the SCR limit is **BT alone**, not BT + CDVT; and a conforming CLP=0 cell writes one `X_1` into both of its buckets |
 | F10 | UPC | nine schemes, five configurations, three actions, four parameter sets; tagging sets CLP=1. **Re-read during review: the bucket pairing of all nine is as implemented** |
 | F11 | translation | VP switching rewrites only the VPI; VC switching rewrites both |
-| F12 | scheduling | round robin and weighted round robin only; anything else is a fatal error |
+| F12 | scheduling | ~~round robin and weighted round robin only; anything else is a fatal error~~ **WRONG, corrected 2026-12-18**: the fatal error is dead code (`#if 0`, no caller). Round robin is the *default*; Priority Queuing is supported, and orders by Weight, not service category |
 | F13 | discard | four thresholds, CLP0/CLP1 × EPD/PPD, as absolute cell counts compared strictly greater-than against the **VC's own** queue occupancy; EPD takes the whole PDU, PPD keeps the AUU cell |
 | F14 | switch statistics | eleven names, including `Cell Latency (secs)` with that spelling; ten of them dimensioned per **queue**, and `Cell Latency` is a drawn latency rather than a measured one |
 | F15 | AAL5 statistics | `ATM.AAL5 Delay (sec)`, `ATM.AAL5 Delay Variation`; a "Delay Variation" value is the **variance**, and each name is registered both local and global |
