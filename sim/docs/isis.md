@@ -16,7 +16,7 @@ and what is still open.
 | `defs.hpp` | `System`, `Interface`, `IntfFsm` (one per interface and level), `Neighbor`, `LevelControl`, the LSP database and the IS-IS route table |
 | `graph.hpp` / `graph.cpp` | the graph and shortest-path package the SPF runs on (§14.1, §21.7 item 1) |
 | `log.hpp` / `log.cpp` | the seven log handles and the eight writers of §20, with the per-category limits |
-| `stats.hpp` / `stats.cpp` | the four traffic statistics and a routing-convergence package (§18) |
+| `stats.hpp` / `stats.cpp` | the four traffic statistics, their network-wide total, and a routing-convergence package (§18) |
 | `formats.hpp` / `formats.cpp` | the `isis_pdu` packet format and the `isis_pkt_rcvd` ICI format (§9.1, §10.1) |
 | `system.hpp` / `system.cpp` | the database operations, the route table, the push into IP, the interface and neighbour lifecycle |
 | `interface.hpp` / `interface.cpp` | PDU transmission over IP, the hello PDUs, the acceptance checks, the DIS election, every periodic timer |
@@ -115,11 +115,18 @@ from the model.
 
 ## Statistics
 
-The `isis` process model declares none of its own (§18.1). This module registers the four
-promoted traffic statistics under the names of the node model's promotion and writes them only
-when the module attribute `write isis traffic stats` is on, so that a default run matches a
-reference capture sample for sample — zero samples. The four convergence statistics are written
-by the package, from the two trigger sites of §18.2.
+The `isis` process model declares **six local and three global** statistics, and registers none of
+them (§18.1 — this paragraph said "declares none of its own" until 2026-12-17, which was the claim
+that correction withdrew). This module registers the four promoted traffic statistics under the
+names of the node model's promotion, plus `ISIS.Traffic Sent (bits/sec)` a second time in global
+scope — the declared interface's third global name, which the reference describes as the
+network-wide total — and writes them only when the module attribute `write isis traffic stats` is
+on, so that a default run matches a reference capture sample for sample: zero samples. The four
+convergence statistics are written by the package, from the two trigger sites of §18.2.
+
+Two scopes of one name are two handles, as in `eigrp`'s `EIGRP.Traffic Sent (bits/sec)`. Every
+router writes the same sample to its local handle and to the global one, so the global series is the
+sum over the routers that write.
 
 Unconditional, always-on diagnostics the tests read: the per-node `Counters` (PDUs sent and
 received by type, LSPs generated and installed, retransmissions, SPF runs, elections, and the

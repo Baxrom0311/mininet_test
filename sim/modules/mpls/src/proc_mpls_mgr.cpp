@@ -388,10 +388,7 @@ void MplsMgr::register_lsp_statistics(process::ObjId lsp_objid) {
     // object behind it, i.e. that its objid names a real topology object (spec 19.1).
     const process::ObjId module_id = module().objid();
     (void)module_id;
-    nd_->lsp_stats.ensure(lsp_objid, [](process::ObjId obj, std::string_view name) {
-        auto h = op_stat_obj_reg(obj, name, OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL);
-        return h ? *h : process::Stathandle{};
-    });
+    nd_->lsp_stats.ensure(lsp_objid, LspStatTable::kp_object_registrar());
 }
 
 }  // namespace netlab::mpls

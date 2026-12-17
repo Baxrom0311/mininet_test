@@ -101,6 +101,10 @@ public:
     const std::map<process::ObjId, LspStatHandles>& all() const { return m_; }
     std::vector<std::string> registered_names() const;
 
+    // The registrar every caller in `src/` uses: the KP layer's object-statistic registration.
+    // Shared so that the setup-time registration cannot drift from the other six.
+    static Registrar kp_object_registrar();
+
 private:
     std::map<process::ObjId, LspStatHandles> m_;
     std::vector<std::string> names_;  // registration order, for the name-set acceptance test

@@ -693,3 +693,25 @@ TEST_CASE("the RSVP process registers exactly the fifteen statistic names") {
     CHECK(local == 13);
     CHECK(global == 2);
 }
+
+TEST_CASE("LSP.Setup Time (seconds) is registered and written when an RSVP-TE LSP comes up") {
+    // The statistic is registered only by the RSVP process (spec-mpls.md 19.1), on the node that
+    // begins the setup, and written when the LSP reaches the established state. Until 2026-12-17
+    // `LspStatTable::ensure_setup_time` was called from this test file alone and from nowhere in
+    // `src/`, so both write sites sat behind a validity check that could never be true.
+    Chain c(3, 0, 20.0, false);
+    REQUIRE(c.sc.run(sec(60)).has_value());
+
+    const auto* samples =
+        c.sc.net().object_stat(c.sc.router("A").rsvp, c.lsp_objid, stat::lsp_setup_time);
+    REQUIRE(samples != nullptr);
+    REQUIRE(samples->size() == 1);
+    // The sample is `now - estab_start_time`: positive, and no longer than the run.
+    CHECK(samples->front().value > 0.0);
+    CHECK(samples->front().value < 60.0);
+    // The LSP really did come up, so the sample is a setup time and not an artefact.
+    CHECK(c.sc.router("A").data->lsp_is_active(c.lsp_objid));
+
+    // A transit hop begins no setup of its own, so it registers nothing against this LSP.
+    CHECK(c.sc.net().object_stat(c.sc.router("B").rsvp, c.lsp_objid, stat::lsp_setup_time) == nullptr);
+}

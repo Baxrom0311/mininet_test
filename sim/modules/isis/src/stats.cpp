@@ -22,6 +22,7 @@ void write_rate(const Stathandle& h, double v, SimTime now) {
 void Stats::register_all(bool write_traffic_stats) {
     write_traffic = write_traffic_stats;
     traffic_sent = reg(stat_name::traffic_sent, OPC_STAT_LOCAL);
+    global_traffic_sent = reg(stat_name::traffic_sent, OPC_STAT_GLOBAL);
     traffic_received = reg(stat_name::traffic_received, OPC_STAT_LOCAL);
     proc_traffic_sent = reg(stat_name::proc_traffic_sent, OPC_STAT_LOCAL);
     proc_traffic_received = reg(stat_name::proc_traffic_received, OPC_STAT_LOCAL);
@@ -41,6 +42,7 @@ void Stats::count_sent(std::uint64_t bits) {
     const SimTime now = op_sim_time().value_or(SimTime{});
     const auto v = static_cast<double>(bits);
     write_rate(traffic_sent, v, now);
+    write_rate(global_traffic_sent, v, now);
     write_rate(proc_traffic_sent, v, now);
 }
 

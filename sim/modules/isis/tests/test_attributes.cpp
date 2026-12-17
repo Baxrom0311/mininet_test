@@ -338,6 +338,30 @@ TEST_CASE("T-29: the traffic statistics have no samples unless they are switched
         double proc = 0;
         for (const auto& sample : t.stat("A", stat_name::proc_traffic_sent)) proc += sample.value;
         CHECK(proc == written);
+        // And to the network-wide total, which the process model declares under the same name in
+        // global scope (sim/docs/spec-isis.md 18.1). Only A writes traffic here, so the global
+        // series carries exactly A's bits.
+        double global = 0;
+        for (const auto& sample : t.global(stat_name::traffic_sent)) global += sample.value;
+        CHECK(global == written);
+    }
+    SECTION("the network-wide total is the sum over every router that writes") {
+        IsisNet t;
+        RouterSpec a = router("1111.1111.1111", {p2p("10.0.0.1", "255.255.255.252", Level::L1)}, Level::L1);
+        RouterSpec b = router("2222.2222.2222", {p2p("10.0.0.2", "255.255.255.252", Level::L1)}, Level::L1);
+        a.write_traffic_stats = true;
+        b.write_traffic_stats = true;
+        t.add("A", a);
+        t.add("B", b);
+        t.connect("A", 0, "B", 0);
+        REQUIRE(t.run(sec(40.0)));
+        double per_router = 0;
+        for (const char* who : {"A", "B"})
+            for (const auto& sample : t.stat(who, stat_name::traffic_sent)) per_router += sample.value;
+        double global = 0;
+        for (const auto& sample : t.global(stat_name::traffic_sent)) global += sample.value;
+        CHECK(per_router > 0);
+        CHECK(global == per_router);
     }
 }
 

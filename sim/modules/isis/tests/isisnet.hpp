@@ -645,6 +645,10 @@ public:
         return *s;
     }
 
+    // A global statistic has no owning module: every router writes into the one series, merged by
+    // (time, module, order).
+    std::vector<Sample> global(std::string_view stat) const { return net_.global_stat(stat); }
+
 private:
     static std::size_t index_of_spec(const RouterSpec& spec, std::size_t physical_index) {
         // The physical interfaces keep their position in the spec's list, which is also their
