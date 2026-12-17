@@ -64,6 +64,18 @@ target_compile_definitions(netlab_validate_tests PRIVATE
 target_link_libraries(netlab_validate_tests PRIVATE netlab_validate Catch2::Catch2WithMain)
 add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 
+# Every format name that more than one module declares must be declared identically. This is the
+# only check in the tree that looks at all of them at once, so it is the only target that links
+# every module that registers a format; it is deliberately separate from netlab_validate_tests,
+# which must stay a test of the reference cases.
+add_executable(netlab_format_agreement_tests tests/test_format_agreement.cpp)
+target_link_libraries(netlab_format_agreement_tests PRIVATE
+  netlab_apps netlab_arp netlab_atm netlab_bgp netlab_eigrp netlab_ethernet netlab_framerelay
+  netlab_ip netlab_isis netlab_mpls netlab_multicast netlab_netaddr netlab_ospf netlab_packet
+  netlab_process netlab_rtesupport netlab_tcp netlab_udp netlab_wireless
+  Catch2::Catch2WithMain)
+add_test(NAME netlab_format_agreement_tests COMMAND netlab_format_agreement_tests)
+
 # The validation suite itself, as a test: every ready case over its full seed list against the
 # checked-in reference numbers. This is the one that would notice a protocol regression, so it runs
 # in ctest and not only by hand. Exit status 0 = every compared statistic passed.

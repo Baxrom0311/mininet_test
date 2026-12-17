@@ -1,0 +1,572 @@
+{
+  "version": 1,
+  "name": "uzbekistan_backbone",
+  "notes": "Uzbekistan National IP Backbone & Central Asia Gateway:\n- UZTELECOM (AS28513) National Core & International Gateway\n- Tashkent-IX (UzIX) Peering LAN connecting UZTELECOM, Sarkor Telecom (AS28910), and East Telecom (AS34770)\n- High-capacity international transit routes:\n  * Tashkent <-> Almaty (Kazakhtelecom AS9198): 12ms RTT, 10G terrestrial optical fiber\n  * Tashkent <-> Moscow (Rostelecom AS12389): 38ms RTT, 10G terrestrial optical fiber\n  * Tashkent <-> Frankfurt (DE-CIX AS6695): 46ms RTT, 10G trans-Eurasian optical fiber\n- Real BGP peering sessions, route reflection, and failover scenarios.",
+  "p4_programs": {},
+  "controllers": {},
+  "devices": {
+    "uztcore": {
+      "id": 1,
+      "type": "router",
+      "x": 340,
+      "y": 240,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.2995,
+        "lon": 69.2401
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "uztcore-eth1": {
+            "ip": "195.158.0.1/24"
+          },
+          "uztcore-eth2": {
+            "ip": "84.54.64.1/24"
+          },
+          "uztcore-eth3": {
+            "ip": "10.28.51.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "195.158.0.1",
+          "networks": [
+            "84.54.64.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.2",
+              "remote_as": 28910
+            },
+            {
+              "ip": "195.158.0.3",
+              "remote_as": 34770
+            },
+            {
+              "ip": "10.28.51.2",
+              "remote_as": 28513,
+              "next_hop_self": true
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "uzix": {
+      "id": 2,
+      "type": "switch",
+      "x": 220,
+      "y": 140,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.3111,
+        "lon": 69.2797
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": false
+      }
+    },
+    "sarkor": {
+      "id": 3,
+      "type": "router",
+      "x": 100,
+      "y": 80,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.305,
+        "lon": 69.26
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "sarkor-eth1": {
+            "ip": "195.158.0.2/24"
+          },
+          "sarkor-eth2": {
+            "ip": "213.230.64.1/24"
+          }
+        },
+        "bgp": {
+          "asn": 28910,
+          "router_id": "195.158.0.2",
+          "networks": [
+            "213.230.64.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "eastel": {
+      "id": 4,
+      "type": "router",
+      "x": 340,
+      "y": 80,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.315,
+        "lon": 69.285
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "eastel-eth1": {
+            "ip": "195.158.0.3/24"
+          },
+          "eastel-eth2": {
+            "ip": "217.29.112.1/24"
+          }
+        },
+        "bgp": {
+          "asn": 34770,
+          "router_id": "195.158.0.3",
+          "networks": [
+            "217.29.112.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "195.158.0.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "uztedge": {
+      "id": 5,
+      "type": "router",
+      "x": 500,
+      "y": 240,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.32,
+        "lon": 69.29
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "uztedge-eth1": {
+            "ip": "10.28.51.2/30"
+          },
+          "uztedge-eth2": {
+            "ip": "82.200.0.1/30"
+          },
+          "uztedge-eth3": {
+            "ip": "87.226.128.1/30"
+          },
+          "uztedge-eth4": {
+            "ip": "80.81.192.1/30"
+          }
+        },
+        "bgp": {
+          "asn": 28513,
+          "router_id": "10.28.51.2",
+          "networks": [
+            "84.54.64.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "10.28.51.1",
+              "remote_as": 28513,
+              "next_hop_self": true
+            },
+            {
+              "ip": "82.200.0.2",
+              "remote_as": 9198
+            },
+            {
+              "ip": "87.226.128.2",
+              "remote_as": 12389
+            },
+            {
+              "ip": "80.81.192.2",
+              "remote_as": 6695
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "kaztel": {
+      "id": 6,
+      "type": "router",
+      "x": 680,
+      "y": 120,
+      "geo": {
+        "city": "almaty",
+        "lat": 43.222,
+        "lon": 76.8512
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "kaztel-eth1": {
+            "ip": "82.200.0.2/30"
+          },
+          "kaztel-eth2": {
+            "ip": "82.200.10.1/24"
+          }
+        },
+        "bgp": {
+          "asn": 9198,
+          "router_id": "82.200.0.2",
+          "networks": [
+            "82.200.10.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "82.200.0.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "rostel": {
+      "id": 7,
+      "type": "router",
+      "x": 700,
+      "y": 240,
+      "geo": {
+        "city": "moscow",
+        "lat": 55.7558,
+        "lon": 37.6173
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "rostel-eth1": {
+            "ip": "87.226.128.2/30"
+          },
+          "rostel-eth2": {
+            "ip": "87.226.10.1/24"
+          }
+        },
+        "bgp": {
+          "asn": 12389,
+          "router_id": "87.226.128.2",
+          "networks": [
+            "87.226.10.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "87.226.128.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "decix": {
+      "id": 8,
+      "type": "router",
+      "x": 700,
+      "y": 360,
+      "geo": {
+        "city": "frankfurt",
+        "lat": 50.1109,
+        "lon": 8.6821
+      },
+      "config": {
+        "daemons": [
+          "bgpd"
+        ],
+        "interfaces": {
+          "decix-eth1": {
+            "ip": "80.81.192.2/30"
+          },
+          "decix-eth2": {
+            "ip": "93.184.216.1/24"
+          }
+        },
+        "bgp": {
+          "asn": 6695,
+          "router_id": "80.81.192.2",
+          "networks": [
+            "93.184.216.0/24"
+          ],
+          "neighbors": [
+            {
+              "ip": "80.81.192.1",
+              "remote_as": 28513
+            }
+          ]
+        },
+        "routes": []
+      }
+    },
+    "clitas": {
+      "id": 9,
+      "type": "host",
+      "x": 200,
+      "y": 340,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.28,
+        "lon": 69.21
+      },
+      "config": {
+        "interfaces": {
+          "clitas-eth1": {
+            "ip": "84.54.64.10/24"
+          }
+        },
+        "gateway": "84.54.64.1",
+        "routes": []
+      }
+    },
+    "srveur": {
+      "id": 10,
+      "type": "server",
+      "x": 840,
+      "y": 360,
+      "geo": {
+        "city": "frankfurt",
+        "lat": 50.115,
+        "lon": 8.69
+      },
+      "config": {
+        "interfaces": {
+          "srveur-eth1": {
+            "ip": "93.184.216.10/24"
+          }
+        },
+        "gateway": "93.184.216.1",
+        "routes": []
+      }
+    }
+  },
+  "links": {
+    "l_uzix_uzt": {
+      "a": {
+        "dev": "uzix",
+        "port": 1
+      },
+      "b": {
+        "dev": "uztcore",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_uzix_sar": {
+      "a": {
+        "dev": "uzix",
+        "port": 2
+      },
+      "b": {
+        "dev": "sarkor",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_uzix_eas": {
+      "a": {
+        "dev": "uzix",
+        "port": 3
+      },
+      "b": {
+        "dev": "eastel",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_uzt_cli": {
+      "a": {
+        "dev": "uztcore",
+        "port": 2
+      },
+      "b": {
+        "dev": "clitas",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "0.5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire"
+      },
+      "up": true
+    },
+    "l_uzt_edge": {
+      "a": {
+        "dev": "uztcore",
+        "port": 3
+      },
+      "b": {
+        "dev": "uztedge",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_edge_kaz": {
+      "a": {
+        "dev": "uztedge",
+        "port": 2
+      },
+      "b": {
+        "dev": "kaztel",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "6ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_edge_ros": {
+      "a": {
+        "dev": "uztedge",
+        "port": 3
+      },
+      "b": {
+        "dev": "rostel",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "19ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_edge_dec": {
+      "a": {
+        "dev": "uztedge",
+        "port": 4
+      },
+      "b": {
+        "dev": "decix",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "23ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_dec_srv": {
+      "a": {
+        "dev": "decix",
+        "port": 2
+      },
+      "b": {
+        "dev": "srveur",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.5ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    }
+  },
+  "scenarios": {
+    "frankfurt_fiber_cut": {
+      "duration": 40,
+      "notes": "Direct Tashkent-Frankfurt optical link (l_edge_dec) is cut at t=10s, BGP reroutes via Moscow/Rostelecom, restored at t=25s.",
+      "apps": [
+        {
+          "id": "ping_frankfurt",
+          "type": "ping",
+          "src": "clitas",
+          "dst": "srveur",
+          "interval": 0.5,
+          "start": 1,
+          "stop": 39,
+          "label": "ping Tashkent -> Frankfurt (46ms RTT baseline)"
+        }
+      ],
+      "events": [
+        {
+          "t": 10,
+          "action": "link_down",
+          "link": "l_edge_dec"
+        },
+        {
+          "t": 25,
+          "action": "link_up",
+          "link": "l_edge_dec"
+        }
+      ]
+    }
+  }
+}

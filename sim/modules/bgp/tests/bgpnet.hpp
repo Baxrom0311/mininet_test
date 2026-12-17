@@ -3,11 +3,14 @@
 // `tcp` module and a minimal IP relay that carries TCP segments between nodes by destination
 // address.
 //
-// The relay is deliberately a stub rather than the real `ip` module: our `tcp` hands its
-// datagrams down with an `inet_encap_req` ICI whose `dest_addr` is a string field, while
-// `ip_encap` reads `dest_addr` as an integer, so the two do not interoperate yet (reported as an
-// open item in sim/docs/bgp.md). Everything above the transport -- the two FSMs, the timers, the
-// collision resolution, the import and export pipelines and the statistics -- is the real thing.
+// The relay is a stub rather than the real `ip` module. The reason recorded here until
+// 2026-12-17 -- an `inet_encap_req` whose `dest_addr` the two sides disagreed about -- was wrong
+// in its detail and is fixed: `tcp` and `udp` now declare that ICI identically, as the
+// reference's thirteen fields, and an address written by one is read by `ip_encap`'s own reader
+// (sim/docs/tcp.md). What has not been done is wiring this harness to the real `ip` module and
+// checking it end to end, so the stub stays until that is measured. Everything above the
+// transport -- the two FSMs, the timers, the collision resolution, the import and export
+// pipelines and the statistics -- is the real thing.
 #include <algorithm>
 #include <atomic>
 #include <map>
@@ -86,8 +89,17 @@ private:
             std::uint32_t dest = 0;
             std::uint32_t src = addr_;
             if (in.ici) {
-                dest = static_cast<std::uint32_t>(in.ici->get_uint("dest_addr").value_or(0));
-                const auto s = static_cast<std::uint32_t>(in.ici->get_uint("src_addr").value_or(0));
+                // The shared `inet_encap_req` carries addresses as canonical text, the way the
+                // reference's InetT_Address structures do, so this stand-in reads them as
+                // ip_encap does.
+                const auto addr_of = [&](std::string_view field) -> std::uint32_t {
+                    auto t = in.ici->get_string(field);
+                    if (!t || t->empty()) return 0;
+                    auto a = netaddr::Ipv4Address::parse(*t);
+                    return a ? a->value() : 0;
+                };
+                dest = addr_of("dest_addr");
+                const auto s = addr_of("src_addr");
                 if (s != 0) src = s;
             }
             const auto it = script_->routes.find(dest);
@@ -102,9 +114,9 @@ private:
                 (void)op_pk_destroy(*pk);
                 return;
             }
-            (void)ind->set_uint("src_addr", src);
-            (void)ind->set_uint("dest_addr", dest);
-            (void)ind->set_int("interface_received", 0);
+            (void)ind->set_string("src_addr", netaddr::Ipv4Address{src}.to_string());
+            (void)ind->set_string("dest_addr", netaddr::Ipv4Address{dest}.to_string());
+            (void)ind->set_string("interface_received", "");
             (void)ind->set_int("congestion_experienced", 0);
             (void)ind->set_int("Type of Service", 0);
             (void)ind->set_int("vrf_index", -1);

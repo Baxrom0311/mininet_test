@@ -1,0 +1,210 @@
+// Every packet and ICI format that more than one module declares must be declared identically.
+//
+// Why this test exists. A format is registered by name. Several modules of one stack declare the
+// same format -- a transport and the network layer both declare the ICIs between them, because
+// neither may depend on the other -- and until 2026-12-17 each of them yielded to whatever was
+// registered first without looking at it. Where two declarations disagreed, the module that
+// registered second wrote fields the registered format did not have; `set_*` returned an error
+// that the call site discarded, and the reader then read a field that had never been set. A
+// destination address lost that way cannot be told from one never written, and nothing in the
+// suite noticed. `inet_encap_req` was wrong in exactly this way in both registration orders.
+//
+// So: the disagreements are pinned here by name, and the pin is exact in both directions. A new
+// one fails this test. Fixing one also fails this test, which is the point -- the fix comes with
+// the removal of its line, and the list can only shrink.
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "netlab/apps/common.hpp"
+#include "netlab/apps/tpal.hpp"
+#include "netlab/arp/formats.hpp"
+#include "netlab/atm/formats.hpp"
+#include "netlab/bgp/formats.hpp"
+#include "netlab/eigrp/message.hpp"
+#include "netlab/ethernet/formats.hpp"
+#include "netlab/framerelay/formats.hpp"
+#include "netlab/ip/formats.hpp"
+#include "netlab/ip/forwarding.hpp"
+#include "netlab/isis/formats.hpp"
+#include "netlab/mpls/ldp.hpp"
+#include "netlab/mpls/processes.hpp"
+#include "netlab/mpls/rsvp.hpp"
+#include "netlab/multicast/formats.hpp"
+#include "netlab/netaddr/formats.hpp"
+#include "netlab/ospf/formats.hpp"
+#include "netlab/process/module.hpp"
+#include "netlab/rtesupport/registry.hpp"
+#include "netlab/tcp/formats.hpp"
+#include "netlab/udp/formats.hpp"
+#include "netlab/wireless/frames.hpp"
+
+using namespace netlab;
+
+namespace {
+
+const char* kind_name(packet::FieldKind k) {
+    switch (k) {
+        case packet::FieldKind::UInt: return "uint";
+        case packet::FieldKind::Int: return "int";
+        case packet::FieldKind::Double: return "dbl";
+        case packet::FieldKind::String: return "str";
+        case packet::FieldKind::Bytes: return "bytes";
+        case packet::FieldKind::Packet: return "pk";
+    }
+    return "?";
+}
+
+// Everything that makes two formats of the same name the same format: the fields, their kinds and
+// widths, in order. Order counts -- two formats listing the same fields in a different order pack
+// to different bytes.
+std::string signature(const packet::Format& f) {
+    std::string s;
+    for (const auto& fd : f.fields()) {
+        s += fd.name;
+        s += ':';
+        s += kind_name(fd.kind);
+        s += '(' + std::to_string(fd.bits) + ") ";
+    }
+    return s;
+}
+
+// name -> signature -> the modules that declared it that way.
+using Census = std::map<std::string, std::map<std::string, std::vector<std::string>>>;
+
+Census take_census() {
+    Census seen;
+    const auto take = [&seen](const char* who, auto&& fn) {
+        packet::FormatRegistry reg;
+        fn(reg);
+        for (const auto& f : reg.all()) seen[f->name()][signature(*f)].push_back(who);
+    };
+
+    take("apps", [](packet::FormatRegistry& r) { apps::register_formats(r); });
+    take("apps::tpal", [](packet::FormatRegistry& r) { apps::tpal::register_formats(r); });
+    take("arp", [](packet::FormatRegistry& r) { arp::register_arp_formats(r); });
+    take("atm", [](packet::FormatRegistry& r) { atm::register_formats(r); });
+    take("bgp", [](packet::FormatRegistry& r) { (void)bgp::register_formats(r); });
+    take("eigrp", [](packet::FormatRegistry& r) { eigrp::register_formats(r); });
+    take("ethernet", [](packet::FormatRegistry& r) { ethernet::register_formats(r); });
+    take("framerelay", [](packet::FormatRegistry& r) { framerelay::register_formats(r); });
+    take("ip", [](packet::FormatRegistry& r) { ip::register_formats(r); });
+    take("ip(segment)", [](packet::FormatRegistry& r) { ip::fwd::register_segment_format(r); });
+    take("isis", [](packet::FormatRegistry& r) { isis::register_formats(r); });
+    take("mpls::ldp", [](packet::FormatRegistry& r) { mpls::register_formats(r); });
+    take("mpls", [](packet::FormatRegistry& r) { mpls::register_all_formats(r); });
+    take("mpls::rsvp", [](packet::FormatRegistry& r) { mpls::rsvp::register_formats(r); });
+    take("multicast", [](packet::FormatRegistry& r) { multicast::register_formats(r); });
+    take("netaddr", [](packet::FormatRegistry& r) { (void)netaddr::formats::register_all(r); });
+    take("ospf", [](packet::FormatRegistry& r) { ospf::register_formats(r); });
+    take("rtesupport", [](packet::FormatRegistry& r) { rtesupport::register_formats(r); });
+    take("udp", [](packet::FormatRegistry& r) { (void)udp::formats::register_all(r); });
+    take("wireless", [](packet::FormatRegistry& r) { wireless::register_formats(r); });
+    {  // tcp registers through a Network rather than a bare registry.
+        process::Network net({.seed = 1, .partitions = 1, .threads = 1});
+        tcp::register_tcp_formats(net);
+        for (const auto& f : net.formats().all()) seen[f->name()][signature(*f)].push_back("tcp");
+    }
+    return seen;
+}
+
+// The formats two modules still declare differently, each a defect with a home in a module
+// document. Remove a line here in the change that makes the two declarations agree.
+const std::set<std::string>& known_disagreements() {
+    static const std::set<std::string> s = {
+        // `arp` carries the address family and an IPv6 address; `ip` and `multicast` declare a
+        // single 64-bit `next_addr`. This is why the arp module cannot yet run next to the real
+        // ip module (sim/docs/arp.md).
+        "ip_arp_req_v4",
+        // `udp` declares the reference's list, `RSVP Packet Route Info` included; `ip` and
+        // `multicast` leave that out, widen the addresses to 64 bits and append `DF`
+        // (sim/docs/ip.md).
+        "ip_encap_ind_v4",
+        "ip_encap_req_v4",
+        // `arp` adds `hsrp_info`, which `ethernet` does not declare (sim/docs/arp.md).
+        "ip_mac_req",
+        // `udp` declares the reference's widths and, for `tpal_req`, `RSVP Parameters` and
+        // `Want Indication`; `apps` declares neither, and orders `tpal_serv_reg` differently
+        // (sim/docs/udp.md).
+        "tpal_ind",
+        "tpal_req",
+        "tpal_serv_reg",
+    };
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("a format name declared by more than one module is declared the same way", "[formats]") {
+    const auto census = take_census();
+
+    std::set<std::string> disagreeing;
+    for (const auto& [name, by_sig] : census) {
+        std::size_t declarers = 0;
+        for (const auto& [sig, who] : by_sig) declarers += who.size();
+        if (declarers > 1 && by_sig.size() > 1) disagreeing.insert(name);
+    }
+
+    // Report the new ones one at a time, with the disagreement spelled out, so the failure says
+    // what to fix rather than only that a count moved.
+    for (const auto& name : disagreeing) {
+        if (known_disagreements().contains(name)) continue;
+        std::string detail = name + " is declared differently by:";
+        for (const auto& [sig, who] : census.at(name)) {
+            detail += "\n  [";
+            for (std::size_t i = 0; i < who.size(); ++i) detail += (i ? ", " : "") + who[i];
+            detail += "]\n    " + sig;
+        }
+        INFO(detail);
+        FAIL_CHECK("a new format-definition disagreement");
+    }
+
+    // And the other direction: a name that no longer disagrees must leave the list, or the list
+    // stops describing the code.
+    for (const auto& name : known_disagreements()) {
+        INFO(name << " is pinned as a known disagreement but the declarations now agree (or the "
+                     "name is gone); remove it from known_disagreements()");
+        CHECK(disagreeing.contains(name));
+    }
+
+    CHECK(disagreeing == known_disagreements());
+}
+
+TEST_CASE("the two ICIs between a transport and ip_encap are the reference's", "[formats]") {
+    // Thirteen fields each, in the reference's order, read off ip/inet_encap_req.ic.m and
+    // ip/inet_encap_ind.ic.m. Both transports declare them, and in either registration order a
+    // destination address written by one is readable by ip_encap.
+    for (const bool udp_first : {true, false}) {
+        process::Network net({.seed = 1, .partitions = 1, .threads = 1});
+        if (udp_first) {
+            REQUIRE(udp::formats::register_all(net.formats()).has_value());
+            tcp::register_tcp_formats(net);
+        } else {
+            tcp::register_tcp_formats(net);
+            REQUIRE(udp::formats::register_all(net.formats()).has_value());
+        }
+
+        auto req = net.formats().find("inet_encap_req");
+        REQUIRE(req);
+        REQUIRE(req->fields().size() == 13);
+        CHECK(req->fields()[1].name == "dest_addr");
+        CHECK(req->fields()[1].kind == packet::FieldKind::String);
+        CHECK(req->fields()[5].name == "RSVP Packet Route Info");
+
+        auto ind = net.formats().find("inet_encap_ind");
+        REQUIRE(ind);
+        REQUIRE(ind->fields().size() == 13);
+        CHECK(ind->fields()[10].name == "dest_addr");  // after congestion_experienced, as in the file
+
+        // The round trip the old pair of definitions dropped.
+        packet::PacketIdGenerator ids;
+        auto ici = packet::Packet::create(ids, SimTime{}, req);
+        REQUIRE(ici.set_string("dest_addr", "192.168.0.1").has_value());
+        auto back = ici.get_string("dest_addr");
+        REQUIRE(back);
+        CHECK(*back == "192.168.0.1");
+    }
+}

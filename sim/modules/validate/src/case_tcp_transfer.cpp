@@ -352,8 +352,17 @@ private:
         std::uint32_t dest = 0;
         std::uint32_t src = addr_;
         if (in.ici) {
-            dest = static_cast<std::uint32_t>(in.ici->get_uint("dest_addr").value_or(0));
-            const auto s = static_cast<std::uint32_t>(in.ici->get_uint("src_addr").value_or(0));
+            // The shared `inet_encap_req` carries addresses as canonical text, the way the
+            // reference's InetT_Address structures do, so this stand-in for ip_encap reads them
+            // as the real one does.
+            const auto addr_of = [&](std::string_view field) -> std::uint32_t {
+                auto t = in.ici->get_string(field);
+                if (!t || t->empty()) return 0;
+                auto a = netaddr::Ipv4Address::parse(*t);
+                return a ? a->value() : 0;
+            };
+            dest = addr_of("dest_addr");
+            const auto s = addr_of("src_addr");
             if (s != 0) src = s;
         }
         // A work-conserving FIFO wire: the frame starts when the wire next goes idle, and this
@@ -381,9 +390,9 @@ private:
             (void)op_pk_destroy(pk);
             return;
         }
-        (void)ind->set_uint("src_addr", src);
-        (void)ind->set_uint("dest_addr", dest);
-        (void)ind->set_int("interface_received", 0);
+        (void)ind->set_string("src_addr", netaddr::Ipv4Address{src}.to_string());
+        (void)ind->set_string("dest_addr", netaddr::Ipv4Address{dest}.to_string());
+        (void)ind->set_string("interface_received", "");
         (void)ind->set_int("congestion_experienced", 0);
         (void)ind->set_int("Type of Service", 0);
         (void)ind->set_int("vrf_index", -1);

@@ -182,8 +182,17 @@ void TestIp::event_exit() {
         // From the local TCP module: route it to the destination node's IP module.
         std::uint32_t dest = 0, src = addr_;
         if (in.ici) {
-            dest = static_cast<std::uint32_t>(in.ici->get_uint("dest_addr").value_or(0));
-            const std::uint32_t s = static_cast<std::uint32_t>(in.ici->get_uint("src_addr").value_or(0));
+            // The shared `inet_encap_req` carries addresses as canonical text (the reference
+            // declares them InetT_Address structures), so this stand-in for ip_encap reads them
+            // the way the real one does.
+            const auto addr_of = [&](std::string_view field) -> std::uint32_t {
+                auto t = in.ici->get_string(field);
+                if (!t || t->empty()) return 0;
+                auto a = netaddr::Ipv4Address::parse(*t);
+                return a ? a->value() : 0;
+            };
+            dest = addr_of("dest_addr");
+            const std::uint32_t s = addr_of("src_addr");
             if (s != 0) src = s;
         }
         const bool drop = script_->drop && script_->drop(module().objid(), f);
@@ -219,9 +228,9 @@ void TestIp::event_exit() {
             (void)op_pk_destroy(*pk);
             return;
         }
-        (void)ind->set_uint("src_addr", src);
-        (void)ind->set_uint("dest_addr", dest);
-        (void)ind->set_int("interface_received", 0);
+        (void)ind->set_string("src_addr", netaddr::Ipv4Address{src}.to_string());
+        (void)ind->set_string("dest_addr", netaddr::Ipv4Address{dest}.to_string());
+        (void)ind->set_string("interface_received", "");
         (void)ind->set_int("congestion_experienced",
                            script_->mark_ce && script_->mark_ce(module().objid(), f) ? 1 : 0);
         (void)ind->set_int("Type of Service", 0);

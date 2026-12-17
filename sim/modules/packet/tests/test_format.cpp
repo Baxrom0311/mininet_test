@@ -99,3 +99,91 @@ TEST_CASE("a real field may be narrower than 64 bits, and then the format is not
     // Above 64 is still refused.
     CHECK(Format::make({"x", {FieldDef{"d", FieldKind::Double, 65}}}).error().code == Errc::invalid_format);
 }
+
+// add_shared: the registration a module uses for a format that a peer module of the same stack
+// also declares. Yielding to the registered definition is right only when the two agree.
+TEST_CASE("add_shared accepts an identical declaration and refuses a different one", "[format]") {
+    const auto def = [] {
+        FormatDef d;
+        d.name = "inet_encap_req";
+        d.fields = {FieldDef::int_("connection_class", 0), FieldDef::string("dest_addr"),
+                    FieldDef::int_("TTL", 0)};
+        return d;
+    };
+
+    FormatRegistry reg;
+
+    SECTION("a free name is registered") {
+        auto first = reg.add_shared(def());
+        REQUIRE(first);
+        CHECK((*first)->fields().size() == 3);
+    }
+
+    SECTION("an identical declaration yields the registered format, not a second one") {
+        auto first = reg.add_shared(def());
+        REQUIRE(first);
+        auto second = reg.add_shared(def());
+        REQUIRE(second);
+        CHECK(*second == *first);  // the same Format object
+        CHECK(reg.all().size() == 1);
+    }
+
+    SECTION("a differing field kind is refused and the message names the field") {
+        REQUIRE(reg.add_shared(def()));
+        auto d = def();
+        d.fields[1] = FieldDef::uint_("dest_addr", 32);
+        auto r = reg.add_shared(std::move(d));
+        REQUIRE_FALSE(r);
+        CHECK(r.error().code == Errc::conflicting_format);
+        CHECK(r.error().message.find("dest_addr") != std::string::npos);
+        CHECK(r.error().message.find("string") != std::string::npos);
+    }
+
+    SECTION("a differing width is refused") {
+        REQUIRE(reg.add_shared(def()));
+        auto d = def();
+        d.fields[2] = FieldDef::int_("TTL", 32);
+        auto r = reg.add_shared(std::move(d));
+        REQUIRE_FALSE(r);
+        CHECK(r.error().code == Errc::conflicting_format);
+        CHECK(r.error().message.find("TTL") != std::string::npos);
+    }
+
+    SECTION("a renamed field is refused, and its position is named") {
+        REQUIRE(reg.add_shared(def()));
+        auto d = def();
+        d.fields[1] = FieldDef::string("destination_addr");
+        auto r = reg.add_shared(std::move(d));
+        REQUIRE_FALSE(r);
+        CHECK(r.error().code == Errc::conflicting_format);
+        CHECK(r.error().message.find("field 2") != std::string::npos);
+    }
+
+    SECTION("a missing field is refused, and the extra one is named") {
+        REQUIRE(reg.add_shared(def()));
+        auto d = def();
+        d.fields.pop_back();
+        auto r = reg.add_shared(std::move(d));
+        REQUIRE_FALSE(r);
+        CHECK(r.error().code == Errc::conflicting_format);
+        CHECK(r.error().message.find("TTL") != std::string::npos);
+    }
+
+    SECTION("the same fields in a different order are a different format") {
+        // Two formats listing the same fields in a different order pack to different bytes, so
+        // the agreement has to be on order too.
+        REQUIRE(reg.add_shared(def()));
+        auto d = def();
+        std::swap(d.fields[0], d.fields[2]);
+        auto r = reg.add_shared(std::move(d));
+        REQUIRE_FALSE(r);
+        CHECK(r.error().code == Errc::conflicting_format);
+    }
+
+    SECTION("add() itself still refuses any duplicate, agreeing or not") {
+        REQUIRE(reg.add(def()));
+        auto r = reg.add(def());
+        REQUIRE_FALSE(r);
+        CHECK(r.error().code == Errc::duplicate_format);
+    }
+}

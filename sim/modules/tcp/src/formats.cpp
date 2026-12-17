@@ -11,8 +11,20 @@ using packet::FieldDef;
 using packet::FormatDef;
 
 void add_format(process::Network& net, FormatDef def) {
-    if (net.formats().find(def.name)) return;  // another module of the stack registered it
     (void)net.formats().add(std::move(def));
+}
+
+// For the two ICIs the transport shares with the network layer: another module of the same stack
+// (udp, or ip) declares them too, and the declarations have to agree field for field. Yielding
+// silently to whatever was registered first -- which is what this did until 2026-12-17 -- loses
+// every write to a field the other definition does not have, and a destination address lost that
+// way cannot be told from one never written. See sim/docs/tcp.md section 2.
+void add_shared_format(process::Network& net, FormatDef def) {
+    const std::string name = def.name;
+    if (auto r = net.formats().add_shared(std::move(def)); !r) {
+        (void)process::kp::op_sim_error(process::kp::OPC_SIM_ERROR_ABORT,
+                                        "tcp: the ICI format '" + name + "' cannot be shared", r.error().message);
+    }
 }
 
 std::uint32_t get_u32(const packet::Packet& pk, std::string_view f) {
@@ -58,15 +70,32 @@ void register_tcp_formats(process::Network& net) {
                                   {FieldDef::int_("conn id", 32), FieldDef::uint_("rem addr", 32),
                                    FieldDef::int_("local port", 32), FieldDef::int_("accept status", 32),
                                    FieldDef::int_("rem port", 32), FieldDef::int_("ICI type", 32)}});
-    add_format(net, FormatDef{std::string(kEncapReqIci),
-                              {FieldDef::uint_("dest_addr", 32), FieldDef::uint_("src_addr", 32),
-                               FieldDef::int_("Type of Service", 32), FieldDef::int_("vrf_index", 32),
-                               FieldDef::int_("ECN", 32), FieldDef::int_("protocol", 32)}});
-    add_format(net, FormatDef{std::string(kEncapIndIci),
-                              {FieldDef::uint_("src_addr", 32), FieldDef::uint_("dest_addr", 32),
-                               FieldDef::int_("interface_received", 32),
-                               FieldDef::int_("congestion_experienced", 32), FieldDef::int_("Type of Service", 32),
-                               FieldDef::int_("vrf_index", 32)}});
+    // The two ICIs between a transport and ip_encap. These are the reference's own field lists,
+    // in the reference's order, read off `ip/inet_encap_req.ic.m` and `ip/inet_encap_ind.ic.m`:
+    // thirteen fields each, with the two addresses and `interface_received` carried as the
+    // canonical text of an address of either family (the reference declares them `structure`,
+    // InetT_Address) and `RSVP Packet Route Info` as an opaque handle. The `udp` module declares
+    // the same two formats; the declarations are identical on purpose and
+    // netlab_validate_tests/test_format_agreement.cpp fails if they ever drift apart.
+    //
+    // Until 2026-12-17 this module declared six fields with 32-bit unsigned addresses instead,
+    // plus a `protocol` field the reference does not have and nothing here ever wrote.
+    add_shared_format(net, FormatDef{std::string(kEncapReqIci),
+                                     {FieldDef::int_("connection_class", 0), FieldDef::string("dest_addr"),
+                                      FieldDef::int_("multicast_major_port", 0), FieldDef::int_("Type of Service", 0),
+                                      FieldDef::string("src_addr"), FieldDef::int_("RSVP Packet Route Info", 64),
+                                      FieldDef::int_("multicast_minor_port", 0), FieldDef::int_("TTL", 0),
+                                      FieldDef::int_("ECN", 0), FieldDef::int_("out_intf_index", 0),
+                                      FieldDef::int_("version", 0), FieldDef::int_("src_mac_addr", 64),
+                                      FieldDef::int_("vrf_index", 0)}});
+    add_shared_format(net, FormatDef{std::string(kEncapIndIci),
+                                     {FieldDef::string("src_addr"), FieldDef::string("interface_received"),
+                                      FieldDef::int_("iface_mtu", 0), FieldDef::real("iface_reliability"),
+                                      FieldDef::real("iface_load"), FieldDef::real("iface_speed"),
+                                      FieldDef::int_("Type of Service", 0), FieldDef::int_("major_port_received", 0),
+                                      FieldDef::int_("minor_port_received", 0),
+                                      FieldDef::int_("congestion_experienced", 0), FieldDef::string("dest_addr"),
+                                      FieldDef::int_("incoming_intf_index", 0), FieldDef::int_("vrf_index", 0)}});
 }
 
 std::uint32_t segment_header_bytes(const SegFields& f) {

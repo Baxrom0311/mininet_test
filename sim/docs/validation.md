@@ -3874,3 +3874,67 @@ sink does reproduce the pair - so it is `netmodel::behaviours::Sink` that does n
 `sum` and `sum-per-time` (the extra row is a zero) and this case compares neither `count` nor `mean`
 of it, so nothing here turns on it; it is written down because the table above would otherwise look
 like this change had left a row missing.
+
+## 23. Every shared format declared the same way (measured 2026-12-17)
+
+A fidelity check that needed no run of the reference and no statistic: the field lists the modules
+declare, compared against each other.
+
+A format is found by name. Several modules of one stack declare the same one — a transport and the
+network layer both declare the ICIs between them, because neither may depend on the other — and
+each of them yielded to whatever was registered first *without looking at it*. Where two
+declarations disagreed, the module that registered second wrote fields the registered format did
+not have, `set_*` returned an error the call site discarded, and the reader read a field that had
+never been set. Nothing in the suite noticed, because nothing in the suite compared the
+declarations.
+
+**How it was measured.** `sim/modules/validate/tests/test_format_agreement.cpp` registers each
+module's formats into a registry of its own, reduces every format to the fields, kinds and widths
+in declaration order, and compares every name that more than one module declares. On the
+development build at `cd1afc05`: **21 names are declared by more than one module; 12 agreed and 9
+did not.**
+
+**What the 9 were.**
+
+| format | modules | the disagreement |
+|---|---|---|
+| `inet_encap_req` | `tcp` vs `udp` | 6 fields with 32-bit unsigned addresses and a non-reference `protocol`, vs the reference's 13 with addresses as canonical text |
+| `inet_encap_ind` | `tcp` vs `udp` | 6 fields vs the reference's 13 |
+| `ip_encap_req_v4` | `ip`, `multicast` vs `udp` | no `RSVP Packet Route Info`, 64-bit addresses, `DF` appended, vs the reference's list |
+| `ip_encap_ind_v4` | `ip`, `multicast` vs `udp` | `dest_addr` in a different position, differing widths |
+| `ip_arp_req_v4` | `arp` vs `ip`, `multicast` | address family and an IPv6 address, vs one 64-bit `next_addr` |
+| `ip_mac_req` | `arp` vs `ethernet` | `hsrp_info` present vs absent |
+| `tpal_req` | `udp` vs `apps` | `RSVP Parameters` and `Want Indication` present vs absent |
+| `tpal_ind` | `udp` vs `apps` | differing widths |
+| `tpal_serv_reg` | `udp` vs `apps` | `Protocol` first vs last |
+
+The four reference files were read directly (`ip/inet_encap_req.ic.m`, `ip/inet_encap_ind.ic.m`,
+`ip/ip_encap_req_v4.ic.m`, `ip/ip_encap_ind_v4.ic.m`) to settle which declaration is faithful. Two
+findings came out of that reading. `udp`'s declarations are the reference's, field for field, in
+all four cases. And the field *order* of `inet_encap_ind` and `ip_encap_ind_v4` genuinely differs
+in the reference — `dest_addr` sits after `congestion_experienced` in the first and after
+`Type of Service` in the second — which is why `sim/docs/spec-ip-icmp.md` and
+`sim/docs/spec-udp-apps.md` give different orders. Both were right; neither was a transcription
+error.
+
+**What was fixed.** The `inet_*` pair, because that one lost a destination address. `tcp` adopted
+the reference's thirteen-field declarations; its non-reference `protocol` field, which nothing ever
+wrote, is gone; its writers put canonical text in `dest_addr`/`src_addr` and its one address reader
+takes either form. Measured after: in both registration orders the registered format has the
+reference's 13 fields and an address written by `tcp` is read back by `ip_encap`'s own reader
+(192.168.0.1 in, 192.168.0.1 out; before the fix, `set_uint` was refused and the reader returned
+nothing). **9 disagreements became 7, and 12 agreements became 14.**
+
+**What holds it.** `FormatRegistry::add_shared` refuses a declaration that differs from one already
+registered, naming the first field that disagrees, and `tcp` and `udp` use it for the shared ICIs.
+`netlab_format_agreement_tests` pins the remaining 7 by name, and the pin is exact in both
+directions: a new disagreement fails it, and so does fixing one without removing its line. The test
+was checked by widening one field of `tcp`'s declaration by 32 bits — it failed and printed both
+declarations.
+
+**Not fixed, and not claimed.** The other 7. The two `ip_*_v4` ones are the lower risk (an ICI is
+never bit-packed, so order costs nothing there, and `DF` is a deliberate addition — but the missing
+`RSVP Packet Route Info` is a real gap). `ip_arp_req_v4` and `ip_mac_req` are the concrete form of
+"`arp` cannot yet run next to the real `ip`". Each is recorded in its module's document. And
+whether BGP can now ride the real `ip` module was **not** measured: the ICI reason for its stub
+relay is gone, but the wiring was not done or tested.

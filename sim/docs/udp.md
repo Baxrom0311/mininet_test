@@ -195,3 +195,28 @@ routing protocol off, because our scenario has none; see
   round earlier, like every other model of this project (spec 5.1 argues why).
 - **No session can be opened at simulation time 0**, and none at the exact instant a service is
   registered: the tables answer by simulation time (see above).
+
+## ICI formats this module declares that another module declares differently
+
+Found on 2026-12-17 by `netlab_format_agreement_tests`, which registers every module's formats
+into its own registry and compares every name that more than one module declares. Each of these is
+a defect: a format is found by name, so where two declarations disagree, the module that registers
+second writes fields the registered format does not have, `set_*` returns an error the call site
+discards, and the reader reads a field that was never set. Nothing distinguishes a value lost that
+way from one never written. The test pins the list by name so that it can only shrink.
+
+This module's declarations of all four encapsulation ICIs are the reference's, field for field.
+Three TPAL ICIs are declared differently by `apps`:
+
+| format | this module declares | `apps` declares |
+|---|---|---|
+| `tpal_req` | the reference's list, `RSVP Parameters` and `Want Indication` included | neither of those two fields; 32-bit widths where the reference's are unrestricted |
+| `tpal_ind` | the reference's widths | 32-bit widths |
+| `tpal_serv_reg` | `Protocol` first, as in the reference | `Protocol` last |
+
+`inet_encap_req` and `inet_encap_ind` were in this list until 2026-12-17, when `tcp` adopted this
+module's (the reference's) declaration of them; see sim/docs/tcp.md. Those two are now registered
+through `FormatRegistry::add_shared`, which refuses a disagreeing declaration outright. The five
+above still use the old silent yield, listed by name in `known_to_disagree` in
+`src/formats.cpp` so that the exception is visible rather than blanket.
+
