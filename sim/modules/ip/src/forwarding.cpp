@@ -702,7 +702,10 @@ void frag_send(ModuleData& md, packet::Packet pk) {
     if (smart) {
         auto ici = op_ici_create(fmt_name::arp_req_v4);
         if (ici) {
-            (void)op_ici_attr_set_int64(*ici, "next_addr", static_cast<std::int64_t>(next.value()));
+            // This module is IPv4-only, so the family is always v4 and `next_addr v6` stays unset.
+            (void)op_ici_attr_set_int32(*ici, arp_attr::next_addr_family, arp_attr::addr_family_v4);
+            (void)op_ici_attr_set(*ici, arp_attr::next_addr_v4,
+                                  packet::Value{static_cast<std::uint64_t>(next.value())});
             (void)op_ici_attr_set_int32(*ici, "minor_port", minor);
             (void)op_ici_install(std::move(*ici));
         }

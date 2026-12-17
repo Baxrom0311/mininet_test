@@ -4104,3 +4104,68 @@ case failed, and `udp::formats::register_all` returned the conflict instead of y
 **What is left.** `ip_arp_req_v4`, the one remaining pin, where `ip` is the faithful one and `arp`'s
 three flat address attributes are a decomposition of the reference's single `structure`. That is a
 design change, not a declaration change — see `sim/docs/arp.md`.
+
+## 27. `ip_arp_req_v4`: the last disagreement, and a handoff that never happened (measured 2026-12-17)
+
+**The claim.** `ip` and `arp` both declare `ip_arp_req_v4`. Section 25 recorded that "`ip` is the
+faithful one" and that collapsing `arp`'s three address attributes into one was a design change
+beyond a declaration fix. **The direction was wrong**, and the cost was larger than recorded.
+
+**Where the answer came from.** Not from the ICI file, which only says `next_addr@structure@@`, but
+from the reference's own code — which is what settled it. `ip/ip_arp_v4.pr.c`:
+
+- `WAIT --[IP_ARRIVAL]--> WAIT / IP_PACKET_HANDLE`, where `IP_PACKET_HANDLE` is
+  `arp_packet_from_ip_handle (intrpt_strm)`;
+- that function takes the attribute with `op_ici_attr_get_ptr (iciptr, "next_addr",
+  (void**) &inet_next_addr_ptr)`, fatal if absent;
+- then reads `inet_address_family_get (inet_next_addr_ptr)`, hands a v6 next hop to the IPv6
+  neighbour-discovery child, and otherwise takes `inet_ipv4_address_get (*inet_next_addr_ptr)`.
+
+`include/ip_addr_v4.h` gives the structure: `unsigned char addr_family` plus a union of an IPv4
+address or a **pointer** to an IPv6 one, with `InetT_Addr_Family` a plain enum — `v4 = 0`, `v6 = 1`,
+`Invalid = 2`, `Unknown = 3`.
+
+So the three pieces the reference reads are family, v6 address, v4 address: exactly what `arp`
+declares. **`arp`'s declaration was the complete one and `ip`'s single integer carried neither the
+family nor an IPv6 address.** Carrying the IPv6 address inline rather than behind a pointer is not a
+shortfall but the correct reimplementation under `sim/CONTRACT.md`, and
+`sim/docs/spec-ethernet-arp.md` section 13.8 had recorded that deviation from the start. The
+specification was right; the open item was not. **Sixth of six** — and the first written by this
+session rather than inherited.
+
+**What it cost.** The one name both declared, `next_addr`, had a different *kind* on each side —
+`uint_` in `arp`, `int_` in `ip` — so neither could read what the other wrote, in either order:
+
+```
+before, ip  first: fields=4  ip's set_int("next_addr") -> ok        arp reads family=MISSING v4=MISSING
+before, arp first: fields=6  ip's set_int("next_addr") -> REFUSED   arp reads family=ok      v4=ok (nothing written)
+after,  either:    fields=6  ip writes family -> ok, addr -> ok     arp reads family=4       v4=192.168.0.1
+```
+
+Both orders ended at `fatal("the ip ICI carries no next-hop address")` in `arp/src/ip_arp_v4.cpp`.
+This is the whole content of "`arp` cannot run next to the real `ip` module": not a lost attribute
+but a handoff that could not happen at all. It is also the only one of the six where the two
+declarations shared a name and disagreed on its *kind* rather than on which names existed.
+
+**What was fixed.** `ip` declares the same six attributes and writes `next_addr family` and
+`next_addr` at both of its `ip_arp_req_v4` sites. It is IPv4-only, so the family is always v4 and
+`next_addr v6` stays unset. `multicast` needed no change; it calls `ip::register_formats`. The family
+values stay 4 and 6 rather than the reference's 0 and 1 — the value never leaves memory and
+spec-ethernet-arp.md 13.8 chose the mnemonic pair deliberately, but the reference's numbering is now
+recorded so that nobody reads ours as a match.
+
+**Zero disagreements.** `known_disagreements()` in `netlab_format_agreement_tests` is now empty.
+**All 21 format names declared by more than one module agree, field for field.** Of the nine the
+census found on 2026-12-17, all nine are closed, in five pull requests.
+
+**A 1:1 check the same reading made possible.** The reference's `WAIT` state carries five
+self-transitions — `IP_ARRIVAL / IP_PACKET_HANDLE` (`tr_9`), `DLL_ARRIVAL / MAC_PACKET_HANDLE`
+(`tr_10`), `TIMER_EXP / ARP_TIMER_HANDLE` (`tr_11`), `NODE_FAILREC / IPv6_ND_INVOKE` (`tr_6`) and
+`UNKNOWN_PACKET / DROP_PACKET` (`tr_12`). `sim/modules/arp/src/ip_arp_v4.cpp` declares the same
+five, with the same condition and executive names and the same transition labels, in the same order.
+
+**What holds it.** A sixth case in `netlab_format_agreement_tests` asserts, in both registration
+orders, the six attributes with their kinds in order, and that the handoff round-trips: family 4 in
+and 4 out, 192.168.0.1 in and out, `next_addr v6` unset. **145 assertions in 6 test cases.** Checked
+by putting `ip`'s `next_addr` back to `int_(..., 64)`: the census case named `ip_arp_req_v4` and the
+new case failed.

@@ -115,10 +115,6 @@ Census take_census() {
 // document. Remove a line here in the change that makes the two declarations agree.
 const std::set<std::string>& known_disagreements() {
     static const std::set<std::string> s = {
-        // `arp` carries the address family and an IPv6 address; `ip` and `multicast` declare a
-        // single 64-bit `next_addr`. This is why the arp module cannot yet run next to the real
-        // ip module (sim/docs/arp.md).
-        "ip_arp_req_v4",
     };
     return s;
 }
@@ -312,5 +308,52 @@ TEST_CASE("the three TPAL ICIs are the reference's, whichever of udp and apps re
         REQUIRE(ici.rec_mut().set_int("Want Indication", 0).has_value());
         REQUIRE(ici.get_int("Want Indication").has_value());
         CHECK(*ici.get_int("Want Indication") == 0);
+    }
+}
+
+TEST_CASE("ip_arp_req_v4 carries the next hop from ip to arp in either order", "[formats]") {
+    // `ip/ip_arp_req_v4.ic.m` declares four attributes and `next_addr` is a `structure` — a pointer
+    // to an `InetT_Address` in the reference (`include/ip_addr_v4.h`: a family byte plus a union of
+    // an IPv4 address or a pointer to an IPv6 one), read with `op_ici_attr_get_ptr`. A pointer value
+    // must not influence results here, so the next hop travels by value in three attributes
+    // (sim/docs/spec-ethernet-arp.md 13.8). `ip` declared a single integer `next_addr` until
+    // 2026-12-17: no family, no IPv6 address, and a different *kind* for the one name the two
+    // modules shared, so neither could read what the other wrote, in either order.
+    for (const bool ip_first : {true, false}) {
+        packet::FormatRegistry reg;
+        if (ip_first) {
+            ip::register_formats(reg);
+            arp::register_arp_formats(reg);
+        } else {
+            arp::register_arp_formats(reg);
+            ip::register_formats(reg);
+        }
+        auto f = reg.find("ip_arp_req_v4");
+        REQUIRE(f);
+        REQUIRE(f->fields().size() == 6);
+        CHECK(f->fields()[0].name == "next_addr family");
+        CHECK(f->fields()[0].kind == packet::FieldKind::Int);
+        CHECK(f->fields()[1].name == "next_addr");
+        CHECK(f->fields()[1].kind == packet::FieldKind::UInt);  // ip wrote this as Int until the fix
+        CHECK(f->fields()[2].name == "next_addr v6");
+        CHECK(f->fields()[2].kind == packet::FieldKind::Bytes);
+        CHECK(f->fields()[3].name == "minor_port");
+        CHECK(f->fields()[4].name == "src_mac_addr");
+        CHECK(f->fields()[5].name == "destroy_after_arping");
+
+        // The handoff itself: what ip/src/forwarding.cpp and ip/src/output_iface.cpp write, read
+        // back the way arp/src/ip_arp_v4.cpp reads it.
+        packet::Ici ici{f};
+        REQUIRE(ici.rec_mut().set_int("next_addr family", 4).has_value());
+        REQUIRE(ici.rec_mut().set_uint("next_addr", 0xC0A80001u).has_value());
+        auto family = ici.get_int("next_addr family");
+        auto addr = ici.get_uint("next_addr");
+        REQUIRE(family);
+        REQUIRE(addr);
+        CHECK(*family == 4);
+        CHECK(*addr == 0xC0A80001u);
+        // IPv4-only: ip leaves the v6 attribute unset, and reading it yields no bytes.
+        auto v6 = ici.get_bytes("next_addr v6");
+        CHECK((!v6 || v6->empty()));
     }
 }
