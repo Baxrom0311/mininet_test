@@ -240,7 +240,9 @@ std::string_view to_string(QueueScheme s);
 enum class RedMode : std::uint8_t { None = 0, Red, Wred };
 
 // `Bandwidth Type` of a QoS scheme / queue weight.
-enum class BandwidthType : std::uint8_t { Relative = 0, Absolute = 1, Remaining = 2 };
+// The reference's `IpC_QoS_*_Bandwidth` (ip_qos_support.h:193-196), values included: the LLQ
+// policer switches on this, and `Not_Used` is its "no limit, use the whole interface" case.
+enum class BandwidthType : std::int8_t { NotUsed = -1, Relative = 0, Absolute = 1, Remaining = 2 };
 
 // ---- processing scheme (spec 16.4) -----------------------------------------------------------
 enum class ProcessingScheme : std::uint8_t { Central = 0, SlotBased = 1 };
