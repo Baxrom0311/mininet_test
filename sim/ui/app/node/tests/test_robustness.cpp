@@ -13,13 +13,18 @@
 #include <QScrollBar>
 #include <QTableWidget>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <optional>
+#include <system_error>
 #include <string>
 #include <vector>
 
 #include "netlab/model/io.hpp"
+#include "netlab/ui/document.hpp"
+#include "netlab/ui/node_layout.hpp"
 #include "node_fixture.hpp"
 #include "qt_events.hpp"
 
@@ -342,4 +347,110 @@ TEST_CASE("a file that is not a model is refused by name", "[robust]") {
     CHECK_FALSE(complaint.isEmpty());
     CHECK(complaint.contains(QStringLiteral("netlab-ui-node-not-a-model.txt")));
     CHECK(f.model() == before);
+}
+
+// --- coordinates out of a document -----------------------------------------------------
+//
+// A node model carries presentation now (`sim/docs/model-authoring.md` 4a), so the two shapes
+// `sim/docs/ui-canvas.md` 3.9 found on the project canvas are reachable here as well: a
+// coordinate that is not finite, and one that is finite and absurd. The guards for them are in
+// `ui::layout_of_node_model`, and these are the cases that say so from the widget's side.
+
+TEST_CASE("a module whose position is not finite is still drawn and still clickable",
+          "[robust]") {
+    model::Model m = project();
+    for (model::Module& mod : m.node_models.front().modules) {
+        if (mod.name == "queue") {
+            mod.has_position = true;
+            mod.x = std::numeric_limits<double>::quiet_NaN();
+            mod.y = 10.0;
+        }
+    }
+    Fixture f(std::move(m));
+    // The document is one the validator complains about, and it opens anyway.
+    CHECK_FALSE(f.document().validity().valid);
+    const ui::NodeLayout& l = f.diagram()->layout();
+    CHECK(l.modules.size() == 6);
+    paint_once(f.diagram()->viewport());
+    // The layout engine answered for it, so it has a box, it is on screen and it can be picked -
+    // which matters because this diagram is the only handle a module has: a module that cannot
+    // be clicked cannot be renamed, deleted or placed properly either.
+    const std::optional<QPoint> at = f.diagram()->pixel_of_module("queue");
+    REQUIRE(at.has_value());
+    click_point(f.diagram()->viewport(), *at);
+    pump();
+    CHECK(f.diagram()->pick().name == "queue");
+    // And it can be dragged, which is how a user gets it out of that state.
+    drag(f.diagram()->viewport(), *at, *at + QPoint(50, 20), 6);
+    pump();
+    const model::Module* q = module_in(f.model(), "station", "queue");
+    REQUIRE(q != nullptr);
+    CHECK(std::isfinite(q->x));
+    CHECK(f.document().validity().valid);
+}
+
+TEST_CASE("a module at 1e300 does not make the rest of the diagram unreachable", "[robust]") {
+    // The worse of the two, because this document is VALID: `model::validate` asks a coordinate
+    // to be finite and nothing else. On the project canvas one node out here put the origin at
+    // -1e300 and nothing on the sheet could be clicked any more.
+    model::Model m = project();
+    for (model::Module& mod : m.node_models.front().modules) {
+        if (mod.name == "drain") {
+            mod.has_position = true;
+            mod.x = 1e300;
+            mod.y = -1e300;
+        }
+    }
+    Fixture f(std::move(m));
+    CHECK(f.document().validity().valid);
+    paint_once(f.diagram()->viewport());
+    const ui::NodeLayout& l = f.diagram()->layout();
+    CHECK(std::isfinite(l.bounds.x0));
+    CHECK(std::isfinite(l.bounds.x1));
+    CHECK(std::abs(l.bounds.x1) < ui::kLayoutCoordLimit * 1.1);
+    // Every OTHER module is still where a pointer can reach it.
+    for (const ui::ModuleBox& b : l.modules) {
+        if (b.name == "drain") continue;
+        CHECK(ui::module_at(l, b.centre()) == std::optional<std::string>(b.name));
+    }
+    // The scroll range is a number of pixels, not an infinity.
+    f.diagram()->zoom_to_fit();
+    pump();
+    CHECK(f.diagram()->horizontalScrollBar()->maximum() >= 0);
+    CHECK(f.diagram()->verticalScrollBar()->maximum() >= 0);
+    // And `drain` itself is at the far edge of what can be reached, so it can be dragged back.
+    CHECK(ui::module_at(l, ui::Point{ui::kLayoutCoordLimit, -ui::kLayoutCoordLimit}) ==
+          std::optional<std::string>("drain"));
+}
+
+TEST_CASE("a dragged position survives a save and a reload", "[robust]") {
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "netlab-ui-node-geometry.nlm";
+    double x = 0.0, y = 0.0;
+    {
+        Fixture f;
+        const QPoint from = f.pixel_of("queue");
+        drag(f.diagram()->viewport(), from, from + QPoint(70, 50), 8);
+        pump();
+        const model::Module* q = module_in(f.model(), "station", "queue");
+        REQUIRE(q != nullptr);
+        REQUIRE(q->has_position);
+        x = q->x;
+        y = q->y;
+        REQUIRE(model::write_file(f.model(), path.string()).has_value());
+    }
+    auto reopened = ui::Document::open(path.string());
+    REQUIRE(reopened.has_value());
+    // Nothing had to be arranged, because everything had a position: the drag's own, and the
+    // ones the other modules were given when the fixture's document was opened or dragged.
+    const model::NodeModel* nm = node_model_of(reopened->model(), "station");
+    REQUIRE(nm != nullptr);
+    for (const model::Module& mod : nm->modules) {
+        if (mod.name != "queue") continue;
+        CHECK(mod.has_position);
+        CHECK(mod.x == x);
+        CHECK(mod.y == y);
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
 }

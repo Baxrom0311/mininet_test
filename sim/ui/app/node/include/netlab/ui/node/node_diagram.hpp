@@ -12,6 +12,12 @@
 // There is no scene graph and there are no item objects. One `QAbstractScrollArea` paints the
 // layout it is holding. A node model is tens of modules, not thousands, but the reason is not
 // size: a second object per module is a second place a name can go stale.
+//
+// A MODULE CAN NOW BE DRAGGED, and the position it is dragged to is a fact of the MODEL
+// (`model::Module::x`/`::y`), reached through `ui::MoveModule` like every other change - see
+// `sim/docs/model-authoring.md` 4a. This view still owns no geometry: it submits a command and
+// redraws whatever the layout says afterwards. What it owns is the GESTURE, which is the one
+// thing a layer with no pointer in it cannot.
 #pragma once
 
 #include <QAbstractScrollArea>
@@ -99,6 +105,8 @@ public:
     double wire_tolerance() const;
     // The module the pointer is on in the middle of a connect gesture, empty when none.
     const std::string& connect_from() const { return connect_from_; }
+    // The module the pointer is dragging, empty when none.
+    const std::string& moving() const { return move_module_; }
 
     // How many boxes and wires the LAST repaint actually drew, as against how many the node
     // model holds. A view that draws what the viewport cannot show pays for every one of them -
@@ -132,8 +140,28 @@ protected:
     void scrollContentsBy(int dx, int dy) override;
 
 private:
+    // What this view is doing with the left button down.
+    //
+    // A PLAIN drag of a module MOVES it, because a module has a position of its own now and
+    // moving one is overwhelmingly the commoner gesture. The connect gesture keeps the same
+    // drag with SHIFT held: the editor's `Connect` form is the discoverable route to a wire and
+    // the drag is the shortcut, where dragging a box is the only route to a position. Shift is
+    // free here in a way it is not on the project canvas - this diagram picks one object at a
+    // time, so there is no additive selection for it to mean.
+    enum class Gesture : std::uint8_t { None = 0, Move, Connect };
+
     const model::Model& model() const { return host_.model(); }
-    void update_scrollbars();
+    // `keep_view` holds the layout point under the viewport's top-left corner still while the
+    // box the scroll bars span is recomputed. It matters during a drag and nowhere else: the box
+    // comes from the modules' own coordinates, so dragging the leftmost box to the right shrinks
+    // the box on the left, which moves the origin, which moves where the pointer points while
+    // the pointer is holding something - and the box then runs away from it. This is the project
+    // canvas's `recompute_content(keep_view)` (`sim/docs/ui-canvas.md` 3.9) in this view's own
+    // terms.
+    void update_scrollbars(bool keep_view = false);
+    void recompute_content(bool keep_view);
+    void drag_to(QPointF at);
+    const ui::ModuleBox* box_of(const std::string& name) const;
     void paint_bands(QPainter& p);
     void paint_wires(QPainter& p);
     void paint_boxes(QPainter& p);
@@ -147,14 +175,27 @@ private:
     ui::NodeLayout layout_;
     Pick pick_;
     double scale_ = 1.0;
+    // The box the scroll bars span: the layout's bounds, clamped to what a scroll bar can
+    // address and never smaller than one window's worth, and during a drag grown to include
+    // what the viewport is already looking at.
+    ui::Rect content_;
     // The layout-space point at the viewport's top-left corner, from the scroll bars.
     ui::Point origin_;
 
+    Gesture gesture_ = Gesture::None;
     // The connect gesture. The source is held by NAME and looked up again on every move, so a
     // module deleted from another editor in the middle of a drag ends the drag rather than
     // dangling.
     std::string connect_from_;
     bool dragging_ = false;
+    // The move gesture, and the same rule about names. `move_origin_` is where the box was when
+    // the gesture started, so the box follows the pointer by the DISTANCE it has travelled
+    // rather than jumping its centre under the pointer.
+    std::string move_module_;
+    ui::Point move_origin_;
+    ui::Point press_model_;
+    QPointF press_px_;
+    bool move_submitted_ = false;
     QPoint pointer_px_;
 
     // What the last repaint drew. Mutable because painting is const as far as this view's own

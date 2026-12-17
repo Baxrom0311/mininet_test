@@ -10,14 +10,15 @@
 //
 // THE ENCODING. The state table is a compound whose fields are, in this order:
 //
-//   fsm_version     Int     the version this table is written in. This build WRITES 2 and READS
-//                           1 and 2; anything else is refused by name rather than guessed at.
+//   fsm_version     Int     the version this table is written in. This build WRITES 3 and READS
+//                           1, 2 and 3; anything else is refused by name rather than guessed at.
 //   model           String  FsmDef::model
 //   initial         String  FsmDef::initial ("" = the first state)
 //   doc             String  FsmDef::doc
 //   subqueue_count  Int     FsmDef::subqueue_count
 //   states          List of compound { name, forced, enter_exec, exit_exec, doc }
 //                           and, from version 2, { enter_code, exit_code }
+//                           and, from version 3, { x, y, has_position }
 //   transitions     List of compound { from, to, condition, executive, name }
 //                           and, from version 2, { condition_code, executive_code }
 //   attributes      List of compound { name, kind, int, double, string, units, doc,
@@ -32,6 +33,24 @@
 //                              super_priority }
 //
 // Decisions worth knowing, each with its reason:
+//
+//  * VERSION 3 ADDED WHERE EACH STATE IS DRAWN, and nothing else: `x`, `y` and `has_position`
+//    beside the state's name. `sim/docs/model-authoring.md` 4a is the decision - a machine of
+//    more than about twenty states is better arranged by its author than by any algorithm, and
+//    an author can now build one. The three fields are read together: a version-3 table carrying
+//    `x` but not `has_position` is refused, exactly as a version-2 table missing `enter_code` is.
+//    Versions 1 and 2 decode with every state unplaced, which is what they mean, and
+//    `ui::layout_fsm` is what answers for such a machine - at creation, and for every model this
+//    build compiles in, none of which has a coordinate and none of which ever will.
+//
+//    `has_position` is a field of its own rather than a sentinel coordinate for the reason the
+//    node model's is: (0, 0) is a position an author can choose, and `model::validate` refuses a
+//    non-finite double inside a `Value`, so there is no spare value to mean "unset".
+//
+//    THE BYTES OF EVERY DOCUMENT HOLDING A PROCESS MODEL CHANGE because of this, whether or not
+//    anybody ever dragged a state. That is the version bump's whole cost and it was priced in 4a:
+//    one model still produces one byte sequence, and the writer's canonical-bytes promise is
+//    untouched; what changed is which bytes.
 //
 //  * VERSION 2 ADDED THE CODE a user writes, and nothing else. `sim/docs/model-authoring.md` has
 //    the design: a state's executive is a NAME the engine binds, and the body behind that name
@@ -71,8 +90,13 @@
 
 namespace netlab::ui {
 
-// What this build writes. Raised to 2 when the state table learnt to carry the user's code.
-inline constexpr std::int64_t kFsmEncodingVersion = 2;
+// What this build writes. Raised to 2 when the state table learnt to carry the user's code, and
+// to 3 when it learnt where each state is drawn.
+inline constexpr std::int64_t kFsmEncodingVersion = 3;
+// The first version in which a state carries a position. A table that declares an older version
+// and holds one is impossible rather than refused - an older version simply has no such field,
+// and a decoder of this encoding reads the fields OF ITS VERSION and no others.
+inline constexpr std::int64_t kFsmStatePositionVersion = 3;
 // The oldest it reads. Every version in [kFsmEncodingVersionMin, kFsmEncodingVersion] decodes;
 // the fields a newer version added come out empty, which is their meaning in an older document.
 inline constexpr std::int64_t kFsmEncodingVersionMin = 1;

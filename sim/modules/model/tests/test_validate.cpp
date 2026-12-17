@@ -55,6 +55,13 @@ TEST_CASE("names must be unique and well formed", "[model][validate]") {
     expect_invalid([](Model& m) { m.nodes[0].name = std::string("a\xff"); }, "nodes[0].name", "UTF-8");
     expect_invalid([](Model& m) { m.nodes[0].name = std::string(300, 'a'); }, "nodes[0].name", "longer than");
     expect_invalid([](Model& m) { m.node_models[0].modules[1].name = "gen"; }, "node_models[0].modules[1].name", "duplicate");
+    // A module's position is held to exactly the rule a node's and a subnet's are: finite, and
+    // nothing more. Checked whether or not the module says it is placed, because the writer
+    // writes both coordinates either way.
+    expect_invalid([](Model& m) { m.node_models[0].modules[0].has_position = true; m.node_models[0].modules[0].x = std::nan(""); },
+                   "node_models[0].modules[0]", "coordinates must be finite");
+    expect_invalid([](Model& m) { m.node_models[0].modules[2].y = std::numeric_limits<double>::infinity(); },
+                   "node_models[0].modules[2]", "coordinates must be finite");
     expect_invalid([](Model& m) { m.name = ""; }, "name", "empty");
     expect_invalid([](Model& m) { m.description = "bad\xc0\xaf"; }, "description", "UTF-8");
 }

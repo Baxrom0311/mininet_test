@@ -11,12 +11,16 @@
 #include <QListWidget>
 #include <unistd.h>
 
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <system_error>
 
+#include "netlab/ui/document.hpp"
 #include "netlab/ui/fsm_commands.hpp"
+#include "netlab/ui/fsm_layout.hpp"
 #include "process_fixture.hpp"
 
 using namespace netlab;
@@ -286,7 +290,7 @@ TEST_CASE("a state name longer than the format carries is not an edit") {
 TEST_CASE("the selected transition's index is checked against what it was pointing at") {
     Fixture f;
     // Two conditions out of `idle`, so that there is something to reorder.
-    drag(f.sheet(), f.pixel_of("idle"), f.pixel_of("init"));
+    connect_drag(f.sheet(), f.pixel_of("idle"), f.pixel_of("init"));
     f.diagram()->select_transition(4);
     type_code(f.editor()->condition_field(), QStringLiteral("timed_out"));
     f.diagram()->select_transition(1);
@@ -389,4 +393,115 @@ TEST_CASE("fifty edits and fifty undos leave the document exactly as it was") {
     // And redoing it all gets back to where we were.
     while (f.document().can_redo()) REQUIRE(f.host().redo());
     CHECK(f.stored().states.size() == 53);
+}
+
+// --- a position this editor did not write ----------------------------------------------------
+//
+// A state's position comes out of a document, so it is input, and the two guards
+// `sim/docs/ui-canvas.md` 3.9 records apply to it. Neither coordinate below can be produced by
+// `ui::MoveState`, which refuses the first and clamps the second: both are documents.
+
+namespace {
+
+model::Model machine_with_position(const char* state, double x, double y) {
+    process::FsmDef def = machine();
+    for (process::StateDef& s : def.states) {
+        if (s.name == state) {
+            s.x = x;
+            s.y = y;
+            s.has_position = true;
+        }
+    }
+    model::Model m = sample_document();
+    m.process_models.front().state_table = ui::encode_fsm(def);
+    return m;
+}
+
+}  // namespace
+
+TEST_CASE("a state whose stored position is not a number is still drawn and still draggable") {
+    Fixture f(machine_with_position("idle", std::numeric_limits<double>::quiet_NaN(), 0.0));
+    QApplication::processEvents();
+    CHECK(f.editor()->banner().isEmpty());  // it is not a version complaint: the table is fine
+    REQUIRE(f.diagram()->layout().states.size() == 3);
+    const ui::FsmStateItem* idle = f.diagram()->layout().state("idle");
+    REQUIRE(idle != nullptr);
+    CHECK_FALSE(idle->placed);
+    CHECK(std::isfinite(idle->at.x));
+
+    // It can be reached, which is the point: the diagram is the only handle a state has, so a
+    // state that cannot be clicked cannot be renamed, deleted, or placed properly either.
+    click(f.sheet(), f.pixel_of("idle"));
+    CHECK(f.diagram()->selection().state == "idle");
+    const QPoint at = f.pixel_of("idle");
+    drag(f.sheet(), at, at + QPoint(60, 40), 8);
+    const process::FsmDef after = f.stored();
+    for (const process::StateDef& s : after.states) {
+        if (s.name != "idle") continue;
+        CHECK(s.has_position);
+        CHECK(std::isfinite(s.x));
+    }
+    // And one drag has made the document saveable again: `model::validate` refuses a non-finite
+    // double inside a `Value`, so before the drag this document could not be written.
+    CHECK(model::validate(f.model()).has_value());
+}
+
+TEST_CASE("a state at 1e300 does not put the rest of the machine out of reach") {
+    Fixture f(machine_with_position("send", 1e300, -1e300));
+    QApplication::processEvents();
+    const ui::FsmLayout& l = f.diagram()->layout();
+    REQUIRE(l.states.size() == 3);
+    CHECK(std::abs(l.bounds.x1) < ui::kLayoutCoordLimit * 1.1);
+    CHECK(std::abs(l.bounds.y0) < ui::kLayoutCoordLimit * 1.1);
+    // The scroll range is a finite number of pixels, which is the thing the clamp buys: an
+    // unclamped 1e300 makes `static_cast<int>` undefined and the scroll bars meaningless.
+    CHECK(f.sheet()->parentWidget() != nullptr);
+    CHECK(f.editor()->banner().isEmpty());
+    // The two states that are where they always were are still clickable.
+    click(f.sheet(), f.pixel_of("idle"));
+    CHECK(f.diagram()->selection().state == "idle");
+    click(f.sheet(), f.pixel_of("init"));
+    CHECK(f.diagram()->selection().state == "init");
+    // And `Arrange automatically` is the way back for the one that is not.
+    f.editor()->action(QStringLiteral("process.arrange"))->trigger();
+    for (const ui::FsmStateItem& s : f.diagram()->layout().states) {
+        CHECK(std::abs(s.at.x) < 100000.0);
+    }
+}
+
+TEST_CASE("a dragged state survives a save and a reload") {
+    Fixture f;
+    const QPoint at = f.pixel_of("send");
+    drag(f.sheet(), at, at + QPoint(130, 70), 12);
+    const process::StateDef* moved = nullptr;
+    const process::FsmDef before = f.stored();
+    for (const process::StateDef& s : before.states) {
+        if (s.name == "send") moved = &s;
+    }
+    REQUIRE(moved != nullptr);
+    REQUIRE(moved->has_position);
+    const double x = moved->x;
+    const double y = moved->y;
+
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() /
+        ("netlab_ui_process_geom_" + std::to_string(static_cast<long long>(::getpid())));
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const std::string path = (dir / "placed.nlm").string();
+    REQUIRE(f.host().save_as(path).has_value());
+    auto opened = ui::Document::open(path);
+    REQUIRE(opened.has_value());
+    const auto def = ui::decode_fsm(opened->model().process_models.front());
+    REQUIRE(def.has_value());
+    bool seen = false;
+    for (const process::StateDef& s : def->states) {
+        if (s.name != "send") continue;
+        seen = true;
+        CHECK(s.has_position);
+        CHECK(s.x == x);
+        CHECK(s.y == y);
+    }
+    CHECK(seen);
+    std::filesystem::remove_all(dir, ec);
 }

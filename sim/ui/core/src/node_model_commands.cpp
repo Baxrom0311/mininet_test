@@ -1,7 +1,11 @@
 #include "netlab/ui/node_model_commands.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
+#include <vector>
+
+#include "netlab/ui/node_layout.hpp"  // computed_module_positions, kLayoutCoordLimit
 
 #include "edit_detail.hpp"
 
@@ -290,6 +294,116 @@ void SetProcessModel::revert(Model& m) {
     if (model::Module* mod = find_by_name(nm->modules, module_); mod != nullptr) {
         mod->process_model = old_;
     }
+}
+
+// --- MoveModule --------------------------------------------------------------------------
+
+MoveModule::MoveModule(std::string node_model, std::string module, double x, double y)
+    : nm_(std::move(node_model)), module_(std::move(module)), x_(x), y_(y) {}
+
+std::string MoveModule::describe() const { return "move " + module_; }
+
+EditError MoveModule::apply(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    model::Module* mod = find_by_name(nm->modules, module_);
+    if (mod == nullptr) return EditError::NoSuchObject;
+    // What the validator refuses, this refuses. A NaN or an infinity is not a position.
+    if (!std::isfinite(x_) || !std::isfinite(y_)) return EditError::ValueInvalid;
+    // A finite coordinate far outside anything a pointer could reach is clamped rather than
+    // refused: see `ui::kLayoutCoordLimit`. The clamped value is what `x()`/`y()` report, so a
+    // caller is told what was stored rather than what it asked for.
+    x_ = std::clamp(x_, -kLayoutCoordLimit, kLayoutCoordLimit);
+    y_ = std::clamp(y_, -kLayoutCoordLimit, kLayoutCoordLimit);
+    // A click is a press and a release at one place, which is a move to where the module already
+    // is - and an undo entry that undoes nothing plus a document claiming unsaved changes. The
+    // module must already BE placed for that to hold: placing one for the first time at exactly
+    // the coordinates it happened to carry while unplaced is a real edit.
+    if (mod->has_position && mod->x == x_ && mod->y == y_) return EditError::NothingToDo;
+    old_x_ = mod->x;
+    old_y_ = mod->y;
+    old_placed_ = mod->has_position;
+    mod->x = x_;
+    mod->y = y_;
+    mod->has_position = true;
+    return EditError::Ok;
+}
+
+void MoveModule::revert(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return;
+    if (model::Module* mod = find_by_name(nm->modules, module_); mod != nullptr) {
+        mod->x = old_x_;
+        mod->y = old_y_;
+        // Back to UNPLACED if that is what it was. Undoing the first drag of a module has to
+        // give the layout engine its module back, not leave it pinned where the drag began.
+        mod->has_position = old_placed_;
+    }
+}
+
+bool MoveModule::absorb(const Command& next) {
+    const MoveModule* m = dynamic_cast<const MoveModule*>(&next);
+    return m != nullptr && merge(*m);
+}
+
+bool MoveModule::merge(const MoveModule& next) {
+    if (next.nm_ != nm_ || next.module_ != module_) return false;
+    // The ORIGINAL old position stays, including whether there was one: one undo goes back to
+    // where the drag started, not to wherever the pointer was one event ago.
+    x_ = next.x_;
+    y_ = next.y_;
+    return true;
+}
+
+// --- ArrangeNodeModel ----------------------------------------------------------------------
+
+ArrangeNodeModel::ArrangeNodeModel(std::string node_model) : nm_(std::move(node_model)) {}
+
+std::string ArrangeNodeModel::describe() const { return "arrange " + nm_; }
+
+EditError ArrangeNodeModel::apply(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return EditError::NoSuchObject;
+    // Computed with nothing stored taken into account, which is what makes this the arrangement
+    // a model is GIVEN rather than a rearrangement of the one it has.
+    const std::vector<Point> want = computed_module_positions(m, nm_);
+    if (want.size() != nm->modules.size()) return EditError::NoSuchObject;
+    bool changes = false;
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const model::Module& mod = nm->modules[i];
+        if (!mod.has_position || mod.x != want[i].x || mod.y != want[i].y) {
+            changes = true;
+            break;
+        }
+    }
+    // Every module already where the engine would put it: the edit asks for the state the model
+    // is in. `Ok` here would cost an undo entry, a discarded redo branch and a modified flag.
+    if (!changes) return EditError::NothingToDo;
+    before_.clear();
+    before_.reserve(nm->modules.size());
+    for (std::size_t i = 0; i < nm->modules.size(); ++i) {
+        model::Module& mod = nm->modules[i];
+        before_.push_back(Where{mod.x, mod.y, mod.has_position});
+        mod.x = want[i].x;
+        mod.y = want[i].y;
+        mod.has_position = true;
+    }
+    return EditError::Ok;
+}
+
+void ArrangeNodeModel::revert(Model& m) {
+    model::NodeModel* nm = find_by_name(m.node_models, nm_);
+    if (nm == nullptr) return;
+    if (nm->modules.size() != before_.size()) return;
+    for (std::size_t i = 0; i < before_.size(); ++i) {
+        nm->modules[i].x = before_[i].x;
+        nm->modules[i].y = before_[i].y;
+        nm->modules[i].has_position = before_[i].placed;
+    }
+}
+
+std::size_t ArrangeNodeModel::footprint() const {
+    return sizeof(ArrangeNodeModel) + nm_.size() + before_.size() * sizeof(Where);
 }
 
 // --- SetModuleAttr -----------------------------------------------------------------------

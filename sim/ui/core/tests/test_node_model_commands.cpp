@@ -1,9 +1,13 @@
 // The node-model command set: modules, their kinds, their process models, and the wiring.
 #include <catch2/catch_test_macros.hpp>
 
+#include <limits>
 #include <memory>
+#include <vector>
 
 #include "netlab/model/io.hpp"
+#include "netlab/ui/document.hpp"
+#include "netlab/ui/node_layout.hpp"
 #include "netlab/ui/node_model_commands.hpp"
 #include "sample.hpp"
 
@@ -318,4 +322,154 @@ TEST_CASE("a disconnect of something that is not there is refused") {
     model::Model m = sample();
     ui::Disconnect d("station", "nope");
     refused(m, d, EditError::NoSuchObject);
+}
+
+// --- moving a module, and arranging a whole node model --------------------------------------
+//
+// `sim/docs/model-authoring.md` 4a. A module's position is a fact of the model now, so moving
+// one is a command with an undo entry, and the editors keep a way to throw an arrangement away
+// and get the computed one back.
+
+TEST_CASE("a module is moved and the move is taken back") {
+    model::Model m = sample();
+    ui::MoveModule move("station", "queue", 120.0, -40.0);
+    apply_revert_equal(m, move);
+    // Applied again: the position and the flag are both what was asked for.
+    REQUIRE(move.apply(m) == EditError::Ok);
+    const model::Module* q = module_named(m, "queue");
+    REQUIRE(q != nullptr);
+    CHECK(q->has_position);
+    CHECK(q->x == 120.0);
+    CHECK(q->y == -40.0);
+    // And the undo gives the layout engine its module back rather than pinning it where the
+    // drag began: it was never placed before.
+    move.revert(m);
+    CHECK_FALSE(module_named(m, "queue")->has_position);
+}
+
+TEST_CASE("moving a module that is not there, or to where it already is") {
+    model::Model m = sample();
+    ui::MoveModule gone("station", "nope", 1.0, 1.0);
+    refused(m, gone, EditError::NoSuchObject);
+    ui::MoveModule wrong_model("nope", "queue", 1.0, 1.0);
+    refused(m, wrong_model, EditError::NoSuchObject);
+
+    ui::MoveModule first("station", "queue", 10.0, 10.0);
+    REQUIRE(first.apply(m) == EditError::Ok);
+    // A click is a press and a release at one place. `Ok` would cost an undo entry, a discarded
+    // redo branch and a modified flag for an edit that changed nothing.
+    ui::MoveModule again("station", "queue", 10.0, 10.0);
+    refused(m, again, EditError::NothingToDo);
+}
+
+TEST_CASE("placing a module for the first time at the coordinates it already carried is an edit") {
+    // A module that is not placed still has an x and a y in the file, both zero. Dropping one at
+    // (0, 0) is a real edit even though neither coordinate changes, because `has_position` does.
+    model::Model m = sample();
+    ui::MoveModule move("station", "queue", 0.0, 0.0);
+    REQUIRE(move.apply(m) == EditError::Ok);
+    CHECK(module_named(m, "queue")->has_position);
+}
+
+TEST_CASE("a move refuses a coordinate that is not a position, and clamps an absurd one") {
+    model::Model m = sample();
+    ui::MoveModule nan("station", "queue", std::numeric_limits<double>::quiet_NaN(), 0.0);
+    refused(m, nan, EditError::ValueInvalid);
+    ui::MoveModule inf("station", "queue", 0.0, -std::numeric_limits<double>::infinity());
+    refused(m, inf, EditError::ValueInvalid);
+    // Which is the validator's own rule: such a document is one it complains about.
+    ui::MoveModule far("station", "queue", 1e300, -1e300);
+    REQUIRE(far.apply(m) == EditError::Ok);
+    CHECK(far.x() == ui::kLayoutCoordLimit);
+    CHECK(far.y() == -ui::kLayoutCoordLimit);
+    CHECK(module_named(m, "queue")->x == ui::kLayoutCoordLimit);
+    CHECK(model::validate(m).has_value());  // and the document stays valid
+}
+
+TEST_CASE("one drag is one undo entry") {
+    ui::Document doc(sample());
+    // The first move of the gesture goes through `run`; the rest coalesce.
+    REQUIRE(doc.run(std::make_unique<ui::MoveModule>("station", "queue", 10.0, 0.0)) ==
+            EditError::Ok);
+    for (int i = 2; i <= 40; ++i) {
+        REQUIRE(doc.run_coalescing(std::make_unique<ui::MoveModule>(
+                    "station", "queue", 10.0 * i, 0.0)) == EditError::Ok);
+    }
+    const model::Module* q = nullptr;
+    for (const model::Module& mod : doc.model().node_models[0].modules) {
+        if (mod.name == "queue") q = &mod;
+    }
+    REQUIRE(q != nullptr);
+    CHECK(q->x == 400.0);
+    // One entry, whose undo goes back to where the DRAG started - which was "not placed at all".
+    REQUIRE(doc.undo());
+    CHECK_FALSE(doc.can_undo());
+    for (const model::Module& mod : doc.model().node_models[0].modules) {
+        if (mod.name == "queue") CHECK_FALSE(mod.has_position);
+    }
+    CHECK(doc.model() == sample());
+    // And redo puts the whole drag back in one step.
+    REQUIRE(doc.redo());
+    for (const model::Module& mod : doc.model().node_models[0].modules) {
+        if (mod.name == "queue") CHECK(mod.x == 400.0);
+    }
+}
+
+TEST_CASE("a drag of a different module is a different undo entry") {
+    ui::Document doc(sample());
+    REQUIRE(doc.run(std::make_unique<ui::MoveModule>("station", "queue", 10.0, 0.0)) ==
+            EditError::Ok);
+    // `absorb` refuses a move of another module, which is how a view is told the gesture ended.
+    REQUIRE(doc.run_coalescing(std::make_unique<ui::MoveModule>("station", "tx", 10.0, 0.0)) ==
+            EditError::Ok);
+    REQUIRE(doc.undo());
+    REQUIRE(doc.can_undo());
+}
+
+TEST_CASE("arrange replaces every position with the computed one, and one undo brings them back") {
+    model::Model m = sample();
+    // Three placed by hand, one left alone, so the revert has both states to restore.
+    REQUIRE(ui::MoveModule("station", "queue", 1.0, 2.0).apply(m) == EditError::Ok);
+    REQUIRE(ui::MoveModule("station", "tx", 3.0, 4.0).apply(m) == EditError::Ok);
+    REQUIRE(ui::MoveModule("station", "rx", 5.0, 6.0).apply(m) == EditError::Ok);
+    const model::Model before = m;
+
+    ui::ArrangeNodeModel arrange("station");
+    REQUIRE(arrange.apply(m) == EditError::Ok);
+    CHECK(arrange.modules_arranged() == station(m).modules.size());
+    const std::vector<ui::Point> want = ui::computed_module_positions(m, "station");
+    REQUIRE(want.size() == station(m).modules.size());
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        CHECK(station(m).modules[i].has_position);
+        CHECK(station(m).modules[i].x == want[i].x);
+        CHECK(station(m).modules[i].y == want[i].y);
+    }
+    // The diagram is then wholly the computed arrangement again - which is what lets a view put
+    // the band guides back.
+    CHECK(ui::layout_of_node_model(m, "station").placed == want.size());
+
+    arrange.revert(m);
+    CHECK(m == before);
+
+    // Asked a second time it has nothing to do.
+    ui::ArrangeNodeModel again("station");
+    REQUIRE(again.apply(m) == EditError::Ok);
+    ui::ArrangeNodeModel third("station");
+    refused(m, third, EditError::NothingToDo);
+
+    ui::ArrangeNodeModel nowhere("nope");
+    refused(m, nowhere, EditError::NoSuchObject);
+}
+
+TEST_CASE("arrange leaves the document valid and the bytes canonical") {
+    model::Model m = sample();
+    REQUIRE(ui::ArrangeNodeModel("station").apply(m) == EditError::Ok);
+    REQUIRE(model::validate(m).has_value());
+    const auto a = model::write(m);
+    REQUIRE(a.has_value());
+    // The same model, arranged a second time from scratch, is the same bytes: the arrangement is
+    // a pure function of the model and nothing about it depends on this machine or this run.
+    model::Model other = sample();
+    REQUIRE(ui::ArrangeNodeModel("station").apply(other) == EditError::Ok);
+    CHECK(*model::write(other) == *a);
 }

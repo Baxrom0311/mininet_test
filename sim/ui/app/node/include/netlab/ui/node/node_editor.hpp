@@ -96,6 +96,7 @@ public:
     QAction* action_clear_attr() const { return clear_attr_; }
     QAction* action_connect() const { return connect_; }
     QAction* action_disconnect() const { return disconnect_; }
+    QAction* action_arrange() const { return arrange_; }
     QAction* action_zoom_in() const { return zoom_in_; }
     QAction* action_zoom_out() const { return zoom_out_; }
     QAction* action_zoom_fit() const { return zoom_fit_; }
@@ -148,6 +149,7 @@ private:
     void on_connect();
     void on_connect_dragged(const QString& src, const QString& dst);
     void on_disconnect();
+    void on_arrange();
     void on_connection_row_chosen();
     void on_conn_kind_chosen();
 
@@ -191,6 +193,7 @@ private:
     QAction* clear_attr_ = nullptr;
     QAction* connect_ = nullptr;
     QAction* disconnect_ = nullptr;
+    QAction* arrange_ = nullptr;
     QAction* zoom_in_ = nullptr;
     QAction* zoom_out_ = nullptr;
     QAction* zoom_fit_ = nullptr;

@@ -89,7 +89,8 @@ Off<fb::NodeModel> w_node_model(FBB& b, const NodeModel& n) {
         auto mn = str(b, m.name);
         auto pm = str(b, m.process_model);
         auto at = w_named(b, m.attrs);
-        mods.push_back(fb::CreateModule(b, mn, static_cast<fb::ModuleKind>(m.kind), pm, at));
+        mods.push_back(fb::CreateModule(b, mn, static_cast<fb::ModuleKind>(m.kind), pm, at, m.x,
+                                        m.y, m.has_position));
     }
     auto mods_off = b.CreateVector(mods);
     std::vector<Off<fb::Connection>> cons;

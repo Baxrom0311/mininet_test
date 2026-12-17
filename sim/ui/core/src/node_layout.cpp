@@ -124,7 +124,7 @@ const char* describe_band(int band) {
 }
 
 NodeLayout layout_of_node_model(const Model& m, const std::string& node_model,
-                                const NodeLayoutParams& params) {
+                                const NodeLayoutParams& params, LayoutMode mode) {
     NodeLayout out;
     const model::NodeModel* nm = detail::find_by_name(m.node_models, node_model);
     if (nm == nullptr) {
@@ -135,10 +135,16 @@ NodeLayout layout_of_node_model(const Model& m, const std::string& node_model,
 
     // --- the boxes -----------------------------------------------------------------------
     //
-    // Band by kind, column by position in `NodeModel::modules`. Bands are LEFT-ALIGNED rather
-    // than centred, and that is a choice for stability over prettiness: a centred band moves
-    // every box in it when a module is added, and a user who adds a twelfth processor does not
-    // expect the other eleven to slide.
+    // Two passes, and the first is the arrangement this function has always produced: band by
+    // kind, column by position in `NodeModel::modules`. Bands are LEFT-ALIGNED rather than
+    // centred, and that is a choice for stability over prettiness: a centred band moves every
+    // box in it when a module is added, and a user who adds a twelfth processor does not expect
+    // the other eleven to slide.
+    //
+    // The column counter advances for EVERY module, placed or not, so that the computed
+    // arrangement a module would get does not change when a neighbour is dragged. Without that,
+    // dragging one box would slide every unplaced box in its band - a view that rearranges
+    // itself in answer to an edit somewhere else is exactly what stored positions are for.
     int next_column[kBandCount] = {};
     out.modules.reserve(nm->modules.size());
     for (const model::Module& mod : nm->modules) {
@@ -153,7 +159,74 @@ NodeLayout layout_of_node_model(const Model& m, const std::string& node_model,
         b.box.y0 = static_cast<double>(band) * (params.box_height + params.band_gap);
         b.box.x1 = b.box.x0 + params.box_width;
         b.box.y1 = b.box.y0 + params.box_height;
+        // GUARD ONE, of the three `sim/docs/ui-canvas.md` 3.9 records. A coordinate out of a
+        // document can be NaN or an infinity; such a module is treated as UNPLACED and laid out
+        // by the engine, so it is still drawn, still selectable and still something the user can
+        // place properly. Culling it - the canvas's answer for a node - is not available here:
+        // the diagram is the only handle a module has, so a module that cannot be clicked is a
+        // module that cannot be renamed or deleted either.
+        b.placed = mode == LayoutMode::Stored && mod.has_position &&
+                   std::isfinite(mod.x) && std::isfinite(mod.y);
         out.modules.push_back(std::move(b));
+        if (out.modules.back().placed) {
+            ++out.placed;
+        } else {
+            ++out.unplaced;
+        }
+    }
+
+    // The second pass only happens when something is placed, so a node model nobody has arranged
+    // comes out of here EXACTLY as it did before positions existed - which is what a document
+    // written by an older build is given, and what `Arrange` writes back.
+    if (out.placed > 0) {
+        // Where the placed boxes are, and where the computed block of unplaced ones would be.
+        Rect placed_bounds{0.0, 0.0, 0.0, 0.0};
+        Rect block{0.0, 0.0, 0.0, 0.0};
+        bool have_placed = false, have_block = false;
+        for (std::size_t i = 0; i < out.modules.size(); ++i) {
+            ModuleBox& b = out.modules[i];
+            if (b.placed) {
+                const model::Module& mod = nm->modules[i];
+                const double hx = params.box_width / 2.0;
+                const double hy = params.box_height / 2.0;
+                // GUARD TWO. A finite coordinate a very long way out is the worse of the two,
+                // because such a document is VALID - the validator asks a coordinate to be
+                // finite and nothing else - and one module at 1e300 would put the diagram's
+                // bounds, and so the view's scroll range and its origin, out where nothing else
+                // on the sheet can be reached. It is CLAMPED rather than dropped, so the module
+                // is drawn at the far edge of what a pointer can reach and can be dragged back.
+                const double cx = std::clamp(mod.x, -kLayoutCoordLimit, kLayoutCoordLimit);
+                const double cy = std::clamp(mod.y, -kLayoutCoordLimit, kLayoutCoordLimit);
+                b.box = Rect{cx - hx, cy - hy, cx + hx, cy + hy};
+                if (!have_placed) {
+                    placed_bounds = b.box;
+                    have_placed = true;
+                } else {
+                    grow(&placed_bounds, Point{b.box.x0, b.box.y0});
+                    grow(&placed_bounds, Point{b.box.x1, b.box.y1});
+                }
+            } else if (!have_block) {
+                block = b.box;
+                have_block = true;
+            } else {
+                grow(&block, Point{b.box.x0, b.box.y0});
+                grow(&block, Point{b.box.x1, b.box.y1});
+            }
+        }
+        // The unplaced block goes BELOW the arrangement, keeping its own internal layout. A
+        // module nobody has placed yet reads as exactly that: it is in the engine's bands, in a
+        // block of its own, under the part of the diagram the author built.
+        if (have_block && have_placed) {
+            const double dx = placed_bounds.x0 - block.x0;
+            const double dy = placed_bounds.y1 + params.band_gap * 2.0 - block.y0;
+            for (ModuleBox& b : out.modules) {
+                if (b.placed) continue;
+                b.box.x0 += dx;
+                b.box.x1 += dx;
+                b.box.y0 += dy;
+                b.box.y1 += dy;
+            }
+        }
     }
 
     // --- the wires -----------------------------------------------------------------------
@@ -244,6 +317,16 @@ NodeLayout layout_of_node_model(const Model& m, const std::string& node_model,
     out.bounds.y0 -= params.padding;
     out.bounds.x1 += params.padding;
     out.bounds.y1 += params.padding;
+    return out;
+}
+
+std::vector<Point> computed_module_positions(const Model& m, const std::string& node_model,
+                                             const NodeLayoutParams& params) {
+    const NodeLayout l = layout_of_node_model(m, node_model, params, LayoutMode::Computed);
+    std::vector<Point> out;
+    if (l.missing) return out;
+    out.reserve(l.modules.size());
+    for (const ModuleBox& b : l.modules) out.push_back(b.centre());
     return out;
 }
 

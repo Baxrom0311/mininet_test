@@ -13,7 +13,10 @@
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <utility>
+
+#include "netlab/ui/node_model_commands.hpp"
 
 namespace netlab::ui::node {
 namespace {
@@ -22,6 +25,31 @@ namespace {
 // asks `ui::wire_at`, which works in layout units, so the target the user can hit is the one
 // they can see - the canvas's rule (`sim/docs/ui-canvas.md` 3.2).
 constexpr double kWireTargetPixels = 6.0;
+
+// How far the pointer has to travel before a press becomes a drag. Without it a hand that moves
+// one pixel between pressing and releasing has moved the module one pixel, marked the document
+// modified and left an undo entry behind - the canvas's `kBandSlop`, for the same reason.
+constexpr double kDragSlop = 3.0;
+
+// GUARD THREE of the three `sim/docs/ui-canvas.md` 3.9 names: every pixel is clamped before it
+// is ever cast to an `int`, because `static_cast<int>` of an infinity or of 1e300 is undefined
+// behaviour - under this build's UBSan a failed test, and in a shipped one anybody's guess. The
+// other two guards live in `ui::layout_of_node_model`, which is where a stored coordinate is
+// read: a non-finite one leaves the module to the layout engine, and a finite one out past
+// `ui::kLayoutCoordLimit` is clamped so that the module stays somewhere a pointer can reach.
+constexpr double kPixelLimit = 1.0e7;
+
+int px_int(double v) {
+    if (!std::isfinite(v)) return 0;
+    return static_cast<int>(std::clamp(v, -kPixelLimit, kPixelLimit));
+}
+
+bool finite(ui::Point p) { return std::isfinite(p.x) && std::isfinite(p.y); }
+
+// The smallest sheet this view will span, so that a node model with one module is still
+// something a pointer has room to drag that module around in.
+constexpr double kMinSheet = 400.0;
+
 QColor box_colour(model::ModuleKind k, const QPalette& pal) {
     // The hues say what a module DOES, and the two that face the wire are the two that are
     // different: everything else is a shade of the window's own text colour so the diagram
@@ -75,17 +103,18 @@ void NodeDiagram::rebuild() {
         if (!found) pick_ = Pick{};
     }
     // A gesture in flight is holding a name too.
-    if (!connect_from_.empty()) {
-        bool found = false;
-        for (const ui::ModuleBox& b : layout_.modules) {
-            if (b.name == connect_from_) { found = true; break; }
-        }
-        if (!found) {
-            connect_from_.clear();
-            dragging_ = false;
-        }
+    if (!connect_from_.empty() && box_of(connect_from_) == nullptr) {
+        connect_from_.clear();
+        dragging_ = false;
+        if (gesture_ == Gesture::Connect) gesture_ = Gesture::None;
     }
-    update_scrollbars();
+    if (!move_module_.empty() && box_of(move_module_) == nullptr) {
+        move_module_.clear();
+        if (gesture_ == Gesture::Move) gesture_ = Gesture::None;
+    }
+    // A drag's own command is what triggered this rebuild, so the view must not move under the
+    // pointer while it answers - see `update_scrollbars`.
+    update_scrollbars(gesture_ == Gesture::Move);
     viewport()->update();
 }
 
@@ -94,7 +123,17 @@ void NodeDiagram::document_reloaded() {
     pick_ = Pick{};
     connect_from_.clear();
     dragging_ = false;
+    move_module_.clear();
+    move_submitted_ = false;
+    gesture_ = Gesture::None;
     rebuild();
+}
+
+const ui::ModuleBox* NodeDiagram::box_of(const std::string& name) const {
+    for (const ui::ModuleBox& b : layout_.modules) {
+        if (b.name == name) return &b;
+    }
+    return nullptr;
 }
 
 void NodeDiagram::set_pick(Pick p) {
@@ -160,24 +199,51 @@ std::optional<QPoint> NodeDiagram::pixel_of_module(const std::string& name) cons
 
 double NodeDiagram::wire_tolerance() const { return kWireTargetPixels / scale_; }
 
-void NodeDiagram::update_scrollbars() {
-    const double w = (layout_.bounds.x1 - layout_.bounds.x0) * scale_;
-    const double h = (layout_.bounds.y1 - layout_.bounds.y0) * scale_;
+void NodeDiagram::recompute_content(bool keep_view) {
+    const ui::Point look = origin_;
+    content_ = layout_.bounds;
+    content_.x0 = std::clamp(content_.x0, -kPixelLimit, kPixelLimit);
+    content_.y0 = std::clamp(content_.y0, -kPixelLimit, kPixelLimit);
+    content_.x1 = std::clamp(content_.x1, -kPixelLimit, kPixelLimit);
+    content_.y1 = std::clamp(content_.y1, -kPixelLimit, kPixelLimit);
+    if (keep_view && finite(look)) {
+        const double vw = static_cast<double>(viewport()->width()) / scale_;
+        const double vh = static_cast<double>(viewport()->height()) / scale_;
+        content_.x0 = std::min(content_.x0, look.x);
+        content_.y0 = std::min(content_.y0, look.y);
+        content_.x1 = std::max(content_.x1, look.x + vw);
+        content_.y1 = std::max(content_.y1, look.y + vh);
+    }
+    if (content_.x1 - content_.x0 < kMinSheet) content_.x1 = content_.x0 + kMinSheet;
+    if (content_.y1 - content_.y0 < kMinSheet) content_.y1 = content_.y0 + kMinSheet;
+}
+
+void NodeDiagram::update_scrollbars(bool keep_view) {
+    const ui::Point look = origin_;
+    recompute_content(keep_view);
+    const double w = (content_.x1 - content_.x0) * scale_;
+    const double h = (content_.y1 - content_.y0) * scale_;
     const int vw = viewport()->width();
     const int vh = viewport()->height();
-    horizontalScrollBar()->setRange(0, std::max(0, static_cast<int>(std::ceil(w)) - vw));
+    horizontalScrollBar()->setRange(0, std::max(0, px_int(std::ceil(w)) - vw));
     horizontalScrollBar()->setPageStep(vw);
-    verticalScrollBar()->setRange(0, std::max(0, static_cast<int>(std::ceil(h)) - vh));
+    verticalScrollBar()->setRange(0, std::max(0, px_int(std::ceil(h)) - vh));
     verticalScrollBar()->setPageStep(vh);
-    origin_.x = layout_.bounds.x0 + horizontalScrollBar()->value() / scale_;
-    origin_.y = layout_.bounds.y0 + verticalScrollBar()->value() / scale_;
+    // The box was grown to contain it, so this value is inside the range and is not clamped -
+    // which is the whole point: the origin, and so every pixel, is exactly where it was.
+    if (keep_view && finite(look)) {
+        horizontalScrollBar()->setValue(px_int((look.x - content_.x0) * scale_));
+        verticalScrollBar()->setValue(px_int((look.y - content_.y0) * scale_));
+    }
+    origin_.x = content_.x0 + horizontalScrollBar()->value() / scale_;
+    origin_.y = content_.y0 + verticalScrollBar()->value() / scale_;
 }
 
 void NodeDiagram::scrollContentsBy(int dx, int dy) {
     (void)dx;
     (void)dy;
-    origin_.x = layout_.bounds.x0 + horizontalScrollBar()->value() / scale_;
-    origin_.y = layout_.bounds.y0 + verticalScrollBar()->value() / scale_;
+    origin_.x = content_.x0 + horizontalScrollBar()->value() / scale_;
+    origin_.y = content_.y0 + verticalScrollBar()->value() / scale_;
     viewport()->update();
 }
 
@@ -203,22 +269,87 @@ void NodeDiagram::mousePressEvent(QMouseEvent* event) {
         return;
     }
     pointer_px_ = event->position().toPoint();
+    press_px_ = event->position();
+    press_model_ = to_model(press_px_);
     const Pick hit = pick_at(pointer_px_);
     set_pick(hit);
-    // A drag out of a box is a connection, and it is the only thing a drag out of a box can be:
-    // a module has no position of its own to drag it to. See `sim/docs/ui-node.md` 3.
-    connect_from_ = hit.kind == PickKind::Module ? hit.name : std::string{};
+    // WHICH GESTURE THIS IS, decided here and not on the first move: the modifier is read at the
+    // press, exactly as the canvas reads Shift for an additive selection, so a user who lets go
+    // of the key halfway through a drag does not change what the drag means.
+    //
+    // A plain drag of a module MOVES it - the module has a position of its own now, and
+    // `ui::MoveModule` is how it changes. Shift held draws a connection instead; the editor's
+    // `Connect` form is the other route to one.
+    const bool wants_connect = (event->modifiers() & Qt::ShiftModifier) != 0;
+    connect_from_.clear();
+    move_module_.clear();
     dragging_ = false;
+    move_submitted_ = false;
+    gesture_ = Gesture::None;
+    if (hit.kind == PickKind::Module) {
+        if (wants_connect) {
+            connect_from_ = hit.name;
+        } else {
+            move_module_ = hit.name;
+            const ui::ModuleBox* b = box_of(hit.name);
+            move_origin_ = b != nullptr ? b->centre() : press_model_;
+        }
+    }
     event->accept();
 }
 
 void NodeDiagram::mouseMoveEvent(QMouseEvent* event) {
     pointer_px_ = event->position().toPoint();
-    if (!connect_from_.empty() && (event->buttons() & Qt::LeftButton) != 0) {
+    if ((event->buttons() & Qt::LeftButton) == 0) {
+        event->accept();
+        return;
+    }
+    if (!connect_from_.empty()) {
+        gesture_ = Gesture::Connect;
         dragging_ = true;
         viewport()->update();
+    } else if (!move_module_.empty()) {
+        drag_to(event->position());
     }
     event->accept();
+}
+
+void NodeDiagram::drag_to(QPointF at) {
+    // A gesture does not begin until the pointer has actually gone somewhere.
+    if (!move_submitted_ && std::abs(at.x() - press_px_.x()) <= kDragSlop &&
+        std::abs(at.y() - press_px_.y()) <= kDragSlop) {
+        return;
+    }
+    gesture_ = Gesture::Move;
+    const ui::Point now = to_model(at);
+    if (!finite(now) || !finite(press_model_) || !finite(move_origin_)) return;
+    const ui::Point target{move_origin_.x + (now.x - press_model_.x),
+                           move_origin_.y + (now.y - press_model_.y)};
+    if (!finite(target)) return;
+    // Looked up again by name on every move: a command from another view can delete what the
+    // pointer is holding, and the drag then ends quietly rather than dangling.
+    if (box_of(move_module_) == nullptr) {
+        move_module_.clear();
+        gesture_ = Gesture::None;
+        return;
+    }
+    auto c = std::make_unique<ui::MoveModule>(nm_, move_module_, target.x, target.y);
+    // THE FIRST move of the gesture goes through `submit` and every later one through
+    // `submit_coalescing`, which is what makes the whole drag ONE undo entry: only this view
+    // knows where the gesture began. A move that changes nothing answers `NothingToDo` and is
+    // not an edit at all, so a press and a release at one place leaves no entry behind.
+    const ui::EditError e = move_submitted_ ? host_.submit_coalescing(std::move(c))
+                                            : host_.submit(std::move(c));
+    if (e == ui::EditError::Ok) {
+        move_submitted_ = true;
+        return;
+    }
+    if (e == ui::EditError::NothingToDo) return;
+    const QString name = QString::fromStdString(move_module_);
+    move_module_.clear();
+    gesture_ = Gesture::None;
+    Q_EMIT status_message(QStringLiteral("%1 could not be moved: %2")
+                              .arg(name, QString::fromUtf8(ui::describe(e))));
 }
 
 void NodeDiagram::mouseReleaseEvent(QMouseEvent* event) {
@@ -230,6 +361,9 @@ void NodeDiagram::mouseReleaseEvent(QMouseEvent* event) {
     const std::string from = connect_from_;
     const bool was_dragging = dragging_;
     connect_from_.clear();
+    move_module_.clear();
+    move_submitted_ = false;
+    gesture_ = Gesture::None;
     dragging_ = false;
     viewport()->update();
     event->accept();
@@ -301,6 +435,10 @@ void NodeDiagram::paintEvent(QPaintEvent* event) {
 }
 
 void NodeDiagram::paint_bands(QPainter& p) {
+    // Only when the whole diagram IS the computed arrangement. Five horizontal bands drawn
+    // across a diagram the author arranged by hand would be furniture describing a layout that
+    // is not on screen - and a box dragged two bands up would sit under the wrong caption.
+    if (layout_.placed > 0) return;
     const ui::NodeLayoutParams params;
     QColor line = palette().color(QPalette::Mid);
     line.setAlpha(60);

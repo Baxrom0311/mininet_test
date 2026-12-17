@@ -110,3 +110,81 @@ TEST_CASE("newer minor version is accepted, newer major is rejected", "[model][v
     bad.format_major = 2;
     CHECK(write(bad).error().code == ErrorCode::UnsupportedVersion);
 }
+
+// --- module positions (format minor 1) ------------------------------------------------------
+//
+// A node model stopped being purely structural on 2026-12-17: a module carries the position the
+// editor draws it at (`sim/docs/model-authoring.md` 4a). These are the properties the format has
+// to keep now that it does.
+
+namespace {
+
+Model with_placed_modules() {
+    Model m = nlmtest::make_sample_model();
+    REQUIRE_FALSE(m.node_models.empty());
+    REQUIRE(m.node_models[0].modules.size() >= 3);
+    m.node_models[0].modules[0].x = -412.5;
+    m.node_models[0].modules[0].y = 96.25;
+    m.node_models[0].modules[0].has_position = true;
+    // The second is placed at the ORIGIN, which is the case a sentinel coordinate could not
+    // have expressed: (0, 0) is a position a user chose and has to survive as one.
+    m.node_models[0].modules[1].x = 0.0;
+    m.node_models[0].modules[1].y = 0.0;
+    m.node_models[0].modules[1].has_position = true;
+    // The third is left UNPLACED, so a file has to carry both states at once.
+    return m;
+}
+
+}  // namespace
+
+TEST_CASE("a module's position survives the file, including placed at the origin",
+          "[model][roundtrip]") {
+    const Model m = with_placed_modules();
+    const auto bytes = write(m);
+    REQUIRE(bytes.has_value());
+    const auto back = load(*bytes);
+    REQUIRE(back.has_value());
+    CHECK(*back == m);
+    const Module& first = back->node_models[0].modules[0];
+    CHECK(first.has_position);
+    CHECK(first.x == -412.5);
+    CHECK(first.y == 96.25);
+    CHECK(back->node_models[0].modules[1].has_position);
+    CHECK(back->node_models[0].modules[1].x == 0.0);
+    CHECK_FALSE(back->node_models[0].modules[2].has_position);
+}
+
+TEST_CASE("positions do not break canonical bytes", "[model][determinism]") {
+    const Model m = with_placed_modules();
+    const auto a = write(m);
+    const auto b = write(m);
+    REQUIRE(a.has_value());
+    REQUIRE(b.has_value());
+    CHECK(*a == *b);
+    const auto again = write(*load(*a));
+    REQUIRE(again.has_value());
+    CHECK(*again == *a);
+    // The same model built a second time, module by module, produces the same bytes: nothing in
+    // the writer depends on the order the positions were assigned in.
+    Model other = nlmtest::make_sample_model();
+    other.node_models[0].modules[1].has_position = true;
+    other.node_models[0].modules[1].x = 0.0;
+    other.node_models[0].modules[1].y = 0.0;
+    other.node_models[0].modules[0].has_position = true;
+    other.node_models[0].modules[0].y = 96.25;
+    other.node_models[0].modules[0].x = -412.5;
+    CHECK(*write(other) == *a);
+}
+
+TEST_CASE("this build stamps format minor 1 whatever the model says", "[model][roundtrip]") {
+    Model m = nlmtest::make_sample_model();
+    m.format_minor = 0;  // as a document written before positions existed declares itself
+    const auto bytes = write(m);
+    REQUIRE(bytes.has_value());
+    const auto back = load(*bytes);
+    REQUIRE(back.has_value());
+    // Read the old, write the new: the writer always stamps what this build can carry, which is
+    // how `fsm_version` 2 behaves too.
+    CHECK(back->format_minor == kFormatMinor);
+    CHECK(kModulePositionMinor <= kFormatMinor);
+}

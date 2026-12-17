@@ -173,3 +173,66 @@ TEST_CASE("semantic violations inside a well-formed file are caught by load", "[
     CHECK(r.error().code == ErrorCode::Invalid);
     CHECK(r.error().path == "nodes[0].node_model");
 }
+
+// The version and the fields have to agree, and a disagreement is REFUSED rather than patched -
+// the rule `kFsmEncodingVersion` lives by, transposed onto a format where an absent scalar
+// cannot be told from its default. What IS checkable is the other direction: a field that is set
+// where the declared version says it cannot be.
+TEST_CASE("a placed module in a document that predates positions is refused",
+          "[model][hostile][version]") {
+    flatbuffers::FlatBufferBuilder b;
+    auto pm = fb::CreateProcessModel(b, b.CreateString("p"));
+    std::vector<flatbuffers::Offset<fb::ProcessModel>> pms{pm};
+    auto mod = fb::CreateModule(b, b.CreateString("m"), fb::ModuleKind::Processor,
+                                b.CreateString("p"), 0, 7.0, 9.0, /*has_position=*/true);
+    std::vector<flatbuffers::Offset<fb::Module>> mods{mod};
+    auto nm = fb::CreateNodeModel(b, b.CreateString("n"), 0, 0, b.CreateVector(mods));
+    std::vector<flatbuffers::Offset<fb::NodeModel>> nms{nm};
+    auto root = fb::CreateModel(b, kFormatMajor, /*format_minor=*/0, b.CreateString("doc"), 0,
+                                b.CreateVector(nms), b.CreateVector(pms));
+    const auto bytes = finish(b, root);
+    const auto r = load(bytes);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().code == ErrorCode::UnsupportedVersion);
+    CHECK(r.error().path == "node_models[0].modules[0].has_position");
+    CHECK(r.error().message.find("predates module positions") != std::string::npos);
+}
+
+TEST_CASE("the same document at format minor 1 loads", "[model][hostile][version]") {
+    flatbuffers::FlatBufferBuilder b;
+    auto pm = fb::CreateProcessModel(b, b.CreateString("p"));
+    std::vector<flatbuffers::Offset<fb::ProcessModel>> pms{pm};
+    auto mod = fb::CreateModule(b, b.CreateString("m"), fb::ModuleKind::Processor,
+                                b.CreateString("p"), 0, 7.0, 9.0, /*has_position=*/true);
+    std::vector<flatbuffers::Offset<fb::Module>> mods{mod};
+    auto nm = fb::CreateNodeModel(b, b.CreateString("n"), 0, 0, b.CreateVector(mods));
+    std::vector<flatbuffers::Offset<fb::NodeModel>> nms{nm};
+    auto root = fb::CreateModel(b, kFormatMajor, kModulePositionMinor, b.CreateString("doc"), 0,
+                                b.CreateVector(nms), b.CreateVector(pms));
+    const auto bytes = finish(b, root);
+    const auto r = load(bytes);
+    REQUIRE(r.has_value());
+    CHECK(r->node_models[0].modules[0].has_position);
+    CHECK(r->node_models[0].modules[0].x == 7.0);
+    CHECK(r->node_models[0].modules[0].y == 9.0);
+}
+
+// A minor-0 document whose modules carry NO position is an ordinary old document and opens.
+TEST_CASE("a document that predates positions opens with its modules unplaced",
+          "[model][hostile][version]") {
+    flatbuffers::FlatBufferBuilder b;
+    auto pm = fb::CreateProcessModel(b, b.CreateString("p"));
+    std::vector<flatbuffers::Offset<fb::ProcessModel>> pms{pm};
+    auto mod = fb::CreateModule(b, b.CreateString("m"), fb::ModuleKind::Processor,
+                                b.CreateString("p"));
+    std::vector<flatbuffers::Offset<fb::Module>> mods{mod};
+    auto nm = fb::CreateNodeModel(b, b.CreateString("n"), 0, 0, b.CreateVector(mods));
+    std::vector<flatbuffers::Offset<fb::NodeModel>> nms{nm};
+    auto root = fb::CreateModel(b, kFormatMajor, /*format_minor=*/0, b.CreateString("doc"), 0,
+                                b.CreateVector(nms), b.CreateVector(pms));
+    const auto bytes = finish(b, root);
+    const auto r = load(bytes);
+    REQUIRE(r.has_value());
+    CHECK_FALSE(r->node_models[0].modules[0].has_position);
+    CHECK(r->format_minor == 0);
+}

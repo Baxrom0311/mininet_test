@@ -272,7 +272,8 @@ std::string to_json(const Model& m, int indent) {
         o["attributes"] = attr_defs_j(n.attributes);
         J mods = J::array();
         for (const auto& x : n.modules)
-            mods.push_back(J{{"name", x.name}, {"kind", to_name(x.kind, kModuleKinds)}, {"process_model", x.process_model}, {"attrs", named_j(x.attrs)}});
+            mods.push_back(J{{"name", x.name}, {"kind", to_name(x.kind, kModuleKinds)}, {"process_model", x.process_model}, {"attrs", named_j(x.attrs)},
+                             {"x", x.x}, {"y", x.y}, {"has_position", x.has_position}});
         o["modules"] = std::move(mods);
         J cons = J::array();
         for (const auto& c : n.connections)
@@ -369,12 +370,22 @@ std::expected<Model, Error> from_json(std::string_view text) {
             const J& mods = get_arr(n, "modules", ip, empty);
             for (std::size_t k = 0; k < mods.size(); ++k) {
                 const auto mp = idx(sub(ip, "modules"), k);
-                const J& x = as_obj(mods[k], mp, {"name", "kind", "process_model", "attrs"});
+                const J& x = as_obj(mods[k], mp, {"name", "kind", "process_model", "attrs", "x", "y", "has_position"});
                 Module mo;
                 mo.name = get_str(x, "name", mp);
                 mo.kind = get_enum(x, "kind", mp, kModuleKinds, ModuleKind::Processor);
                 mo.process_model = get_str(x, "process_model", mp);
                 mo.attrs = parse_named(get_arr(x, "attrs", mp, empty), sub(mp, "attrs"), 0);
+                mo.x = get_dbl(x, "x", mp);
+                mo.y = get_dbl(x, "y", mp);
+                mo.has_position = get_bool(x, "has_position", mp, false);
+                // The loader's rule, in the other door: the version and the fields agree, or the
+                // document is refused. A hand-written JSON is exactly where they can disagree.
+                if (mo.has_position && m.format_minor < kModulePositionMinor)
+                    throw JErr{sub(mp, "has_position"),
+                               "a module carries a position in a document that declares format "
+                               "minor " + std::to_string(m.format_minor) +
+                               ", which predates module positions"};
                 nm.modules.push_back(std::move(mo));
             }
             const J& cons = get_arr(n, "connections", ip, empty);

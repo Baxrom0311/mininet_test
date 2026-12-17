@@ -1,10 +1,20 @@
 // The document: the undo stack, the modified flag, and continuous validation.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
+#include "netlab/model/io.hpp"
 #include "netlab/ui/commands.hpp"
 #include "netlab/ui/document.hpp"
+#include "netlab/ui/fsm_codec.hpp"
+#include "netlab/ui/fsm_layout.hpp"
+#include "netlab/ui/node_layout.hpp"
+#include "sample.hpp"
+#include "scratch.hpp"
 
 using namespace netlab;
 using netlab::ui::EditError;
@@ -154,4 +164,184 @@ TEST_CASE("the selection never names an object the document no longer holds", "[
     // A redo of the delete prunes it again.
     REQUIRE(doc.redo());
     CHECK(doc.selection().size() == 1);
+}
+
+// --- the starting arrangement, on the way in ------------------------------------------------
+//
+// `sim/docs/model-authoring.md` 4a: the computed layout is what a model read out of a document
+// that carries no positions is GIVEN, so there is never a model being drawn whose geometry is
+// unknown. Opening a file is where that happens.
+
+namespace {
+const netlab::ui::test::Scratch kGeomScratch("geometry");
+
+model::Model one_node_model() {
+    model::Model m;
+    m.name = "geom";
+    model::ProcessModel pm;
+    pm.name = "p";
+    m.process_models.push_back(pm);
+    model::NodeModel nm;
+    nm.name = "station";
+    for (const auto& [name, kind] :
+         {std::pair{"proc", model::ModuleKind::Processor}, std::pair{"q", model::ModuleKind::Queue},
+          std::pair{"tx", model::ModuleKind::Transmitter}}) {
+        model::Module mod;
+        mod.name = name;
+        mod.kind = kind;
+        if (kind == model::ModuleKind::Processor) mod.process_model = "p";
+        nm.modules.push_back(mod);
+    }
+    m.node_models.push_back(nm);
+    return m;
+}
+}  // namespace
+
+TEST_CASE("opening a document with no module positions gives it the computed arrangement") {
+    const std::string path = kGeomScratch.file("unplaced.nlm");
+    {
+        // Written the way a build before positions existed would have: minor 0, nothing placed.
+        model::Model m = one_node_model();
+        m.format_minor = 0;
+        REQUIRE(model::write_file(m, path).has_value());
+    }
+    auto doc = ui::Document::open(path);
+    REQUIRE(doc.has_value());
+    CHECK(doc->arranged_on_open() == 3);
+    const std::vector<ui::Point> want = ui::computed_module_positions(doc->model(), "station");
+    REQUIRE(want.size() == 3);
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const model::Module& mod = doc->model().node_models[0].modules[i];
+        CHECK(mod.has_position);
+        CHECK(mod.x == want[i].x);
+        CHECK(mod.y == want[i].y);
+    }
+    // Reading a file is not an edit: the document is clean and there is nothing to undo. The
+    // arrangement rides along with the next save the user makes for a reason of their own.
+    CHECK_FALSE(doc->modified());
+    CHECK_FALSE(doc->can_undo());
+    CHECK(doc->validity().valid);
+
+    // ... and it is then WRITTEN BACK, which is the other half of the sentence. Opening the
+    // document a second time gives nothing an arrangement, because it has one.
+    REQUIRE(doc->save().has_value());
+    auto again = ui::Document::open(path);
+    REQUIRE(again.has_value());
+    CHECK(again->arranged_on_open() == 0);
+    CHECK(again->model() == doc->model());
+}
+
+TEST_CASE("a document that carries positions is opened untouched") {
+    const std::string path = kGeomScratch.file("placed.nlm");
+    model::Model m = one_node_model();
+    for (model::Module& mod : m.node_models[0].modules) {
+        mod.x = 11.0;
+        mod.y = 22.0;
+        mod.has_position = true;
+    }
+    REQUIRE(model::write_file(m, path).has_value());
+    auto doc = ui::Document::open(path);
+    REQUIRE(doc.has_value());
+    CHECK(doc->arranged_on_open() == 0);
+    CHECK(doc->model() == m);
+}
+
+TEST_CASE("a half-arranged document keeps what it has and is given the rest") {
+    const std::string path = kGeomScratch.file("half.nlm");
+    model::Model m = one_node_model();
+    m.node_models[0].modules[1].x = -500.0;
+    m.node_models[0].modules[1].y = 500.0;
+    m.node_models[0].modules[1].has_position = true;
+    REQUIRE(model::write_file(m, path).has_value());
+    auto doc = ui::Document::open(path);
+    REQUIRE(doc.has_value());
+    // The two that had none, and not the one that had: a position is optional per MODULE.
+    CHECK(doc->arranged_on_open() == 2);
+    CHECK(doc->model().node_models[0].modules[1].x == -500.0);
+    CHECK(doc->model().node_models[0].modules[1].y == 500.0);
+    for (const model::Module& mod : doc->model().node_models[0].modules) CHECK(mod.has_position);
+}
+
+TEST_CASE("opening a document whose states are unplaced gives them the layering") {
+    const std::string path = kGeomScratch.file("unplaced_fsm.nlm");
+    process::FsmDef def = ui::test::sample_fsm();
+    REQUIRE(def.states.size() == 3);
+    {
+        model::Model m = one_node_model();
+        m.process_models.front().state_table = ui::encode_fsm(def);
+        // Written the way a build before stored geometry would have: the table re-labelled
+        // version 2, with no position on any state.
+        model::Value& table = m.process_models.front().state_table;
+        for (model::NamedValue& nv : table.fields) {
+            if (nv.name == "fsm_version") nv.value = model::Value::integer(2);
+            if (nv.name != "states") continue;
+            for (model::Value& it : nv.value.items) {
+                std::erase_if(it.fields, [](const model::NamedValue& f) {
+                    return f.name == "x" || f.name == "y" || f.name == "has_position";
+                });
+            }
+        }
+        REQUIRE(model::write_file(m, path).has_value());
+    }
+    auto doc = ui::Document::open(path);
+    REQUIRE(doc.has_value());
+    // Three modules and three states.
+    CHECK(doc->arranged_on_open() == 6);
+    const auto back = ui::decode_fsm(doc->model().process_models.front());
+    REQUIRE(back.has_value());
+    const std::vector<ui::Point> want = ui::computed_state_positions(*back);
+    REQUIRE(want.size() == back->states.size());
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        CHECK(back->states[i].has_position);
+        CHECK(back->states[i].x == want[i].x);
+        CHECK(back->states[i].y == want[i].y);
+    }
+    // Everything else about the machine came through the decode-and-re-encode untouched.
+    CHECK(back->initial == def.initial);
+    CHECK(back->transitions.size() == def.transitions.size());
+    CHECK(back->states[0].name == def.states[0].name);
+    // Opening is not an edit.
+    CHECK_FALSE(doc->modified());
+    CHECK_FALSE(doc->can_undo());
+    // And saving it and opening it again arranges nothing, because there is nothing left to
+    // arrange: the second open is the fixed point of the first.
+    REQUIRE(doc->save().has_value());
+    auto again = ui::Document::open(path);
+    REQUIRE(again.has_value());
+    CHECK(again->arranged_on_open() == 0);
+    CHECK(again->model() == doc->model());
+}
+
+TEST_CASE("a state table this build cannot read is not rewritten on the way in") {
+    const std::string path = kGeomScratch.file("future_fsm.nlm");
+    {
+        model::Model m = one_node_model();
+        model::Value table = ui::encode_fsm(ui::test::sample_fsm());
+        for (model::NamedValue& nv : table.fields) {
+            if (nv.name == "fsm_version") {
+                nv.value = model::Value::integer(ui::kFsmEncodingVersion + 1);
+            }
+        }
+        m.process_models.front().state_table = table;
+        REQUIRE(model::write_file(m, path).has_value());
+    }
+    auto doc = ui::Document::open(path);
+    REQUIRE(doc.has_value());
+    // The modules were placed; the machine was left exactly as it was found, for the editor to
+    // complain about. Re-encoding a table this build did not understand would destroy it.
+    CHECK(doc->arranged_on_open() == 3);
+    CHECK_FALSE(ui::decode_fsm(doc->model().process_models.front()).has_value());
+}
+
+TEST_CASE("a process model with no machine at all keeps its empty state table") {
+    const std::string path = kGeomScratch.file("no_fsm.nlm");
+    {
+        model::Model m = one_node_model();  // its process model's state table is an empty value
+        REQUIRE(model::write_file(m, path).has_value());
+    }
+    auto doc = ui::Document::open(path);
+    REQUIRE(doc.has_value());
+    CHECK(doc->arranged_on_open() == 3);  // the modules only
+    CHECK(doc->model().process_models.front().state_table ==
+          one_node_model().process_models.front().state_table);
 }

@@ -147,6 +147,65 @@ editor passes through), and a name-matching undo captured it too and pointed it 
 object. That is silent data loss in the one place it matters most, because an override carries
 the value a scenario runs with.
 
+### 2.1.2 The author's code while it is being EDITED: a second, smaller history
+
+Three pieces of this layer exist only for the code editor of
+`sim/docs/model-authoring.md` section 3.6, and they are here rather than in the widget for the
+reason everything else here is: a rule a test can check without a display.
+
+| piece | header | what it owns |
+|---|---|---|
+| the code buffer | `code_buffer.hpp` | one block's text, the caret, and **its own** undo stack |
+| the lexer | `code_lexer.hpp` | which bytes of that text are a comment, a literal, a number, a keyword or a called name |
+| the block, and committing it | `code_block.hpp` | which block a window is open on, its text, the ONE command that commits it, and which gesture commits |
+
+**`CodeBuffer` is a second undo stack and that is deliberate.** `Document`'s stack owns the
+project; a block reaches it as one command when the editor commits. Between commits, typing pushes
+a `CodeChange{pos, removed, inserted}` onto the buffer's own stack, consecutive keystrokes at one
+place merge into one entry, and a newline or a deliberate `break_run` (a caret moved by hand, a
+commit, the window losing the focus) ends the run. A new edit discards the redo branch; the budget
+is bytes (8 MiB by default), the oldest entries are forgotten first, and the newest entry is never
+forgotten — a buffer that could not undo the keystroke just typed would be worse than one over
+budget. It is a `std::string` and a vector of spans, not a rope: an author block is tens of lines
+in the reference's own library and 270 on the largest state of its Ethernet MAC, so a splice per
+keystroke is microseconds.
+
+**`CodeBlockRef` names its block**, as every selection in this layer does: the process model's name
+and the state's name. A transition has no name to carry, so it is held by index **and** by
+`transition_fingerprint` — its endpoints, condition and executive — and `commit_code_block` refuses
+when the index no longer points at that transition. `transition_arrow` / `arrow_of_fingerprint` are
+the weaker identity a code window is REBOUND by, so that renaming a condition does not orphan a
+window open on the same arrow.
+
+**`commit_code_block` refuses a commit into a hole, and names what went.** A state can be deleted
+in the diagram while a window on its enter block is open; the refusal is `NoSuchObject` with a
+message naming the state, because the command's own answer cannot say which name it did not find.
+The caller keeps the window open and the text in it.
+
+**The commit rule is two functions, not a habit.** `commits_on(CommitTrigger)` is true for
+`Apply`, `FocusLost` and `WindowClosing`; `proceeds_after_refusal` is false for all three. That is
+open item 7 of the authoring design, decided and argued there.
+
+### 2.1.3 What a compiler said, as places in the author's code
+
+`diagnostics.hpp` and `model_compile.hpp` are phase 3.4 of the authoring design, and they are in
+this layer for the same reason: *where* a diagnostic belongs is a rule.
+
+`parse_compiler_output` reads a compiler's text into `RawDiagnostic{file, line, column, severity,
+message, context}` — defensively, because compilers do not document their output and change it
+between releases. `map_diagnostics` places each one against the `process::LineMap` the generator
+produced: a file name that is a block's `#line` tag is that block, and the line the compiler quoted
+is already the author's own. **A diagnostic whose file is not one of ours is kept and marked "not
+in your code"**, never dropped; output nothing can be read out of becomes one fatal diagnostic
+carrying that text; the whole thing is capped (500 diagnostics, 40 context lines, 4000 characters a
+message) and a capped set says so. `DiagnosticSet::{for_block, worst_for_state,
+worst_for_transition}` are the three questions a window and a diagram ask.
+
+`compile_model_code` is the `Compile` action's whole implementation: decode, generate (for the
+map), compile through `process::compile_model`, place the output, and run the determinism lint
+beside it. It **never loads**: `load_model` registers a model in a registry that keeps the first
+registration of a name and never unloads, which an editing session must not do once per compile.
+
 ### 2.2 The catalogue
 
 Project editor (`commands.hpp`, written in the first commit of this layer):
@@ -171,10 +230,13 @@ Node editor (`node_model_commands.hpp`):
 | `SetModuleAttr` | — the module form of `SetAttr` (a module needs the node model's name as well as its own, which is why it is not another `SetAttr::Target`) |
 | `Connect` | see 2.1; plus statwire rules (both statistic names required, indices must be 0) and stream rules (no statistic names, indices 0..65535) |
 | `Disconnect` | — restores the connection at its position |
+| `MoveModule` | a non-finite coordinate (`ValueInvalid`, which is what the validator says of one too); a finite one is clamped to `kLayoutCoordLimit`. `NothingToDo` only when the module is already *placed* at that point: placing an unplaced module where it happened to be drawn is a real edit. `absorb` makes one drag one undo entry, keeping the position the drag started from |
+| `ArrangeNodeModel` | — stores `computed_module_positions` for every module, and records each previous position *and whether there was one*, so the revert restores "unplaced" as faithfully as a coordinate |
 
 Process editor (`fsm_commands.hpp`): `AddState`, `DeleteState`, `RenameState`, `SetStateForced`,
 `SetInitialState`, `AddTransition`, `DeleteTransition`, `SetTransitionCondition`,
-`SetTransitionExecutive`, `ReorderTransition`.
+`SetTransitionExecutive`, `ReorderTransition`, `MoveState`, `ArrangeFsm`, and the three the code
+editor commits through — `SetStateCode`, `SetTransitionCode`, `SetModelBlock`.
 
 * **Declaration order is evaluation order.** `FsmEngine` takes the first transition out of a
   state whose condition is true and counts the ties it saw (`ambiguous_transitions`) without
@@ -192,6 +254,27 @@ Process editor (`fsm_commands.hpp`): `AddState`, `DeleteState`, `RenameState`, `
   held, which the test checks entry by entry rather than by count.
 * A second `default` transition out of one state is `DuplicateDefault`, which is what
   `FsmEngine::compile` reports for it.
+* `MoveState` and `ArrangeFsm` (2026-12-17, `sim/docs/model-authoring.md` 4a) are `MoveModule`'s
+  and `ArrangeNodeModel`'s shape for a state. One difference matters, and it is the same one the
+  code commands below are built around: an `FsmCommand` reverts by restoring the **whole previous
+  state table**, measured at 334 KiB on a 200-state machine (9.2), so `MoveState::absorb` is not
+  only about the undo menu — without it a drag would keep one state table per *mouse event* in the
+  history. `test_fsm_commands.cpp` asserts that thirty coalesced moves leave the history exactly
+  the size one move left it.
+* **The author's own code is three commands, and each of them is a whole block as ONE undo entry.**
+  `SetStateCode` (a state's enter or exit body), `SetTransitionCode` (a transition's condition or
+  executive body) and `SetModelBlock` (one of the six model-wide blocks) exist because a code
+  window must not push a `Command` per keystroke onto the stack that owns the project — each FSM
+  command carries the process model's whole previous state table, measured at 334 KiB on a
+  200-state machine, so four hundred keystrokes would be 130 MB of history for one block. The
+  character-level history lives in `CodeBuffer` instead (section 2.3). A block that is set to the
+  text it already holds is `NothingToDo`; the wrong kind of block for the command is
+  `KindInvalid`; a state or a transition that is not there is `NoSuchObject` / `IndexOutOfRange`.
+  Nothing in them parses the text, for the same reason nothing else in this product does.
+* `SetModelBlock` normalises exactly one thing, and says so in its header: `state_vars` and
+  `temp_vars` are a list of declarations, one per entry, so the lines of the text that hold
+  nothing but whitespace are dropped. `SetModelBlock::normalised` is that function, exposed so a
+  window can show what the document will hold.
 
 Packet format editor (`packet_commands.hpp`): `AddField`, `DeleteField`, `SetFieldWidth`,
 `SetFieldType`, `ReorderField`, plus the free function `format_width`.
@@ -235,13 +318,13 @@ The state table is a compound with these fields:
 
 | field | kind | from |
 |---|---|---|
-| `fsm_version` | Int | `kFsmEncodingVersion` = 1 |
+| `fsm_version` | Int | `kFsmEncodingVersion` = **3**; `kFsmEncodingVersionMin` = 1 |
 | `model` | String | `FsmDef::model` |
 | `initial` | String | `FsmDef::initial` (empty = the first state) |
 | `doc` | String | `FsmDef::doc` |
 | `subqueue_count` | Int | `FsmDef::subqueue_count` |
-| `states` | List of compound | `{name, forced, enter_exec, exit_exec, doc}` |
-| `transitions` | List of compound | `{from, to, condition, executive, name}` |
+| `states` | List of compound | `{name, forced, enter_exec, exit_exec, doc}`, `{enter_code, exit_code}` from version 2, `{x, y, has_position}` from version 3 |
+| `transitions` | List of compound | `{from, to, condition, executive, name}`, `{condition_code, executive_code}` from version 2 |
 | `attributes` | List of compound | `{name, kind, int, double, string, units, doc, symbols}`, `symbols` a list of `{name, value}` |
 | `state_vars` | List of String | `FsmDef::state_vars` |
 | `temp_vars` | List of String | `FsmDef::temp_vars` |
@@ -265,6 +348,14 @@ Decisions, each with its reason:
 * **An empty compound decodes to an empty machine.** That is exactly what a newly created
   `ProcessModel` holds (`state_table = Value::compound({})`): a process model with no machine
   drawn yet is not a corrupt one.
+* **A version that should carry a field and does not is refused, not patched.** The encoding
+  reads every version in `[kFsmEncodingVersionMin, kFsmEncodingVersion]`, and the fields a later
+  version added come out **empty** in an older table — which is their meaning there: a version-1
+  machine has no code written for it, and a version-2 machine is one nobody has arranged. What is
+  *not* tolerated is a table that claims version 3 and is missing `has_position`, because that is
+  not an old document, it is a damaged one. The same rule for version 2 and the code fields.
+  `sim/docs/model-authoring.md` 4a is where the geometry half of this was decided; the headers
+  in `fsm_codec.hpp` say which version added what, per field.
 * **The decoder never throws and never partially fills.** It returns `FsmCodecError{path,
   message}` with the path in the same dotted form `model::Error::path` uses
   (`states[1].forced`, `intrpts.failure`), so a view can point at the field it refused. A table
@@ -290,7 +381,12 @@ is true wins when it is not.
 ## 4. Selection and hit-testing
 
 Geometry over the model, not over a scene graph. `Subnet`, `Node` and `Link` already carry `x`
-and `y`, so a position is a model fact and there is nothing for a view to own.
+and `y`, so a position is a model fact and there is nothing for a view to own. Since 2026-12-17 a
+`model::Module` and a `process::StateDef` carry one too (`sim/docs/model-authoring.md` 4a), in the
+**same unit and the same centre convention** — `selection.hpp` holds `kLayoutCoordLimit`, the
+limit a layout clamps a stored coordinate to for drawing and a move command clamps the coordinate
+it writes, and `ui::LayoutMode`, which is how a caller asks `layout_of_node_model` or `layout_fsm`
+for the computed arrangement rather than the stored one.
 
 `ObjectRef` is `(kind, name)` — unique per kind in a `.nlm`, so it is a stable identity that
 survives an edit to another part of a list, which a pointer or an index would not. `Selection` is
@@ -491,12 +587,15 @@ Honestly, and in the order someone will miss them:
 2. **No `MoveModule`.** The specification's table lists it. A module's position in the node
    editor's block diagram has nowhere to live: `model::Module` carries no coordinates, and adding
    them is a format change. Until then the node editor must lay its blocks out itself.
-3. **Nothing generates code.** `fsm_commands` edits the graph; a condition or an executive is a
-   name bound to a C++ function at build time, so a machine drawn here is not runnable until
-   someone writes those functions. The specification's section 4.3 describes the eventual path
-   (code blocks in `ProcessModel::extensions`, a generated translation unit) and explicitly
-   defers it. What this layer does is avoid closing that door: the names are text and nothing
-   assumes they are identifiers.
+3. ~~**Nothing generates code.**~~ **Superseded, 2026-12-17.** This layer still generates nothing
+   itself — the generator and the compiler are `netlab_process` (`generate.hpp`, `compile.hpp`) —
+   but it now carries the whole of the editor's side of authoring: the three commands that put an
+   author's code into the model (2.2), the buffer, lexer and commit rule a code window is built
+   on (2.1.2), and the mapping from a compiler's output back to the block the author wrote
+   (2.1.3). A machine drawn here **is** runnable without anyone writing C++ by hand, provided a
+   compiler exists on the machine. `sim/docs/model-authoring.md` is the design and the record of
+   what each phase measured. What this layer still does not assume is that an executive NAME is
+   an identifier: the names are text, as they were.
 4. **No editing of attribute DEFINITIONS** (`AttrDef`) on node models, link models or process
    models — only of attribute *values* on instances and modules, and of the process model's own
    attribute list through the state table. An interface editor for the type system is its own
