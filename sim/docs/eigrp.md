@@ -1,5 +1,10 @@
 # `eigrp` — EIGRP, and the metric algebra it shares with IGRP
 
+> **Known disagreements with the reference live in [`reference-findings.md`](reference-findings.md).**
+> That register is the list this document defers to: an entry there is open until a pull request
+> closes it, and a machine-checked test keeps the declared count honest. Anything this document
+> says that the register contradicts, the register wins.
+
 Library `netlab_eigrp`, namespace `netlab::eigrp`, module `sim/modules/eigrp`, tests
 `netlab_eigrp_tests`. Depends on the public headers of `core`, `kernel`, `packet`, `netaddr`,
 `process`, `rng`, `results`, `netmodel` and `ip`, and on nothing else.
@@ -248,10 +253,13 @@ summarisation has its own tests.
   sets `NodeConfig::metric_table` directly. The reference ends the simulation when the file is
   missing or empty; here the built-in table is used instead, which is why no scenario can fail
   for that reason.
-* **`oms_routing_convergence_register` has no equivalent.** The four convergence statistic names are
-  registered directly and the two trigger sites of §17.3 are reproduced exactly, but the shared
+* ~~**`oms_routing_convergence_register` has no equivalent.**~~ **Corrected 2026-12-18 (finding
+  R1): it has two.** The helper is `utilities/oms/oms_routing_convergence.ex.c`, 40 KB of readable
+  source in the reference installation, and `sim/modules/ospf/include/netlab/ospf/convergence.hpp`
+  already implements its tau-and-cycle semantics here, with a test. The four convergence statistic
+  names are registered directly and the two trigger sites of §17.3 are reproduced, but the shared
   convergence machinery OSPF, RIP and BGP will also want belongs in `ip` or a small `oms` module and
-  does not exist yet. Consequence to know when reading results: the two **Activity** series carry
+  has not been put there yet. Consequence to know when reading results: the two **Activity** series carry
   the trigger (1.0 per event) and the two **Duration** series are registered and never written. A
   Duration sample is the length of a convergence interval, which only that shared machinery
   delimits; the module used to write the current simulation time into them, which made a named

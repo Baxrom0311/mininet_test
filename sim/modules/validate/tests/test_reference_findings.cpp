@@ -124,7 +124,10 @@ TEST_CASE("every finding is identified and can be checked", "[findings]") {
 
         // A stable identifier, one letter for the module family and a number, unique in the file.
         REQUIRE(e.id.size() >= 2);
-        CHECK(std::string("VOIASB").find(e.id[0]) != std::string::npos);
+        // One letter per module family: V cross-module (verified), O ospf, I ip, A atm, S isis,
+        // B bgp, F framerelay, T tcp, M mpls, W wireless, R rip, E eigrp, G multicast, P apps,
+        // N rng, U results, K process/kernel. A new family adds its letter here.
+        CHECK(std::string("VOIASBFTMWREGPNUK").find(e.id[0]) != std::string::npos);
         CHECK(std::all_of(e.id.begin() + 1, e.id.end(),
                           [](unsigned char c) { return std::isdigit(c) != 0; }));
         CHECK(ids.insert(e.id).second);
@@ -148,9 +151,13 @@ TEST_CASE("a finding's status says whether anyone verified it", "[findings]") {
         const bool open = e.status.rfind("open", 0) == 0;
         const bool closed = e.status.rfind("closed", 0) == 0;
         CHECK((open || closed));
-        // Unverified is said out loud, never left to be inferred from silence. This is the whole
-        // reason the register is trustworthy: the reader can tell a read claim from a checked one.
+        // How much is known is said out loud, never left to be inferred from silence. This is the
+        // whole reason the register is trustworthy: the reader can tell a read claim from a checked
+        // one. Three states, and the middle one earns its place -- PLAUSIBLE means the reference
+        // side was read and confirmed but the conclusion rests on an inference, which is a
+        // different thing from nobody having looked.
         CHECK((e.status.find("VERIFIED") != std::string::npos ||
-               e.status.find("unverified") != std::string::npos));
+               e.status.find("unverified") != std::string::npos ||
+               e.status.find("PLAUSIBLE") != std::string::npos));
     }
 }

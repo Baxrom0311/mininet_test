@@ -1,5 +1,10 @@
 # wireless module (netlab::wireless)
 
+> **Known disagreements with the reference live in [`reference-findings.md`](reference-findings.md).**
+> That register is the list this document defers to: an entry there is open until a pull request
+> closes it, and a machine-checked test keeps the declared count honest. Anything this document
+> says that the register contradicts, the register wins.
+
 Library `netlab_wireless`, namespace `netlab::wireless`, module dir `sim/modules/wireless`.
 Depends on `core`, `kernel`, `packet`, `rng`, `results`, `netaddr`, `netmodel` and `process`.
 
