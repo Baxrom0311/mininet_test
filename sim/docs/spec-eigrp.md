@@ -2717,7 +2717,13 @@ nothing. It uses two of IP's and one of the common route table's. **VERIFIED** d
 
 ### 15.1 `ip_encap_req_v4` — EIGRP → IP (created once in `INIT`, reused)
 
-Fields EIGRP sets **VERIFIED** `[as.c]`; the full field list is **VERIFIED** `ip/ip_encap_req_v4.ic.m`:
+Fields EIGRP sets **VERIFIED** `[as.c]`; the full field list is **VERIFIED** `ip/ip_encap_req_v4.ic.m`.
+The table below groups the two interface-index attributes together for reading; the file's own order
+is `connection_class`, `dest_addr`, `multicast_major_port`, `Type of Service`, `src_addr`,
+`RSVP Packet Route Info`, `multicast_minor_port`, `TTL`, `ECN`, `out_intf_index`, `version`,
+`src_mac_addr`, `vrf_index`. The order is what a declaration of this ICI must follow (§15.2's table
+is already in the file's order); getting it wrong is what sim/docs/validation.md section 24
+measured.
 
 | field | type | default | EIGRP sets it to |
 |---|---|---|---|

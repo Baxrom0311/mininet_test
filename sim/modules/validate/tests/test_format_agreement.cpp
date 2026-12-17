@@ -119,11 +119,6 @@ const std::set<std::string>& known_disagreements() {
         // single 64-bit `next_addr`. This is why the arp module cannot yet run next to the real
         // ip module (sim/docs/arp.md).
         "ip_arp_req_v4",
-        // `udp` declares the reference's list, `RSVP Packet Route Info` included; `ip` and
-        // `multicast` leave that out, widen the addresses to 64 bits and append `DF`
-        // (sim/docs/ip.md).
-        "ip_encap_ind_v4",
-        "ip_encap_req_v4",
         // `arp` adds `hsrp_info`, which `ethernet` does not declare (sim/docs/arp.md).
         "ip_mac_req",
         // `udp` declares the reference's widths and, for `tpal_req`, `RSVP Parameters` and
@@ -206,5 +201,51 @@ TEST_CASE("the two ICIs between a transport and ip_encap are the reference's", "
         auto back = ici.get_string("dest_addr");
         REQUIRE(back);
         CHECK(*back == "192.168.0.1");
+    }
+}
+
+TEST_CASE("ip_encap_req_v4 / ip_encap_ind_v4 are the reference's, in either order", "[formats]") {
+    // Read off ip/ip_encap_req_v4.ic.m and ip/ip_encap_ind_v4.ic.m: thirteen attributes each, the
+    // request carrying `RSVP Packet Route Info` sixth and the indication carrying `dest_addr`
+    // eighth, after `Type of Service`. `ip` owns both names and `udp` declares them too; this
+    // holds the two declarations to one shape whichever registers first.
+    for (const bool udp_first : {true, false}) {
+        process::Network net({.seed = 1, .partitions = 1, .threads = 1});
+        if (udp_first) {
+            REQUIRE(udp::formats::register_all(net.formats()).has_value());
+            ip::register_formats(net.formats());
+        } else {
+            ip::register_formats(net.formats());
+            REQUIRE(udp::formats::register_all(net.formats()).has_value());
+        }
+
+        auto req = net.formats().find("ip_encap_req_v4");
+        REQUIRE(req);
+        // Thirteen of the reference, plus `DF`, which is ours (sim/docs/ip.md, spec 20.29).
+        REQUIRE(req->fields().size() == 14);
+        CHECK(req->fields()[1].name == "dest_addr");
+        CHECK(req->fields()[5].name == "RSVP Packet Route Info");
+        CHECK(req->fields()[13].name == "DF");
+
+        auto ind = net.formats().find("ip_encap_ind_v4");
+        REQUIRE(ind);
+        REQUIRE(ind->fields().size() == 13);
+        CHECK(ind->fields()[6].name == "Type of Service");
+        CHECK(ind->fields()[7].name == "dest_addr");
+
+        // The write ip/src/forwarding.cpp makes: an IPv4 address held as a positive uint32,
+        // widened to int64. A signed 32-bit attribute refuses it and the caller discards the
+        // error, so the address is lost; an ICI attribute of the reference has no declared width,
+        // and neither has ours.
+        for (const auto* field : {"src_addr", "dest_addr"}) {
+            for (const auto& fd : ind->fields())
+                if (fd.name == field) CHECK(fd.bits == 0u);
+        }
+        packet::Ici ici{ind};
+        const auto addr = static_cast<std::int64_t>(std::uint32_t{0xC0A80001u});  // 192.168.0.1
+        REQUIRE(ici.rec_mut().set_int("src_addr", addr).has_value());
+        REQUIRE(ici.rec_mut().set_int("dest_addr", addr).has_value());
+        CHECK(ici.get_int("src_addr") == addr);
+        CHECK(ici.get_int("dest_addr") == addr);
     }
 }

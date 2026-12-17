@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 
+#include "netlab/process/kp.hpp"
 #include "netlab/udp/constants.hpp"
 
 namespace netlab::udp::formats {
@@ -114,36 +115,43 @@ FormatDef inet_encap_ind() {
             }};
 }
 
+// Must stay identical to `ip::register_formats`'s declaration of the same name, which owns it;
+// `netlab_format_agreement_tests` fails if the two drift. The addresses are width-free, like
+// every other integer attribute: a signed 32-bit field cannot hold an IPv4 address written as a
+// positive `uint32`, and the refused write is discarded by its caller.
 FormatDef ip_encap_req_v4() {
     return {std::string(ip_encap_req_v4_name),
             {
                 num("connection_class"),
-                FieldDef::int_("dest_addr", 32),
+                num("dest_addr"),
                 num("multicast_major_port"),
                 num("Type of Service"),
-                FieldDef::int_("src_addr", 32),
+                num("src_addr"),
                 handle("RSVP Packet Route Info"),
                 num("multicast_minor_port"),
                 num("TTL"),
                 num("ECN"),
                 num("out_intf_index"),
                 num("version"),
-                FieldDef::int_("src_mac_addr", 64),
+                num("src_mac_addr"),
                 num("vrf_index"),
+                // `ip`'s own addition (spec 20.29): the reference has no way for a transport to
+                // ask for "do not fragment". Declared here too so the two declarations agree.
+                num("DF"),
             }};
 }
 
 FormatDef ip_encap_ind_v4() {
     return {std::string(ip_encap_ind_v4_name),
             {
-                FieldDef::int_("src_addr", 32),
-                FieldDef::int_("interface_received", 32),
+                num("src_addr"),
+                num("interface_received"),
                 num("iface_mtu"),
                 FieldDef::real("iface_reliability"),
                 FieldDef::real("iface_load"),
                 FieldDef::real("iface_speed"),
                 num("Type of Service"),
-                FieldDef::int_("dest_addr", 32),
+                num("dest_addr"),
                 num("major_port_received"),
                 num("minor_port_received"),
                 num("congestion_experienced"),
@@ -324,23 +332,32 @@ std::vector<FormatDef> all() {
 // a blanket "if someone registered it, use theirs", so that the list can only shrink, and
 // netlab_validate_tests/test_format_agreement.cpp holds it to exactly this set.
 //
-//   ip_encap_req_v4, ip_encap_ind_v4  -- `ip` and `multicast` declare them without the
-//       reference's `RSVP Packet Route Info`, with 64-bit addresses, with `DF` appended, and
-//       (for the indication) with `dest_addr` in a different position. Ours here is the
-//       reference's. See sim/docs/ip.md.
 //   tpal_req, tpal_ind, tpal_serv_reg -- `apps` declares them with different widths, a different
 //       field order in `tpal_serv_reg`, and without `RSVP Parameters` / `Want Indication`.
 //       See sim/docs/udp.md.
+//
+// `ip_encap_req_v4` and `ip_encap_ind_v4` were on this list until 2026-12-17; `ip` now declares
+// both exactly as this file does, so they go through `add_shared` like everything else and a
+// future drift is refused instead of being silently absorbed.
 bool known_to_disagree(std::string_view name) {
-    return name == ip_encap_req_v4_name || name == ip_encap_ind_v4_name || name == tpal_req_name ||
-           name == tpal_ind_name || name == tpal_serv_reg_name;
+    return name == tpal_req_name || name == tpal_ind_name || name == tpal_serv_reg_name;
 }
 
 packet::Status register_all(packet::FormatRegistry& reg) {
     for (auto& d : all()) {
         if (known_to_disagree(d.name) && reg.find(d.name)) continue;
         // Everything else must agree with whatever a peer already registered, field for field.
-        if (auto r = reg.add_shared(std::move(d)); !r) return std::unexpected(r.error());
+        const std::string name = d.name;
+        if (auto r = reg.add_shared(std::move(d)); !r) {
+            // Reported here as well as returned: two of this function's three callers discard the
+            // status, and a conflicting declaration is a modelling defect that must not be quiet —
+            // the module that registers second loses every write the first one's definition has no
+            // field for, and nothing at run time distinguishes that from a value never written.
+            (void)process::kp::op_sim_error(process::kp::OPC_SIM_ERROR_ABORT,
+                                            "udp: the ICI format '" + name + "' cannot be shared",
+                                            r.error().message);
+            return std::unexpected(r.error());
+        }
     }
     return {};
 }

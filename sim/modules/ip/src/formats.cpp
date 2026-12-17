@@ -56,6 +56,17 @@ FormatDef echo_def() {
     return d;
 }
 
+// An ICI attribute of the reference carries no bit width: the file declares only a kind and a
+// default, and an ICI is never transmitted, so a width would describe nothing. It is not merely
+// redundant here — a declared width is range-checked on every write (packet/src/record.cpp), and
+// an IPv4 address held as a positive `uint32` does not fit a signed 32-bit field, so the write is
+// refused and the address is silently lost. Integer attributes of an ICI are therefore declared
+// width-free, as pseudo fields.
+FieldDef num(std::string n) { return FieldDef::int_(std::move(n), 0); }
+// A structure attribute is carried as a handle into the owning module's pool, never as a pointer
+// value (sim/CONTRACT.md: a pointer must not influence results).
+FieldDef handle(std::string n) { return FieldDef::int_(std::move(n), 64); }
+
 FormatDef ici(std::string_view name, std::vector<FieldDef> f) {
     FormatDef d;
     d.name = std::string(name);
@@ -76,22 +87,27 @@ void register_formats(packet::FormatRegistry& reg) {
     add(icmp_def());
     add(echo_def());
     // ICI formats (spec 5). Defaults are applied by the creating code, not by the registry.
+    // The reference's thirteen attributes, in the reference's order (ip/ip_encap_req_v4.ic.m),
+    // followed by the one attribute that is ours. `udp` declares this format too and must declare
+    // it identically; `netlab_format_agreement_tests` is the gate that keeps the two in step.
     add(ici(fmt_name::encap_req_v4,
-            {FieldDef::int_("connection_class", 32), FieldDef::int_("dest_addr", 64),
-             FieldDef::int_("multicast_major_port", 32), FieldDef::int_("Type of Service", 32),
-             FieldDef::int_("src_addr", 64), FieldDef::int_("multicast_minor_port", 32), FieldDef::int_("TTL", 32),
-             FieldDef::int_("ECN", 32), FieldDef::int_("out_intf_index", 32), FieldDef::int_("version", 32),
-             FieldDef::int_("src_mac_addr", 64), FieldDef::int_("vrf_index", 32),
+            {num("connection_class"), num("dest_addr"), num("multicast_major_port"),
+             num("Type of Service"), num("src_addr"), handle("RSVP Packet Route Info"),
+             num("multicast_minor_port"), num("TTL"), num("ECN"), num("out_intf_index"),
+             num("version"), num("src_mac_addr"), num("vrf_index"),
              // Our addition (spec 20.29): no standard OPNET transport can ask for "do not
              // fragment", so the flag is unreachable there; this attribute makes it reachable.
-             FieldDef::int_("DF", 32)}));
+             num("DF")}));
+    // The reference's order (ip/ip_encap_ind_v4.ic.m): `dest_addr` is the eighth attribute, after
+    // `Type of Service`, not the second. Order costs nothing at run time for an ICI, but two
+    // modules declaring the same name in two orders is a disagreement, and the first registration
+    // wins for everyone.
     add(ici(fmt_name::encap_ind_v4,
-            {FieldDef::int_("src_addr", 64), FieldDef::int_("dest_addr", 64),
-             FieldDef::int_("interface_received", 64), FieldDef::int_("iface_mtu", 32),
-             FieldDef::real("iface_reliability"), FieldDef::real("iface_load"), FieldDef::real("iface_speed"),
-             FieldDef::int_("Type of Service", 32), FieldDef::int_("major_port_received", 32),
-             FieldDef::int_("minor_port_received", 32), FieldDef::int_("congestion_experienced", 32),
-             FieldDef::int_("incoming_intf_index", 32), FieldDef::int_("vrf_index", 32)}));
+            {num("src_addr"), num("interface_received"), num("iface_mtu"),
+             FieldDef::real("iface_reliability"), FieldDef::real("iface_load"),
+             FieldDef::real("iface_speed"), num("Type of Service"), num("dest_addr"),
+             num("major_port_received"), num("minor_port_received"), num("congestion_experienced"),
+             num("incoming_intf_index"), num("vrf_index")}));
     add(ici(fmt_name::rte_req_v4,
             {FieldDef::int_("multicast_major_port", 32), FieldDef::int_("multicast_group_address", 64),
              FieldDef::int_("type", 32), FieldDef::int_("multicast_minor_port", 32),
