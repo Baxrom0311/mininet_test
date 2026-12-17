@@ -47,7 +47,26 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 161
+    open findings: 174
+
+## Settled by a reading, and NOT a finding
+
+Recording these matters as much as the findings: each cost real reading time, and the next person
+should not spend it again.
+
+- **The server CPU does not model contention on the standard node models.**
+  `ethernet_server_adv.nd.m` promotes `CPU Resource Parameters` with
+  `Task Contention Mode = Contention Already Modeled`, and `oms_simple_cpu.pr.c:156` reads the
+  multi-tasking table only in the other mode, so the whole `Oms_Resource_Job_Insert` shared-resource
+  machinery (`oms_resource_defs.h:105-170`) is inert at the shipped default. Our plain
+  `now + service_time` scheduling is right. `spec-udp-apps.md:1077-1079` already said so; it was
+  re-checked on 2026-12-18 because it looked like a major finding, and it is not one.
+- **`Flows.Throughput (bits/sec)` is dead code in the reference too.**
+  `mpls_mgr_link_flow_stat_get` (`mpls_mgr.pr.c:2017-2054`) is the only site that registers it and
+  it has **no caller** -- `grep -n 'link_flow_stat_get' mpls_mgr.pr.c` returns its forward
+  declaration at `:149` and its definition, nothing else. Our omission is parity, not a gap, and the
+  long-standing `mpls.md` open item asking for its sampling rule is answered: there isn't one.
+- **RIPv2 authentication is absent on both sides.** Parity, not a gap.
 
 ## The findings
 
@@ -2284,6 +2303,191 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 - **Observable:** Duplicate detection by tree id -- UMTS repeaters, wireless pipeline duplicates
   -- fails to match packets more than one copy from the original. What would settle it: one
   reference site comparing the tree ids of two packets known to be copies at different depths.
+### P1 — the Light Browsing page's inline row requests 5 objects, not 1
+
+- **Module:** apps
+- **Status:** open, VERIFIED -- the shipped definition, so every HTTP scenario
+- **Reference:** `application_config.pr.m:@66486` (the `Light Browsing` symbol, Page Properties row 1 -- ONE attribute, `Object Size = Small Image`); default at `:@78623` (`Number of Objects … constant (5)`)
+- **Ours:** `sim/modules/apps/src/config.cpp:285`
+- **What differs:** The row 1 record overrides exactly one attribute, so `Number of Objects` keeps
+  the attribute default `constant (5)`. Ours writes `constant (1)`. Row 0 does override both and
+  we match there. **`spec-udp-apps.md:1711` states the same wrong value, so the spec is wrong
+  too.**
+- **Observable:** Every page of the shipped `Web Browsing (Light HTTP1.1)` definition: 6 objects
+  per page and about 1525 bytes there, against 2 objects and about 705 bytes here -- roughly **3x
+  the `Downloaded Objects` count and 2.2x the HTTP bytes**, and a different `Page Response Time`.
+
+### P2 — the shipped Example Tasks custom-application table bears almost no relation to the reference's
+
+- **Module:** apps
+- **Status:** open, VERIFIED
+- **Reference:** `task_config.pr.m:@771`, `@898`, `@1066`, `@1632`, `@8444`
+- **Ours:** `sim/modules/apps/src/config.cpp:464-487`
+- **What differs:** The reference's `ssl_handshake` has EIGHT phases and `ssl_client_authenticate`
+  ELEVEN, each sourced from the literal tier names `server`/`client`, `Start Phase After =
+  Application Starts` on the first and `Previous Phase Ends` on all the rest, `Dest->Source
+  Traffic = No Response`, a Concurrent pattern and `End Phase When = Final Request Arrives at
+  Destination`. Ours builds 3 + 2 phases, names them with spaces, sources them from the
+  `Originating Source` symbols, puts a 4-byte RESPONSE on every phase, leaves `start_after` at its
+  default for ALL phases, and uses a serial pattern.
+- **Observable:** A scenario on the shipped example task sends eight one-way 4-byte requests in
+  sequence there, against three request/response exchanges **started all at once** here -- because
+  all our phases carry `Application Starts`, `TaskMgr::init_enter` launches them concurrently
+  (`src/custom.cpp:256-259`). Packet count, direction, phase count, task response time and `Custom
+  Application.Application Response Time` all differ.
+
+### P3 — the Searching page's inline object size is a Medium Image draw, not a constant
+
+- **Module:** apps
+- **Status:** open, VERIFIED
+- **Reference:** `application_config.pr.m:@67807` (row 1 overrides only `Number of Objects`); default at `:@78119` (`Medium Image = uniform_int (500, 2000)`)
+- **Ours:** `sim/modules/apps/src/config.cpp:297-298`
+- **What differs:** Row 1 overrides one attribute, so `Object Size` keeps the default symbol
+  `Medium Image`. Ours writes `constant (1000)`. `spec-udp-apps.md:1712` repeats our value.
+- **Observable:** Two inline objects of mean 1250 bytes drawn from a 500-2000 uniform, against two
+  deterministic 1000-byte objects: 25 % more page bytes and an `Object Response Time` that has
+  variance where ours has none.
+
+### P4 — a phase's Dest->Source interpacket time defaults to exponential (1.0), not constant (0)
+
+- **Module:** apps
+- **Status:** open, VERIFIED
+- **Reference:** `task_config.pr.m:@45989` (inside the `Dest->Source Traffic` definition at `@39027`); the `Source->Dest` one at `:@36477` is `constant (0)`
+- **Ours:** `sim/modules/apps/include/netlab/apps/config.hpp:202`; `src/config.cpp:862-863`
+- **What differs:** The reference declares the two directions' interpacket time with DIFFERENT
+  defaults; we have one `PhaseTraffic` type and give both `constant (0)`.
+- **Observable:** Any phase with more than one packet per response and no explicit interpacket
+  time: the reference paces the response packets a mean of 1 s apart and ours emits them at the
+  same instant. A 5-packet response takes about 4 s there and 0 s here, which also moves the
+  phase, task and application response times and the burstiness the transport sees.
+
+### P5 — each extra response of a multi-response request is charged the PREVIOUS response's service time
+
+- **Module:** apps
+- **Status:** open, VERIFIED
+- **Reference:** `gna_clsvr_mgr.pr.c:7232`, `:7239`, `:7252`, `:7276`
+- **Ours:** `sim/modules/apps/src/clsvr.cpp:677`
+- **What differs:** The reference computes the delay before the NEXT response from the size of the
+  response it is sending now; we compute it from the size of the next response itself. With no
+  `list of sizes` the sizes are equal and there is no difference.
+- **Observable:** An email receive group of n mails with varying sizes gets its inter-response
+  gaps shifted by one position -- the first gap proportional to mail 1 rather than mail 2. A
+  Remote Login command's host-traffic response arrives `echo_size/speed` after the echo there and
+  `host_size/speed` here. Changes `Client Email.Download Response Time` and `Client Remote
+  Login.Response Time` whenever terminal and host sizes differ.
+
+### P6 — a request scheduled exactly at the end of the application is lost; the reference re-orders the kill interrupt
+
+- **Module:** apps
+- **Status:** open, VERIFIED
+- **Reference:** `gna_ftp_mgr.pr.c:327-328`; `gna_email_mgr.pr.c:320-321`, `:423-424`; `gna_print_mgr.pr.c:295-296`; `gna_rlogin_mgr.pr.c:531-532` -- all commented "so this ending interrupt occurs last". `gna_database_mgr.pr.c` deliberately does NOT.
+- **Ours:** `sim/modules/apps/src/std_apps.cpp:366-371`, `:421-427`, `:451-456`, `:637-642`
+- **What differs:** When the next request falls exactly on the end of the application, the
+  reference cancels the pending end-of-application self interrupt and re-schedules it so the
+  request is processed first. We only test `at <= end_` and schedule, so the end interrupt --
+  scheduled earlier at the same instant -- is delivered first and the manager dies before
+  spawning.
+- **Observable:** With a constant interarrival that divides the application duration, the
+  reference generates **one more** FTP session, email group, print job or telnet command per
+  application instance: a deterministic off-by-one in session counts and in every `Client
+  *.Traffic Sent` total. Our own `gna_profile_mgr` already implements the same trick
+  (`src/profile.cpp:163-170`), which confirms our kernel's equal-time ordering behaves as the
+  reference's does.
+
+### P7 — Client Http.Object Response Time is not dimensioned by object group
+
+- **Module:** apps
+- **Status:** open, VERIFIED
+- **Reference:** `gna_http_cli.pr.c:953-980`, `:970`, `:974`
+- **Ours:** `sim/modules/apps/src/http.cpp:53`
+- **What differs:** The reference's annotation is `"<profile> / <application> [<object group
+  name>]"` when the page row's group is not "Not Used", with the handle looked up per annotation
+  in a per-module hash table. We register one handle per profile and application, ignoring the
+  object group we do carry in the packet and in the manager (`src/http.cpp:259`).
+- **Observable:** A page configured with `Object Group Name = images` on one row yields two
+  separate series there and a single merged one here. The per-group response time a user reads is
+  simply absent.
+
+### P8 — the HTTP 1.1 idle timer is armed on every idle connection, not on the page's own
+
+- **Module:** apps
+- **Status:** open, VERIFIED for the code; PLAUSIBLE for the magnitude
+- **Reference:** `gna_http_mgr.pr.c:985-994`, `:1843-1870`, `:1583-1591`
+- **Ours:** `sim/modules/apps/src/http.cpp:500-507`
+- **What differs:** The reference arms the expiry on the head of that one server's session list,
+  touching at most two sessions -- the current one and, if different, the header page's -- and
+  cancels a pending abort first. `HttpMgr::page_over` loops over every open non-busy connection
+  and schedules an expiry for each.
+- **Observable:** For a page whose rows point at different symbolic servers, the reference keeps
+  the secondary connections open for the rest of the application and ours closes them one idle
+  period after each page and re-opens them. For the single-server pages of all four shipped HTTP
+  symbols both behave identically, which is why no current test sees it.
+
+### P9 — Remote Login and Video draw their interarrival after the sizes; the reference draws it first
+
+- **Module:** apps
+- **Status:** open, VERIFIED
+- **Reference:** `gna_rlogin_mgr.pr.c:480-482`; `gna_video_calling_mgr.pr.c:1252` then `:1260`
+- **Ours:** `sim/modules/apps/src/std_apps.cpp:618-619`, `:638`; `src/media.cpp:641`, `:658`
+- **What differs:** The order in which the distributions are sampled inside the same process is
+  reversed. FTP and Database draw in the same order we do, so this is specific to these two
+  models.
+- **Observable:** For a given seed the nth command or frame gets the outcome the reference gave to
+  its interarrival and the other way round, so no individual sample matches even when the
+  distributions do. Statistically neutral; it matters only for sample-by-sample correspondence,
+  and our RNG is per-process by design (see N6).
+
+### P10 — the Packet Loss Robustness Factor 25.1 is attached to the wrong encoder scheme
+
+- **Module:** apps
+- **Status:** open, VERIFIED
+- **Reference:** `application_config.pr.m:@153742` (the `All Schemes` symbol): `G.711` Bpl 4.3 at `@154258`, `G.711 App.I` Bpl 25.1 at `@154770`, `G.711 (silence)` default
+- **Ours:** `sim/modules/apps/src/config.cpp:499-500`, pinned by `tests/test_config.cpp:94-98`
+- **What differs:** We give 25.1 to `G.711 (silence)` and leave `G.711 App.I` at the default. The
+  reference's scheme ORDER also differs -- grouped by codec rather than paired -- which only
+  affects listing order, since lookup is by name.
+- **Observable:** Only in the configuration table as parsed, written back and displayed: `bpl` is
+  round-tripped but never read by the MOS model, so no simulated number changes today. It will the
+  moment flow analysis or MOS uses it. **Our own test pins the wrong value**, so the test must
+  change with the code.
+
+### P11 — an inline object whose drawn size is zero or less is requested as 2 bytes there and 1 byte here
+
+- **Module:** apps
+- **Status:** open, VERIFIED -- low impact
+- **Reference:** `gna_http_mgr.pr.c:622-625`
+- **Ours:** `sim/modules/apps/src/http.cpp:413-415`; `src/common.cpp:173`
+- **What differs:** An explicit 2-byte floor against our generic 1-byte packet floor.
+- **Observable:** One byte per zero-sized object, reachable only with an `Object Size`
+  distribution that can return 0.
+
+### P12 — two statistic-registration differences a user sees in the results file
+
+- **Module:** apps
+- **Status:** open, VERIFIED
+- **Reference:** `gna_ftp_cli.pr.c:573-588`; `gna_http_cli.pr.c:1179-1197`
+- **Ours:** `sim/modules/apps/src/std_apps.cpp:102-111`; `src/http.cpp:54`
+- **What differs:** All four FTP statistics are registered in EVERY FTP client, GET or PUT; we
+  register only the response-time statistic matching the request direction. And `Downloaded
+  Objects` is registered LOCAL ONLY there -- it is absent from the global list at `:1189-1197` --
+  while we publish a global `HTTP.Downloaded Objects`.
+- **Observable:** An FTP-GET-only scenario shows an empty `Client Ftp.Upload Response Time (sec)`
+  series there and no such series here; and we publish a global statistic that does not exist in
+  the reference at all.
+
+### P13 — the Max Idle Period symbol None means constant (0.0), not "no distribution"
+
+- **Module:** apps
+- **Status:** open, VERIFIED
+- **Reference:** `application_config.pr.m`, the `Max Idle Period` symbol map near `@69575`
+- **Ours:** `sim/modules/apps/src/config.cpp:266`; `src/dist.cpp:19-21`; `src/http.cpp:501-502`
+- **What differs:** The reference's symbol carries a real distribution whose outcome is 0. We
+  write the literal `"None"`, `DistAttr::load` classifies it as absent, and `page_over` turns that
+  into "never expire" -- the exact opposite.
+- **Observable:** HTTP 1.1 with `Max Idle Period = None` closes the persistent connection
+  immediately after each page there and keeps it open for the whole application here. Not
+  reachable from the shipped symbols, since only the HTTP 1.0 symbol sets `None` and the idle
+  timer is 1.1-only in both, so it needs a hand-written definition to show.
 ### S1 — the reference's ECMP duplicate check never fires for a router next hop
 
 - **Module:** isis
