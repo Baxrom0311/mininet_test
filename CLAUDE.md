@@ -19,6 +19,7 @@ moved off `main` on 2026-12-12. Do not re-add it here.
 | `sim/HANDOFF.md` | where the project is, what each wave produced, what is open |
 | `sim/docs/<module>.md` | one document per module, including every known deviation from the reference |
 | `sim/docs/node-models.md` | how the reference's 404 node models are read, and the device census |
+| `sim/docs/reference-findings.md` | every known disagreement with the reference, by name, machine-checked |
 | `sim/docs/validation.md` | how a claim of 1:1 fidelity is measured, and every case's result |
 
 ## The rules that are not negotiable

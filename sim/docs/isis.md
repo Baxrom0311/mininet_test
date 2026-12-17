@@ -5,6 +5,12 @@
 library; this file records how the module is built, where it deliberately differs from the spec,
 and what is still open.
 
+> **The reference's source was read against this module on 2026-12-18**, the day the
+> clean-room rule was lifted, and it produced one recorded disagreement, S1, in
+> [`reference-findings.md`](reference-findings.md). That register is machine-checked and can
+> only shrink. Anything there not marked VERIFIED is one reading's claim -- read both cited
+> sides before acting on it.
+
 ## What is here
 
 | file | what it holds |
