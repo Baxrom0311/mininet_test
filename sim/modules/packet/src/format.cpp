@@ -17,6 +17,11 @@ Result<std::shared_ptr<const Format>> Format::make(FormatDef def) {
         };
         if (fd.name.empty()) return bad("empty field name");
         if (!f->index_.emplace(fd.name, i).second) return bad("duplicate field name");
+        // A declared default has to be of the field's own kind. FieldDefault's alternative order
+        // matches the first four of FieldKind, so the test is an index comparison; Bytes and
+        // Packet cannot carry one, which is why the alternatives stop at String.
+        if (fd.initial && fd.initial->index() != static_cast<std::size_t>(fd.kind))
+            return bad("the declared default is not of the field's kind");
         switch (fd.kind) {
             case FieldKind::UInt:
             case FieldKind::Int:

@@ -34,17 +34,24 @@ void register_formats(packet::FormatRegistry& reg) {
     // `Remote Address` and `Service Name` are carried as text instead, which is this project's
     // choice and is the same on both sides.
     auto num = [](std::string n) { return FieldDef::int_(std::move(n), 0); };
+    // The same, with the default the reference's ICI file declares. `udp` declares these three
+    // formats too and must declare them identically, defaults included -- that is what
+    // netlab_format_agreement_tests checks, and on 2026-12-18 it is what caught this module
+    // registering them WITHOUT defaults. Whichever module registers a shared name first wins, so
+    // an `apps`-first network handed every tpal_req an AAL Type of 0 instead of 5 and an
+    // Application Type of 0 instead of -2 (finding K1, the same shape as the TCP one).
+    auto numd = [](std::string n, std::int64_t d) { return FieldDef::int_(std::move(n), 0, d); };
     auto handle = [](std::string n) { return FieldDef::int_(std::move(n), 64); };
     if (!reg.find(kFmtReq)) {
         (void)reg.add({std::string(kFmtReq),
                        {handle("Transport ID"), handle("Session ID"), num("flags"),
                         handle("Application ID"), FieldDef::string("Remote Address"),
                         FieldDef::string("Service"), num("Remote Port"), num("Local Port"),
-                        FieldDef::string("Protocol"), num("Type of Service"), num("Sess Type"),
-                        num("AAL Type"),
+                        FieldDef::string("Protocol"), numd("Type of Service", 0), numd("Sess Type", 0),
+                        numd("AAL Type", 5),
                         // The reference's thirteenth attribute, which this module left out until
                         // 2026-12-17. Only `udp` writes it, and only ever as nil.
-                        handle("RSVP Parameters"), num("Application Type"),
+                        handle("RSVP Parameters"), numd("Application Type", -2),
                         // `udp`'s own addition, not one of the reference's fourteen: the reference
                         // passes "tell me when the session is open" as a C argument of its
                         // open_process function. Declared here too so the two declarations agree.
@@ -52,19 +59,26 @@ void register_formats(packet::FormatRegistry& reg) {
                         // for an application that asked not to be told, and the transport reads
                         // the attribute with a default of 1, so the write being refused turned a
                         // "no" into a "yes" (sim/docs/validation.md section 26).
-                        num("Want Indication")}});
+                        numd("Want Indication", 1)}});
     }
     if (!reg.find(kFmtInd)) {
         (void)reg.add({std::string(kFmtInd),
-                       {handle("Session ID"), handle("Application ID"), num("flags"),
-                        FieldDef::string("Remote Address"), num("Remote Port"), num("Sess Type"),
-                        num("Application Type"), num("interface received")}});
+                       {handle("Session ID"), handle("Application ID"), numd("flags", 0),
+                        FieldDef::string("Remote Address"), numd("Remote Port", 0), numd("Sess Type", 0),
+                        numd("Application Type", -1),
+                        // Ours rather than the reference's: the invalid IPv4 address, so that an
+                        // indication for a session that has not received a datagram yet reads as
+                        // "no interface" instead of as 0.0.0.0.
+                        numd("interface received", -16843010)}});
     }
     if (!reg.find(kFmtServReg)) {
         // `Protocol` is the file's FIRST attribute, not its last.
         (void)reg.add({std::string(kFmtServReg),
-                       {FieldDef::string("Protocol"), FieldDef::string("Service Name"), num("Port"),
-                        FieldDef::real("Popularity"), num("Server Type")}});
+                       {FieldDef::string("Protocol"), FieldDef::string("Service Name"), numd("Port", 0),
+                        FieldDef::real("Popularity"), // tpal/tpal_serv_reg.ic.m declares `Server Type@integer@@` -- no default,
+                        // i.e. no value until written (finding K2). It reads as 0 either way
+                        // today; not declaring one keeps the claim honest.
+                        num("Server Type")}});
     }
     if (!reg.find(kFmtDdpCmd)) {
         // Our Direct Delivery command ICI, the analogue of `udp_command_inet` (spec 4.7): it

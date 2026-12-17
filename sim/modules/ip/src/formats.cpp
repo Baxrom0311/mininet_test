@@ -63,6 +63,15 @@ FormatDef echo_def() {
 // refused and the address is silently lost. Integer attributes of an ICI are therefore declared
 // width-free, as pseudo fields.
 FieldDef num(std::string n) { return FieldDef::int_(std::move(n), 0); }
+// The same, with the default the reference's format file declares for the attribute. Read one with
+// `strings -n 1 ip/ip_encap_req_v4.ic.m`: each record is `@@@<name>@<type>@<default>@<flag>@`.
+FieldDef num(std::string n, std::int64_t init) { return FieldDef::int_(std::move(n), 0, init); }
+
+// What ip/ip_encap_req_v4.ic.m declares for `src_addr`: 254.254.254.254 read as a signed 32-bit
+// value, the reference's invalid-address sentinel. `udp` names the same number
+// `kIpv4AddrInvalid` (udp/include/netlab/udp/constants.hpp:47); this module cannot depend on that
+// header, so the value is restated with its derivation rather than copied as a bare literal.
+inline constexpr std::int64_t kSrcAddrUnspecified = -16843010;
 // A structure attribute is carried as a handle into the owning module's pool, never as a pointer
 // value (sim/CONTRACT.md: a pointer must not influence results).
 FieldDef handle(std::string n) { return FieldDef::int_(std::move(n), 64); }
@@ -86,15 +95,27 @@ void register_formats(packet::FormatRegistry& reg) {
     add(dgram_def());
     add(icmp_def());
     add(echo_def());
-    // ICI formats (spec 5). Defaults are applied by the creating code, not by the registry.
+    // ICI formats (spec 5). Each attribute's default is declared with it, below, as the
+    // reference's own .ic.m file declares it; before 2026-12-18 they were the creating code's job.
     // The reference's thirteen attributes, in the reference's order (ip/ip_encap_req_v4.ic.m),
     // followed by the one attribute that is ours. `udp` declares this format too and must declare
     // it identically; `netlab_format_agreement_tests` is the gate that keeps the two in step.
+    // The defaults are the ones ip/ip_encap_req_v4.ic.m declares, attribute for attribute. Until
+    // 2026-12-18 none of them was declared here and every attribute started at zero, so a higher
+    // layer that set only the attributes it cares about -- which is what the reference's own TCP
+    // does -- had its datagram sent with a TTL of zero and forced out of interface 0 (finding K1).
+    // `dest_addr` and `multicast_major_port` are declared with an EMPTY default in the reference,
+    // which means "no value until written" and makes the get fail; this slot cannot say that
+    // (finding K2), so they keep the kind's zero. For `multicast_major_port` that matches the
+    // reference's effective behaviour anyway: ip_encap_v4.pr.c:395-397 answers the failed get with
+    // 0 and a warning, so only the warning is missing.
     add(ici(fmt_name::encap_req_v4,
-            {num("connection_class"), num("dest_addr"), num("multicast_major_port"),
-             num("Type of Service"), num("src_addr"), handle("RSVP Packet Route Info"),
-             num("multicast_minor_port"), num("TTL"), num("ECN"), num("out_intf_index"),
-             num("version"), num("src_mac_addr"), num("vrf_index"),
+            {num("connection_class", 0), num("dest_addr"), num("multicast_major_port"),
+             num("Type of Service", 0), num("src_addr", kSrcAddrUnspecified),
+             handle("RSVP Packet Route Info"),
+             num("multicast_minor_port", 0), num("TTL", 32), num("ECN", 0),
+             num("out_intf_index", -50), num("version", 4), num("src_mac_addr", -1),
+             num("vrf_index", -1),
              // Our addition (spec 20.29): no standard OPNET transport can ask for "do not
              // fragment", so the flag is unreachable there; this attribute makes it reachable.
              num("DF")}));
@@ -103,11 +124,14 @@ void register_formats(packet::FormatRegistry& reg) {
     // modules declaring the same name in two orders is a disagreement, and the first registration
     // wins for everyone.
     add(ici(fmt_name::encap_ind_v4,
+            // ip/ip_encap_ind_v4.ic.m: the first six and the two port attributes carry an empty
+            // default (finding K2), the rest are declared here.
             {num("src_addr"), num("interface_received"), num("iface_mtu"),
              FieldDef::real("iface_reliability"), FieldDef::real("iface_load"),
-             FieldDef::real("iface_speed"), num("Type of Service"), num("dest_addr"),
-             num("major_port_received"), num("minor_port_received"), num("congestion_experienced"),
-             num("incoming_intf_index"), num("vrf_index")}));
+             FieldDef::real("iface_speed"), num("Type of Service", 0), num("dest_addr"),
+             num("major_port_received"), num("minor_port_received"),
+             num("congestion_experienced", 0), num("incoming_intf_index", -50),
+             num("vrf_index", -1)}));
     add(ici(fmt_name::rte_req_v4,
             {FieldDef::int_("multicast_major_port", 32), FieldDef::int_("multicast_group_address", 64),
              FieldDef::int_("type", 32), FieldDef::int_("multicast_minor_port", 32),

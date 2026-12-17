@@ -150,7 +150,7 @@ Provenance (so that name fidelity is not taken on trust): `kernel name` is yes w
 | strm | `op_strm_access` | implemented | yes | 0 | access interrupt at the source, nested |
 | strm | `op_strm_max_index_in` | implemented | yes | 4 | -1 when nothing is connected |
 | strm | `op_strm_max_index_out` | implemented | yes | 4 | -1 when nothing is connected |
-| ici | `op_ici_create` | implemented | yes | 594 |  |
+| ici | `op_ici_create` | implemented | yes | 594 | Each attribute starts at the default its format declares, as the reference's .ic.m does. True only since 2026-12-18 (finding K1); before that every attribute started at zero. |
 | ici | `op_ici_destroy` | implemented | yes | 653 |  |
 | ici | `op_ici_install` | implemented | yes | 941 | stays installed for every later interrupt until replaced |
 | ici | `op_ici_attr_set` | implemented | yes | 2099 |  |

@@ -788,3 +788,47 @@ TEST_CASE("link-local multicast reaches the higher layer only on an interface th
         CHECK(bd->drops_by_reason.at(DropReason::RoutingBlackhole) == 1);
     }
 }
+
+// ---- the encapsulation ICI's declared defaults (finding K1) -------------------------------------
+//
+// A higher layer sets the attributes it cares about and leaves the rest to the format. That is what
+// the reference's own TCP does -- tcp_conn_v3 sets five of the thirteen -- and it is only safe
+// because ip/ip_encap_req_v4.ic.m declares a default for each: `TTL@integer@32`,
+// `out_intf_index@integer@-50`, `version@integer@4`, `src_mac_addr@integer@-1`,
+// `vrf_index@integer@-1`, `src_addr@integer@-16843010`.
+//
+// Until 2026-12-18 FieldDef could not express a default, every attribute started at zero, and this
+// test would have read TTL 0 and out_intf_index 0 -- the second of which is not kIfaceInvalid, so
+// ip_encap installed a route request forcing interface 0 with no route lookup, for every segment
+// of every TCP connection in the simulator.
+
+TEST_CASE("a transport that sets only its own attributes still gets the reference's defaults",
+          "[encap][ici][k1]") {
+    netlab::packet::FormatRegistry reg;
+    register_formats(reg);
+    auto fmt = reg.find(fmt_name::encap_req_v4);
+    REQUIRE(fmt);
+    netlab::packet::Ici ici{fmt};
+
+    // Exactly the five attributes sim/modules/tcp/src/conn.cpp:1420-1424 sets, and nothing else.
+    REQUIRE(ici.set_int("dest_addr", 0x0A000302));
+    REQUIRE(ici.set_int("src_addr", 0x0A000102));
+    REQUIRE(ici.set_int("Type of Service", 0));
+    REQUIRE(ici.set_int("vrf_index", 0));
+    REQUIRE(ici.set_int("ECN", 0));
+
+    // What ip_encap reads back for everything the transport did not touch.
+    CHECK(ici.get_int("TTL").value() == 32);
+    CHECK(ici.get_int("out_intf_index").value() == kIfaceInvalid);
+    CHECK(ici.get_int("version").value() == 4);
+    CHECK(ici.get_int("src_mac_addr").value() == -1);
+    CHECK(ici.get_int("connection_class").value() == 0);
+    CHECK(ici.get_int("multicast_minor_port").value() == 0);
+
+    // The two that caused the defect. A TTL of 0 passes encap.cpp:226's own range test, so it
+    // would have gone on the wire; and 0 is not kIfaceInvalid, so encap.cpp:258 installed a route
+    // request pinning the datagram to interface 0.
+    CHECK(ici.get_int("TTL").value() != 0);
+    CHECK(ici.get_int("out_intf_index").value() != 0);
+    CHECK(kIfaceInvalid == -50);
+}

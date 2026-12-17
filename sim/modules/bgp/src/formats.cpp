@@ -17,7 +17,7 @@ namespace {
 
 // A real field of a declared width other than 64 bits: the reference's OPEN carries its hold
 // time as a 16-bit floating-point field (7.3).
-FieldDef narrow_real(std::string name, unsigned bits) { return FieldDef{std::move(name), FieldKind::Double, bits}; }
+FieldDef narrow_real(std::string name, unsigned bits) { return FieldDef{std::move(name), FieldKind::Double, bits, {}}; }
 
 // The three header fields of 7.1, in order. `Marker` is an `information` field: it occupies 128
 // bits and is never read or written, so authentication-by-marker is not modelled.
