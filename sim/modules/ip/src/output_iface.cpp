@@ -267,7 +267,10 @@ void IpOutputIface::send_now(QueuedPacket qp) {
     const Iface* f = md_->ifaces.valid(iface_) ? &md_->ifaces.at(iface_) : nullptr;
     if (f != nullptr && f->type == IfaceType::Smart) {
         if (auto ici = op_ici_create(fmt_name::arp_req_v4)) {
-            (void)op_ici_attr_set_int64(*ici, "next_addr", static_cast<std::int64_t>(next_hop.value()));
+            // This module is IPv4-only, so the family is always v4 and `next_addr v6` stays unset.
+            (void)op_ici_attr_set_int32(*ici, arp_attr::next_addr_family, arp_attr::addr_family_v4);
+            (void)op_ici_attr_set(*ici, arp_attr::next_addr_v4,
+                                  packet::Value{static_cast<std::uint64_t>(next_hop.value())});
             (void)op_ici_attr_set_int32(*ici, "minor_port", minor);
             (void)op_ici_install(std::move(*ici));
         }

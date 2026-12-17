@@ -36,6 +36,27 @@ inline constexpr std::string_view qos_info = "ip_qos_info";
 inline constexpr std::string_view ext_route = "ip_ext_route";
 }  // namespace fmt_name
 
+// The attributes of `ip_arp_req_v4` that carry the next hop. The reference declares one
+// `structure` attribute, `next_addr`, a *pointer* to an `InetT_Address`
+// (`include/ip_addr_v4.h`: a family byte plus a union of an IPv4 address or a pointer to an IPv6
+// one), read with `op_ici_attr_get_ptr`. An ICI here is a typed value bag and a pointer value must
+// not influence results (sim/CONTRACT.md), so the next hop travels by value in three attributes
+// instead; `sim/docs/spec-ethernet-arp.md` section 13.8 records that deviation, and the `arp`
+// module has always declared them. This module declared a single integer `next_addr` until
+// 2026-12-17, which carried no family and no IPv6 address and disagreed with `arp` on the kind of
+// the one name they shared, so neither module could read what the other wrote. The two
+// declarations must stay identical; `netlab_format_agreement_tests` is the gate.
+namespace arp_attr {
+inline constexpr std::string_view next_addr_family = "next_addr family";
+inline constexpr std::string_view next_addr_v4 = "next_addr";
+inline constexpr std::string_view next_addr_v6 = "next_addr v6";
+// 4 and 6, not the reference's enum (`InetC_Addr_Family_v4` = 0, `_v6` = 1, `_Invalid` = 2,
+// `_Unknown` = 3): the value never leaves memory, and spec-ethernet-arp.md 13.8 chose the
+// mnemonic pair deliberately. `arp` uses the same two.
+inline constexpr std::int32_t addr_family_v4 = 4;
+inline constexpr std::int32_t addr_family_v6 = 6;
+}  // namespace arp_attr
+
 // Registers every format of section 4 and 5 in `reg`. Idempotent: formats already present are
 // kept (the registry refuses duplicates, which is not an error here).
 void register_formats(packet::FormatRegistry& reg);

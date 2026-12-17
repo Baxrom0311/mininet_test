@@ -145,21 +145,47 @@ second writes fields the registered format does not have, `set_*` returns an err
 discards, and the reader reads a field that was never set. Nothing distinguishes a value lost that
 way from one never written. The test pins the list by name so that it can only shrink.
 
-| format | this module declares | the other module declares |
-|---|---|---|
-| `ip_arp_req_v4` | `next_addr family`, a 32-bit `next_addr`, a 128-bit `next_addr v6`, then `minor_port`, `src_mac_addr`, `destroy_after_arping` | `ip` and `multicast`: one `next_addr` handle and the last three fields |
+**Nothing is left on this list.** `ip_arp_req_v4` was the last of it, and it was fixed on
+2026-12-17 by `ip` adopting this module's declaration — the reverse of what this section said for
+most of that day. The correction and the measurement are below.
 
-This is the concrete form of "cannot yet run next to the real `ip` module": whichever of the two
-registers first decides what `ip_arp_req_v4` is, and the other's writes to the fields only its own
-declaration has are discarded. Not fixed.
+### `ip_arp_req_v4`, fixed 2026-12-17 — and a correction
 
-Here `ip` is the faithful one and this module is not. `ip/ip_arp_req_v4.ic.m` declares **four**
-attributes and `next_addr` is a `structure` — an address of the reference's own address type, which
-carries the family and the address together — so `ip`'s single handle is the right shape and this
-module's three flat attributes are a decomposition of it. Collapsing them is a design change, not a
-declaration change: `next_addr_family`, `next_addr_v4` and `next_addr_v6` have fourteen uses across
-five files of this module, and the module would need a handle into an address pool to carry the
-structure instead.
+> **CORRECTED.** This section said "here `ip` is the faithful one and this module is not", on the
+> grounds that the reference declares one `structure` attribute and this module declares three flat
+> ones. The shape argument was right and the conclusion was wrong. Reading the reference's own code
+> settled it: `ip_arp_v4.pr.c` takes `next_addr` with `op_ici_attr_get_ptr` into an
+> `InetT_Address*`, then reads **the family**, and then **either the IPv6 address or the IPv4 one** —
+> the same three pieces this module declares. `include/ip_addr_v4.h` confirms the structure:
+> `unsigned char addr_family` plus a union of an IPv4 address or a **pointer** to an IPv6 one. A
+> pointer value must not influence results here (`sim/CONTRACT.md`), so carrying the IPv6 address
+> inline is not a shortfall but the correct reimplementation, and `sim/docs/spec-ethernet-arp.md`
+> section 13.8 had recorded exactly that all along. **This module's declaration was the complete
+> one; `ip`'s single integer carried no family and no IPv6 address.**
+
+Neither module could read what the other wrote, in either registration order, because the one name
+they shared was declared with a different *kind*: `uint_` here, `int_` in `ip`. Measured on the
+development build (`bmerged`, Debug, ASan/UBSan):
+
+```
+before, ip  first: fields=4  ip's set_int("next_addr") -> ok        arp reads family=MISSING v4=MISSING
+before, arp first: fields=6  ip's set_int("next_addr") -> REFUSED   arp reads family=ok      v4=ok (nothing written)
+after,  either:    fields=6  ip writes family -> ok, addr -> ok     arp reads family=4       v4=192.168.0.1
+```
+
+Both orders ended in `fatal("the ip ICI carries no next-hop address")`. That is the whole content of
+"`arp` cannot run next to the real `ip` module": not a lost attribute, but a handoff that could not
+happen at all.
+
+`ip` now declares the same six attributes and writes `next_addr family` and `next_addr` at its two
+`ip_arp_req_v4` sites (`ip/src/forwarding.cpp`, `ip/src/output_iface.cpp`); it is IPv4-only, so the
+family is always v4 and `next_addr v6` stays unset. `multicast` needed no change — it calls
+`ip::register_formats`.
+
+The family values stay **4 and 6**, not the reference's enum (`InetC_Addr_Family_v4` = 0, `_v6` = 1,
+`_Invalid` = 2, `_Unknown` = 3, a plain enum in `include/ip_addr_v4.h`). The value never leaves
+memory, and spec-ethernet-arp.md 13.8 chose the mnemonic pair deliberately; the reference's numbering
+is recorded here so that nobody reads ours as a match.
 
 ### `ip_mac_req`, fixed 2026-12-17
 

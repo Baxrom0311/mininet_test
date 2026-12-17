@@ -121,8 +121,13 @@ void register_formats(packet::FormatRegistry& reg) {
     // `rte_info_fields` is a handle into the module's routing-record pool, not a pointer
     // (spec 20.24): pointer values must never influence results.
     add(ici(fmt_name::rte_ind_v4, {FieldDef::int_("rte_info_fields", 64)}));
-    add(ici(fmt_name::arp_req_v4, {FieldDef::int_("next_addr", 64), FieldDef::int_("minor_port", 32),
-                                   FieldDef::int_("src_mac_addr", 64), FieldDef::int_("destroy_after_arping", 32)}));
+    // Six attributes, identical to `arp`'s declaration of the same name: the reference's single
+    // `next_addr` structure travels by value in three of them (see the header's `arp_attr`).
+    add(ici(fmt_name::arp_req_v4,
+            {FieldDef::int_(std::string(arp_attr::next_addr_family), 32),
+             FieldDef::uint_(std::string(arp_attr::next_addr_v4), 32),
+             FieldDef::bytes(std::string(arp_attr::next_addr_v6), 128), FieldDef::int_("minor_port", 32),
+             FieldDef::int_("src_mac_addr", 64), FieldDef::int_("destroy_after_arping", 32)}));
     add(ici(fmt_name::arp_ind_v4, {FieldDef::int_("minor_port", 32), FieldDef::int_("tunnel_index", 32)}));
     add(ici(fmt_name::qos_info,
             {FieldDef::int_("next_addr", 64), FieldDef::real("arrival_time"), FieldDef::int_("pkt_txtype", 32),
