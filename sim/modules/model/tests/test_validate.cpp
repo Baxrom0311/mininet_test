@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <algorithm>
 #include <functional>
 #include <limits>
 
@@ -209,4 +210,115 @@ TEST_CASE("builder reports unknown targets and validates on build", "[model][bui
     auto r2 = b2.build();
     REQUIRE_FALSE(r2.has_value());
     CHECK(r2.error().path == "nodes[0].node_model");
+}
+
+// ---- one definition at a time ----------------------------------------------------------------
+// `validate_process_model`, `validate_node_model` and `validate_packet_format` exist so that an
+// editor can refuse exactly what a save would refuse, without a second copy of these rules living
+// in the editor. The cases below are therefore about two things: that they say the same as
+// `validate` about the same definition, and that they say nothing about the rest of the document.
+
+namespace {
+
+// A document the editor's definition is going to join, with the references it can resolve in it.
+Model context_model() { return nlmtest::make_sample_model(); }
+
+}  // namespace
+
+TEST_CASE("one definition is validated against the document it is joining", "[model][validate]") {
+    const Model ctx = context_model();
+
+    SECTION("the document's own definitions pass") {
+        for (const ProcessModel& pm : ctx.process_models) CHECK(validate_process_model(pm, ctx).has_value());
+        for (const NodeModel& nm : ctx.node_models) CHECK(validate_node_model(nm, ctx).has_value());
+        for (const PacketFormat& pf : ctx.packet_formats) CHECK(validate_packet_format(pf, ctx).has_value());
+    }
+
+    SECTION("a path is relative to the definition, not to a position in a list") {
+        ProcessModel pm = ctx.process_models[0];
+        pm.packet_formats = {"nope"};
+        const auto r = validate_process_model(pm, ctx);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().path == "packet_formats[0]");
+        CHECK(r.error().message.find("unknown packet format") != std::string::npos);
+    }
+
+    SECTION("the same rules as the whole-document validator") {
+        ProcessModel pm = ctx.process_models[0];
+        pm.attributes[0].has_range = true;
+        pm.attributes[0].min = 10.0;
+        pm.attributes[0].max = 1.0;
+        CHECK_FALSE(validate_process_model(pm, ctx).has_value());
+
+        NodeModel nm = ctx.node_models[0];
+        nm.modules[0].process_model = "zzz";
+        auto rn = validate_node_model(nm, ctx);
+        REQUIRE_FALSE(rn.has_value());
+        CHECK(rn.error().path == "modules[0].process_model");
+
+        PacketFormat pf = ctx.packet_formats[0];
+        pf.fields[0].bits = 37;
+        pf.fields[0].type = FieldType::Float;
+        auto rf = validate_packet_format(pf, ctx);
+        REQUIRE_FALSE(rf.has_value());
+        CHECK(rf.error().path == "fields[0].bits");
+    }
+
+    SECTION("a name the format cannot carry is refused wherever it is") {
+        ProcessModel pm = ctx.process_models[0];
+        pm.name = "";
+        CHECK_FALSE(validate_process_model(pm, ctx).has_value());
+        NodeModel nm = ctx.node_models[0];
+        nm.name = std::string("bad\x01name");
+        CHECK_FALSE(validate_node_model(nm, ctx).has_value());
+        PacketFormat pf = ctx.packet_formats[0];
+        pf.name = std::string("bad\xff");  // not UTF-8
+        CHECK_FALSE(validate_packet_format(pf, ctx).has_value());
+    }
+
+    SECTION("a format that carries itself has no finite size") {
+        PacketFormat pf;
+        pf.name = "loop";
+        pf.fields.push_back(PacketField{"inner", FieldType::Packet, 0, {}, false, "loop"});
+        const auto r = validate_packet_format(pf, ctx);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().message.find("contains itself") != std::string::npos);
+
+        // And through another format: `frame` carries `ip_hdr`, so an `ip_hdr` that carries
+        // `frame` closes the loop. This is the case an editor reaches by changing a field's type.
+        PacketFormat ip = *std::find_if(ctx.packet_formats.begin(), ctx.packet_formats.end(),
+                                        [](const PacketFormat& p) { return p.name == "ip_hdr"; });
+        ip.fields.push_back(PacketField{"outer", FieldType::Packet, 0, {}, false, "frame"});
+        CHECK_FALSE(validate_packet_format(ip, ctx).has_value());
+    }
+
+    SECTION("nothing else about the document is validated") {
+        // A document under construction is allowed to be invalid elsewhere while one definition
+        // is being made: an editor that refused a new packet format because an unrelated node
+        // names a node model that is not there yet would be unusable.
+        Model broken = ctx;
+        broken.name.clear();
+        broken.nodes[0].node_model = "nope";
+        broken.packet_formats[0].fields[0].bits = 37;
+        REQUIRE_FALSE(validate(broken).has_value());
+        PacketFormat pf;
+        pf.name = "arp_hdr";
+        pf.fields.push_back(PacketField{"op", FieldType::Integer, 16, {}, false, {}});
+        CHECK(validate_packet_format(pf, broken).has_value());
+        CHECK(validate_process_model(broken.process_models[1], broken).has_value());
+    }
+
+    SECTION("a dangling reference elsewhere does not stop the cycle walk") {
+        // The walk from one format reaches formats whose own references were never checked.
+        Model dangling = ctx;
+        for (PacketFormat& pf : dangling.packet_formats) {
+            for (PacketField& f : pf.fields) {
+                if (f.type == FieldType::Packet) f.format_ref = "gone";
+            }
+        }
+        PacketFormat pf;
+        pf.name = "arp_hdr";
+        pf.fields.push_back(PacketField{"inner", FieldType::Packet, 0, {}, false, "frame"});
+        CHECK(validate_packet_format(pf, dangling).has_value());
+    }
 }

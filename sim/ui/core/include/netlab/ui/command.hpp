@@ -29,6 +29,17 @@ enum class EditError : std::uint8_t {
     KindInvalid,      // this kind of module or field cannot do what the edit asks of it
     InUse,            // something else still refers to it, and the edit would leave that dangling
     ValueInvalid,     // a width, a duration or a seed outside what the format can carry
+    // The DEFINITION offered - a process model, a node model, a packet format - carries
+    // something the file format refuses, and the command says what in `problem()`.
+    //
+    // It is its own value rather than one of the per-field ones above because of what the
+    // commands that return it accept: a whole definition, not one field of one object. The
+    // refusal comes from `model::validate_process_model` and its two siblings, which run the
+    // loader's OWN checks on one definition, so the complaint arrives with the loader's path and
+    // wording ("attributes[1].enum_values: enum needs at least one value") - strictly more than
+    // any enum value could say, and incapable of drifting from what the loader does. A view
+    // shows `problem()`; `describe()` alone is not a usable message here.
+    DefinitionInvalid,
     DuplicateDefault, // a state may have only one default transition out of it
     // The edit is legal and there is nothing to do: the node is already at that position, the
     // attribute already holds that value, the list entry is already where it would be moved to.

@@ -68,7 +68,7 @@ Ushbu hujjat ikki narsani bir joyga jamlaydi:
 1. **Authoring Phase 3.3–3.6 & 4a (`sim/docs/model-authoring.md`):**
    * `3.3`: C++ kompilatsiya + `.so` `dlopen` + hash kesh + `temp_vars` reset + `Process::diagnostic()`/`terminate()` virtual hooklari.
    * `3.4`: `LineMap` orqali kompilyator diagnostikasini UI da aynan blok/qatorga bog'lash.
-   * `3.5`: `sim/ui/core` ga `AddProcessModel`, `AddNodeModel`, `AddPacketFormat` buyruqlarini qo'shish.
+   * ~~`3.5`: `sim/ui/core` ga `AddProcessModel`, `AddNodeModel`, `AddPacketFormat` buyruqlarini qo'shish.~~ **BAJARILDI** (`definition_commands.hpp`: uchala yaratish buyrug'i, o'chirish va nomini o'zgartirish shakllari bilan; `sim/docs/ui-core.md` 2.1.2, 2.2). Qt tomoni hali yo'q.
    * `3.6`: 6 ta blokli kod muharriri oynasi (lekser, blok undo steki, state/transition kodini tahrirlash).
    * `4a`: Node va FSM diagrammalari pozitsiyalarini modelda saqlash (`MoveModule`, `MoveState`).
 2. **`process::Process` ↔ `netmodel::ProcessBehaviour` adapteri:**

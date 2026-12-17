@@ -6,6 +6,7 @@ add_library(netlab_ui_core
   src/code_buffer.cpp
   src/code_lexer.cpp
   src/commands.cpp
+  src/definition_commands.cpp
   src/diagnostics.cpp
   src/document.cpp
   src/fsm_codec.cpp
@@ -30,6 +31,7 @@ add_executable(netlab_ui_core_tests
   tests/test_code_buffer.cpp
   tests/test_code_lexer.cpp
   tests/test_commands.cpp
+  tests/test_definition_commands.cpp
   tests/test_diagnostics.cpp
   tests/test_document.cpp
   tests/test_fsm_codec.cpp

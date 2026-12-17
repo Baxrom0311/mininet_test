@@ -41,6 +41,18 @@ characters, all strings valid UTF-8, doubles finite.
 * `validate(const Model&)` — names unique, references resolve, types/ranges/enum membership, module
   graph rules (stream direction, tx/rx endpoints), subnet cycles, packet-format cycles, override
   targets.
+* `validate_process_model(pm, context)` / `validate_node_model(nm, context)` /
+  `validate_packet_format(pf, context)` — **one definition at a time**, for an editor that builds a
+  document a piece at a time. Each runs the very functions `validate` runs over a whole document
+  (`check_process_model`, `check_node_model`, `check_one_packet_format` and the cycle walk are
+  shared, not restated), against a `context` model that supplies the definitions a reference may
+  resolve to. Nothing else about the context is validated: a document under construction is allowed
+  to be invalid elsewhere while one definition is being made. Paths are relative to the definition
+  (`fields[2].bits`, `modules[0].process_model`), and the definition's name is checked but its
+  uniqueness is NOT — only the caller knows whether the definition is joining the document or
+  replacing the entry of that name in it. They exist so that `ui::core`'s creation commands can
+  refuse exactly what a save would refuse without a second copy of these rules in the editor
+  (`sim/docs/ui-core.md` 2.2, `sim/docs/model-authoring.md` 3.5).
 * `load(span)` / `load_file(path)` — `std::expected<Model, Error>`; never throws, never crashes.
 * `write(model)` / `write_file(model, path)` — validates, then writes canonical bytes.
 * `Error{code, path, message}`; `path` is a precise location such as

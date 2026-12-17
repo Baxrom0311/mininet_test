@@ -400,69 +400,109 @@ Res check_node_model(const Path& p, const NodeModel& nm, const Index& proc_idx) 
     return std::nullopt;
 }
 
-Res check_packet_formats(const Model& m) {
-    if (auto e = check_unique_names(kRoot, "packet_formats", m.packet_formats)) return e;
-    const Index idx = build_index(m.packet_formats);
-    for (std::size_t i = 0; i < m.packet_formats.size(); ++i) {
-        const auto& pf = m.packet_formats[i];
-        const auto p = at(kRoot, "packet_formats", i);
-        if (auto e = check_text(dot(p, "description"), pf.description)) return e;
-        if (auto e = check_unique_names(p, "fields", pf.fields)) return e;
-        for (std::size_t j = 0; j < pf.fields.size(); ++j) {
-            const auto& f = pf.fields[j];
-            const auto fp = at(p, "fields", j);
-            if (static_cast<std::uint8_t>(f.type) > static_cast<std::uint8_t>(FieldType::Packet))
-                return fail(dot(fp, "type"), "unknown field type");
-            switch (f.type) {
-                case FieldType::Integer:
-                    if (f.bits < 1 || f.bits > 64) return fail(dot(fp, "bits"), "integer field needs 1..64 bits");
-                    break;
-                case FieldType::Float:
-                    if (f.bits != 32 && f.bits != 64) return fail(dot(fp, "bits"), "float field needs 32 or 64 bits");
-                    break;
-                case FieldType::Bytes:
-                    if (f.bits % 8 != 0 || f.bits > (1u << 24)) return fail(dot(fp, "bits"), "bytes field needs a multiple of 8 bits (0 = variable)");
-                    break;
-                case FieldType::Packet:
-                    if (f.bits != 0) return fail(dot(fp, "bits"), "packet field must have bits = 0");
-                    break;
-            }
-            if (f.type == FieldType::Packet) {
-                if (!idx.count(std::string_view(f.format_ref))) return fail(dot(fp, "format_ref"), "unknown packet format '" + f.format_ref + "'");
-                if (f.has_default) return fail(dot(fp, "default_value"), "packet field cannot have a default");
-            } else if (!f.format_ref.empty()) {
-                return fail(dot(fp, "format_ref"), "format_ref only allowed for packet fields");
-            }
-            const auto dp = dot(fp, "default_value");
-            if (f.has_default) {
-                if (auto e = check_value(dp, f.default_value, 0)) return e;
-                const ValueKind want = f.type == FieldType::Integer ? ValueKind::Int
-                                     : f.type == FieldType::Float   ? ValueKind::Double
-                                                                    : ValueKind::String;
-                if (f.default_value.kind != want) return fail(dp, std::string("default must be ") + kind_name(want));
-            } else if (!(f.default_value == Value{})) {
-                return fail(dp, "default_value set without has_default");
-            }
+// One packet format's own rules, with `idx` resolving the formats its Packet fields carry.
+// Factored out of `check_packet_formats` so that `validate_packet_format` runs this very code on
+// a single definition: a second copy of the width rules in an editor would drift from these.
+Res check_one_packet_format(const Path& p, const PacketFormat& pf, const Index& idx) {
+    if (auto e = check_text(dot(p, "description"), pf.description)) return e;
+    if (auto e = check_unique_names(p, "fields", pf.fields)) return e;
+    for (std::size_t j = 0; j < pf.fields.size(); ++j) {
+        const auto& f = pf.fields[j];
+        const auto fp = at(p, "fields", j);
+        if (static_cast<std::uint8_t>(f.type) > static_cast<std::uint8_t>(FieldType::Packet))
+            return fail(dot(fp, "type"), "unknown field type");
+        switch (f.type) {
+            case FieldType::Integer:
+                if (f.bits < 1 || f.bits > 64) return fail(dot(fp, "bits"), "integer field needs 1..64 bits");
+                break;
+            case FieldType::Float:
+                if (f.bits != 32 && f.bits != 64) return fail(dot(fp, "bits"), "float field needs 32 or 64 bits");
+                break;
+            case FieldType::Bytes:
+                if (f.bits % 8 != 0 || f.bits > (1u << 24)) return fail(dot(fp, "bits"), "bytes field needs a multiple of 8 bits (0 = variable)");
+                break;
+            case FieldType::Packet:
+                if (f.bits != 0) return fail(dot(fp, "bits"), "packet field must have bits = 0");
+                break;
+        }
+        if (f.type == FieldType::Packet) {
+            if (!idx.count(std::string_view(f.format_ref))) return fail(dot(fp, "format_ref"), "unknown packet format '" + f.format_ref + "'");
+            if (f.has_default) return fail(dot(fp, "default_value"), "packet field cannot have a default");
+        } else if (!f.format_ref.empty()) {
+            return fail(dot(fp, "format_ref"), "format_ref only allowed for packet fields");
+        }
+        const auto dp = dot(fp, "default_value");
+        if (f.has_default) {
+            if (auto e = check_value(dp, f.default_value, 0)) return e;
+            const ValueKind want = f.type == FieldType::Integer ? ValueKind::Int
+                                 : f.type == FieldType::Float   ? ValueKind::Double
+                                                                : ValueKind::String;
+            if (f.default_value.kind != want) return fail(dp, std::string("default must be ") + kind_name(want));
+        } else if (!(f.default_value == Value{})) {
+            return fail(dp, "default_value set without has_default");
         }
     }
-    // Containment cycles (A contains A) would have infinite size.
-    std::vector<std::uint8_t> color(m.packet_formats.size(), 0);  // 0 white 1 grey 2 black
+    return std::nullopt;
+}
+
+// The index of a format that contains itself, directly or through the formats it carries, or
+// nothing. Containment cycles (A contains A) would have infinite size. `root` limits the walk to
+// one format and everything it reaches, which is what validating a single definition needs;
+// `nullopt` walks every format, which is what validating a document needs.
+//
+// A `format_ref` that resolves to no format at all is SKIPPED rather than followed: the
+// whole-model caller has already refused those, and the single-definition caller is walking a
+// document that may hold a dangling reference of its own, which is a complaint about that
+// format and not about the one being validated.
+std::optional<std::size_t> find_format_cycle(const std::vector<PacketFormat>& formats,
+                                             const Index& idx, std::optional<std::size_t> root) {
+    std::vector<std::uint8_t> color(formats.size(), 0);  // 0 white 1 grey 2 black
     struct Frame { std::size_t node, next; };
-    for (std::size_t root = 0; root < m.packet_formats.size(); ++root) {
-        if (color[root]) continue;
-        std::vector<Frame> st{{root, 0}};
-        color[root] = 1;
+    const std::size_t first = root.value_or(0);
+    const std::size_t last = root.has_value() ? *root + 1 : formats.size();
+    for (std::size_t start = first; start < last; ++start) {
+        if (color[start]) continue;
+        std::vector<Frame> st{{start, 0}};
+        color[start] = 1;
         while (!st.empty()) {
             auto& fr = st.back();
-            const auto& flds = m.packet_formats[fr.node].fields;
+            const auto& flds = formats[fr.node].fields;
             if (fr.next >= flds.size()) { color[fr.node] = 2; st.pop_back(); continue; }
             const auto& f = flds[fr.next++];
             if (f.type != FieldType::Packet) continue;
-            const auto child = idx.at(std::string_view(f.format_ref));
-            if (color[child] == 1)
-                return fail(dot(at(kRoot, "packet_formats", child), "name"), "packet format '" + m.packet_formats[child].name + "' contains itself");
+            const auto it = idx.find(std::string_view(f.format_ref));
+            if (it == idx.end()) continue;
+            const auto child = it->second;
+            if (color[child] == 1) return child;
             if (color[child] == 0) { color[child] = 1; st.push_back({child, 0}); }
         }
+    }
+    return std::nullopt;
+}
+
+Res check_packet_formats(const Model& m) {
+    if (auto e = check_unique_names(kRoot, "packet_formats", m.packet_formats)) return e;
+    const Index idx = build_index(m.packet_formats);
+    for (std::size_t i = 0; i < m.packet_formats.size(); ++i)
+        if (auto e = check_one_packet_format(at(kRoot, "packet_formats", i), m.packet_formats[i], idx)) return e;
+    if (auto c = find_format_cycle(m.packet_formats, idx, std::nullopt))
+        return fail(dot(at(kRoot, "packet_formats", *c), "name"), "packet format '" + m.packet_formats[*c].name + "' contains itself");
+    return std::nullopt;
+}
+
+// One process model's own rules, with `pf_idx` resolving the packet formats it names. Factored
+// out of `validate` for `validate_process_model`, for the same reason as the packet format
+// above: one copy of each rule, wherever it is asked.
+Res check_process_model(const Path& p, const ProcessModel& pm, const Index& pf_idx) {
+    if (auto e = check_text(dot(p, "description"), pm.description)) return e;
+    if (auto e = check_attr_defs(p, pm.attributes)) return e;
+    if (auto e = check_value(dot(p, "state_table"), pm.state_table, 0)) return e;
+    if (auto e = check_named_values(p, "extensions", pm.extensions)) return e;
+    std::unordered_set<std::string_view> seen;
+    for (std::size_t j = 0; j < pm.packet_formats.size(); ++j) {
+        const auto pp = at(p, "packet_formats", j);
+        if (!pf_idx.count(std::string_view(pm.packet_formats[j]))) return fail(pp, "unknown packet format '" + pm.packet_formats[j] + "'");
+        if (!seen.insert(std::string_view(pm.packet_formats[j])).second) return fail(pp, "duplicate packet format reference");
     }
     return std::nullopt;
 }
@@ -486,20 +526,8 @@ std::expected<void, Error> validate(const Model& m) {
         if (auto e = check_unique_names(kRoot, "process_models", m.process_models)) return e;
         if (auto e = check_packet_formats(m)) return e;
         const Index pf_idx = build_index(m.packet_formats);
-        for (std::size_t i = 0; i < m.process_models.size(); ++i) {
-            const auto& pm = m.process_models[i];
-            const auto p = at(kRoot, "process_models", i);
-            if (auto e = check_text(dot(p, "description"), pm.description)) return e;
-            if (auto e = check_attr_defs(p, pm.attributes)) return e;
-            if (auto e = check_value(dot(p, "state_table"), pm.state_table, 0)) return e;
-            if (auto e = check_named_values(p, "extensions", pm.extensions)) return e;
-            std::unordered_set<std::string_view> seen;
-            for (std::size_t j = 0; j < pm.packet_formats.size(); ++j) {
-                const auto pp = at(p, "packet_formats", j);
-                if (!pf_idx.count(std::string_view(pm.packet_formats[j]))) return fail(pp, "unknown packet format '" + pm.packet_formats[j] + "'");
-                if (!seen.insert(std::string_view(pm.packet_formats[j])).second) return fail(pp, "duplicate packet format reference");
-            }
-        }
+        for (std::size_t i = 0; i < m.process_models.size(); ++i)
+            if (auto e = check_process_model(at(kRoot, "process_models", i), m.process_models[i], pf_idx)) return e;
         const Index proc_idx = build_index(m.process_models);
 
         if (auto e = check_unique_names(kRoot, "node_models", m.node_models)) return e;
@@ -647,6 +675,49 @@ std::expected<void, Error> validate(const Model& m) {
         return std::nullopt;
     };
     return done(run());
+}
+
+// ---- one definition at a time ----------------------------------------------------------------
+// Each of these runs the SAME functions `validate` runs over a whole document, against a context
+// that supplies the definitions a reference may resolve to. Paths are relative to the definition
+// ("fields[2].bits", "modules[0].process_model"), because the caller is an editor holding one
+// definition and not a document with the definition at a known position in a list.
+
+namespace {
+std::expected<void, Error> one(const Res& r) {
+    if (r) return std::unexpected(*r);
+    return {};
+}
+}  // namespace
+
+std::expected<void, Error> validate_process_model(const ProcessModel& pm, const Model& context) {
+    if (auto e = check_name(top("name"), pm.name)) return one(e);
+    return one(check_process_model(kRoot, pm, build_index(context.packet_formats)));
+}
+
+std::expected<void, Error> validate_node_model(const NodeModel& nm, const Model& context) {
+    if (auto e = check_name(top("name"), nm.name)) return one(e);
+    return one(check_node_model(kRoot, nm, build_index(context.process_models)));
+}
+
+std::expected<void, Error> validate_packet_format(const PacketFormat& pf, const Model& context) {
+    if (auto e = check_name(top("name"), pf.name)) return one(e);
+    // The format has to be IN a format list for its carried references to resolve and for the
+    // cycle walk to have a root: the one it is about to join, or the one it is already in with
+    // this definition in place of the old one. Both are this list.
+    std::vector<PacketFormat> formats;
+    formats.reserve(context.packet_formats.size() + 1);
+    std::size_t root = context.packet_formats.size();
+    for (const PacketFormat& other : context.packet_formats) {
+        if (other.name == pf.name) root = formats.size();
+        formats.push_back(other.name == pf.name ? pf : other);
+    }
+    if (root == context.packet_formats.size()) formats.push_back(pf);
+    const Index idx = build_index(formats);
+    if (auto e = check_one_packet_format(kRoot, formats[root], idx)) return one(e);
+    if (auto c = find_format_cycle(formats, idx, root))
+        return one(fail(top("name"), "packet format '" + formats[*c].name + "' contains itself"));
+    return {};
 }
 
 }  // namespace netlab::model

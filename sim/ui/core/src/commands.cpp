@@ -79,6 +79,7 @@ const char* describe(EditError e) {
         case EditError::KindInvalid: return "that kind of object cannot do that";
         case EditError::InUse: return "something else still refers to it";
         case EditError::ValueInvalid: return "that value is not one this field can hold";
+        case EditError::DefinitionInvalid: return "that definition is not one a model file can carry";
         case EditError::DuplicateDefault: return "that state already has a default transition";
         case EditError::NothingToDo: return "that is already how it is";
     }

@@ -31,6 +31,26 @@ struct Error {
 // Semantic validation of an in-memory model (names, references, types, ranges, limits).
 std::expected<void, Error> validate(const Model& m);
 
+// Semantic validation of ONE definition, for an editor that builds a document a piece at a time.
+//
+// Each runs the same checks `validate` runs over a whole document - the internal functions are
+// shared, not restated - so an editor that refuses what these refuse refuses exactly what the
+// loader refuses, and cannot drift from it when a rule here changes. `context` is the document
+// the definition is joining (or is already in): it supplies the definitions a reference may
+// resolve to, and nothing else about it is validated, because a document under construction is
+// allowed to be invalid elsewhere while one definition is being made.
+//
+// Paths in the returned `Error` are relative to the definition - "fields[2].bits",
+// "modules[0].process_model", "attributes[1].enum_values" - because the caller holds one
+// definition and not a document with it at a known position in a list.
+//
+// What is NOT checked: whether the name collides with a definition the context already holds.
+// Only the caller knows whether this definition is joining the document or replacing the entry
+// of that name already in it, and the two want different answers.
+std::expected<void, Error> validate_process_model(const ProcessModel& pm, const Model& context);
+std::expected<void, Error> validate_node_model(const NodeModel& nm, const Model& context);
+std::expected<void, Error> validate_packet_format(const PacketFormat& pf, const Model& context);
+
 // Loads a model from a buffer: identifier + version check, structural verification, conversion
 // and full semantic validation. Never throws on any input.
 std::expected<Model, Error> load(std::span<const std::uint8_t> bytes);
