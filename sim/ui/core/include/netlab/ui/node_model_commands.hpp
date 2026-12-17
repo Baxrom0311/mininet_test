@@ -108,6 +108,84 @@ private:
     std::string nm_, module_, process_model_, old_;
 };
 
+// Where a module is DRAWN, which since 2026-12-17 is a fact the model carries
+// (`model::Module::x`, `::y`, `::has_position`) rather than something the layout engine decides
+// on its own. `sim/docs/model-authoring.md` 4a is the decision; the short version is that a
+// 64-port switch holds close to two hundred modules and no automatic arrangement can serve it,
+// because which port belongs beside which is knowledge the author has and the model does not.
+//
+// The position is the CENTRE of the module's box, in layout units - the same unit and the same
+// convention as `ui::MoveNode` uses for a node on the project canvas.
+//
+// WHAT IT REFUSES. A non-finite coordinate is `ValueInvalid`: `model::validate` requires a
+// coordinate to be finite, and a command refuses what the validator refuses. A finite one is
+// CLAMPED to `ui::kLayoutCoordLimit` rather than refused - a drag cannot reach that far, so a
+// coordinate out there came from arithmetic rather than from a user, and clamping keeps the
+// module somewhere a pointer can still reach it.
+//
+// ONE DRAG IS ONE UNDO ENTRY. `absorb` merges a later move of the SAME module, so
+// `Document::run_coalescing` collapses the stream of moves a drag produces into one entry whose
+// revert goes back to where the drag started - including back to "not placed at all", if that is
+// what the module was before the user first touched it. This is `MoveNode`'s shape exactly, and
+// deliberately so: two editors that collapse a drag differently would be two editors.
+class MoveModule final : public Command {
+public:
+    MoveModule(std::string node_model, std::string module, double x, double y);
+    std::string describe() const override;
+    EditError apply(model::Model& m) override;
+    void revert(model::Model& m) override;
+
+    bool merge(const MoveModule& next);
+    bool absorb(const Command& next) override;
+
+    // What was actually stored, after the clamp. Valid after a successful apply.
+    double x() const { return x_; }
+    double y() const { return y_; }
+
+private:
+    std::string nm_, module_;
+    double x_ = 0.0, y_ = 0.0;
+    double old_x_ = 0.0, old_y_ = 0.0;
+    bool old_placed_ = false;
+};
+
+// Throws away the stored positions of one node model and gives it the computed arrangement
+// instead - the "arrange automatically" of `sim/docs/model-authoring.md` open item 6.
+//
+// WHY THE EDITORS KEEP IT. Storing positions makes it possible to reach a state no gesture can
+// get out of: two hundred modules a script placed on top of each other, or a diagram arranged by
+// somebody else at a scale this user cannot work at. Without this the only cure is two hundred
+// drags. It is also what keeps `ui::layout_of_node_model` reachable by a user rather than only by
+// the path that reads an old document, which is the condition 4a puts on not deleting it.
+//
+// IT IS SAFE BECAUSE IT IS ONE UNDO ENTRY. The previous position of every module is remembered
+// exactly, including which modules had none, so a hand arrangement thrown away by mistake comes
+// back with one undo. That is the whole reason a command that destroys an author's work is an
+// acceptable thing to offer.
+//
+// `NothingToDo` when every module already sits exactly where the engine would put it, which is
+// the state the edit asks for.
+class ArrangeNodeModel final : public Command {
+public:
+    explicit ArrangeNodeModel(std::string node_model);
+    std::string describe() const override;
+    EditError apply(model::Model& m) override;
+    void revert(model::Model& m) override;
+    std::size_t footprint() const override;
+
+    // How many modules the arrangement moved. Valid after a successful apply.
+    std::size_t modules_arranged() const { return before_.size(); }
+
+private:
+    struct Where {
+        double x = 0.0, y = 0.0;
+        bool placed = false;
+    };
+    std::string nm_;
+    // One entry per module, in `NodeModel::modules` order, as it was before the arrange.
+    std::vector<Where> before_;
+};
+
 // One attribute of one module. The node and link forms of this live in `commands.hpp`; a module
 // is the third place a `NamedValue` list hangs off, and it needs the node model's name as well
 // as the module's, which is why it is a separate command rather than another `SetAttr::Target`.

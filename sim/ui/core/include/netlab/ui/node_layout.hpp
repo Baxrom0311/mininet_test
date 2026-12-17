@@ -1,19 +1,37 @@
 // Where the inside of a node model is DRAWN, and how wide a packet field is on screen.
 //
-// WHY THIS IS HERE AND NOT IN THE EDITOR. The document format carries no geometry for either of
-// these things: `model::Module` has a name, a kind, a process model and attributes and no x/y,
-// and a `model::PacketField`'s position IS its position in the field list. So unlike the project
-// canvas - where `Node::x` and `Node::y` are model facts and `sim/ui/core` only reports them -
-// the node diagram's geometry has to be COMPUTED. Computing it in the widget would put the one
+// WHY THIS IS HERE AND NOT IN THE EDITOR. Computing geometry in the widget would put the one
 // part of these editors that can be checked arithmetically behind a `paintEvent`, which is the
 // mistake `sim/docs/ui-canvas.md` 3.3 records fixing for `position_of`. It is computed here, over
 // the model, with no Qt in sight, so a headless test can ask "which module is at (130, 92) in the
 // node model `station`?" and get an answer.
 //
-// The layout is a pure function of the model: same model, same boxes, every time, on every
-// machine. That is what makes "the user cannot drag a module" an acceptable answer rather than a
-// missing feature - see `sim/docs/ui-node.md` section 3 for the decision and what the other way
-// would have cost.
+// WHERE A MODULE'S POSITION COMES FROM, SINCE 2026-12-17. `model::Module` now carries one -
+// `x`, `y` and `has_position`, the centre of its box in these same layout units - and
+// `sim/docs/model-authoring.md` 4a is the decision and the reason. This function is therefore no
+// longer the only answer; it is the STARTING arrangement:
+//
+//   * a module the model has placed is drawn where the model says;
+//   * a module the model has NOT placed is laid out here, exactly as every module was before -
+//     band by kind, column by position in `NodeModel::modules`;
+//   * when nothing in the node model is placed, the result is the one this function has always
+//     produced, byte for byte, which is what a model read out of a document written before
+//     positions existed gets and what `ui::computed_module_positions` hands to an `Arrange`;
+//   * when SOME are placed, the block of unplaced ones is translated to sit below the placed
+//     ones. A module added to a node model somebody arranged by hand therefore appears in a
+//     block of its own under the arrangement - visible, never on top of a neighbour, and in a
+//     place a test can name - rather than wherever its column index in a 200-module list falls.
+//
+// So there is never a module being drawn whose geometry is unknown, which is the invariant 4a
+// asks for, and it holds per MODULE and not merely per model.
+//
+// A PACKET FIELD still has no position: its order in the list IS its position, and half of this
+// header could not have had stored geometry without inventing a second, contradictory notion of
+// where a field is.
+//
+// The layout is still a pure function of the model: same model, same boxes, every time, on every
+// machine, whatever order the edits were made in. Dragging changes the MODEL (`ui::MoveModule`),
+// not a view's private copy of where things are.
 #pragma once
 
 #include <cstdint>
@@ -65,13 +83,20 @@ inline constexpr int kBandCount = 5;
 int band_of(model::ModuleKind k);
 const char* describe_band(int band);
 
+// `ui::LayoutMode`, which both editors' layouts take, is in `selection.hpp` beside `Point`.
+
 // One module's box.
 struct ModuleBox {
     std::string name;
     model::ModuleKind kind = model::ModuleKind::Processor;
-    int band = 0;    // 0 is the top band
-    int column = 0;  // 0 is the leftmost box of that band
+    int band = 0;    // 0 is the top band, by kind. Meaningful whether or not the module is placed.
+    // The column the layout engine gave it, 0 being the leftmost of that band. It is where the
+    // box actually IS only when `placed` is false; a placed module keeps it so that a view can
+    // still say which column the engine would have used.
+    int column = 0;
     Rect box;
+    // True when `box` came from `Module::x`/`Module::y` rather than from the band layout.
+    bool placed = false;
     Point centre() const { return Point{(box.x0 + box.x1) / 2.0, (box.y0 + box.y1) / 2.0}; }
     bool operator==(const ModuleBox&) const = default;
 };
@@ -116,6 +141,13 @@ struct NodeLayout {
     // The node model named is not in the document at all. The layout is then empty and a view
     // shows nothing rather than guessing.
     bool missing = false;
+    // How many boxes came from the model's own coordinates and how many from the band layout.
+    // They sum to `modules.size()`. A view reads `placed == 0` as "this diagram is entirely the
+    // computed arrangement", which is the only state in which the band guides mean anything -
+    // five horizontal bands drawn across a hand-arranged diagram would be furniture describing
+    // a layout that is not on screen.
+    std::size_t placed = 0;
+    std::size_t unplaced = 0;
     bool operator==(const NodeLayout&) const = default;
 };
 
@@ -126,7 +158,19 @@ struct NodeLayout {
 // thousand of each is a million string compares per repaint. See `sim/docs/ui-node.md` 7 for
 // what it measured at.
 NodeLayout layout_of_node_model(const model::Model& m, const std::string& node_model,
-                                const NodeLayoutParams& params = {});
+                                const NodeLayoutParams& params = {},
+                                LayoutMode mode = LayoutMode::Stored);
+
+// Where the layout engine would put every module of `node_model` if nothing were placed, as the
+// CENTRE of each box, in `NodeModel::modules` order. Empty when there is no such node model.
+//
+// This is the one function that turns the computed arrangement into something that can be
+// STORED, and it is deliberately separate from the mutation: nothing in `sim/ui/core` hands an
+// editor a non-const `model::Model`, so a caller that wants these written into the document
+// either runs `ui::ArrangeNodeModel` or is `ui::Document` giving a freshly read model the
+// arrangement it has none of.
+std::vector<Point> computed_module_positions(const model::Model& m, const std::string& node_model,
+                                             const NodeLayoutParams& params = {});
 
 // The module whose box contains `p`, if any. First in list order, which is also the only one:
 // every module gets a column of its own, so the boxes do not overlap.

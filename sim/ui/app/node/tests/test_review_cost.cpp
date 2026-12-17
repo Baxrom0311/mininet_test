@@ -34,11 +34,13 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "netlab/ui/node_layout.hpp"
+#include "netlab/ui/node_model_commands.hpp"
 #include "netlab/ui/packet_commands.hpp"
 #include "node_fixture.hpp"
 #include "qt_events.hpp"
@@ -282,10 +284,23 @@ TEST_CASE("one repaint, one drag step and one scroll step on a big node model",
         f.diagram()->clear_pick();
         pump();
     });
-    std::printf("[review] 2000/4000: repaint %.2f ms, one drag step %.2f ms, one click %.2f ms\n",
-                repaint, step, click);
-    // A drag step is a repaint and nothing else, so it must cost about one.
-    CHECK(step < repaint * 4.0 + 5.0);
+    // What one EDIT of this document costs end to end: the command, the revalidation of a
+    // 2000-module node model, the selection prune and every pane rebuilding itself.
+    int n = 0;
+    const double edit = med_ms(5, [&f, &n] {
+        f.host().submit(std::make_unique<ui::MoveModule>("big", "q0", 10.0 * ++n, 0.0));
+        pump();
+    });
+    std::printf("[review] 2000/4000: repaint %.2f ms, one drag step %.2f ms, one click %.2f ms, "
+                "one edit %.2f ms\n",
+                repaint, step, click, edit);
+    // A drag step used to be a repaint and nothing else. Since 2026-12-17 a module has a
+    // position of its own, so a drag step is an EDIT (`sim/docs/model-authoring.md` 4a) and the
+    // bound is what an edit of this document costs rather than what a repaint costs - there is
+    // nothing cheaper it could be. What it must NOT be is several edits: `submit_coalescing`
+    // collapses the drag into one undo entry, but each step still applies one command, so a
+    // step that cost a multiple of an edit would mean the view was submitting more than one.
+    CHECK(step < edit * 3.0 + 5.0);
 }
 
 // --- a selection change is not a document change ------------------------------------------

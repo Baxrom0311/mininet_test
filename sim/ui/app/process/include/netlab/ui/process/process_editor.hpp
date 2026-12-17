@@ -22,12 +22,17 @@
 #include <QList>
 #include <QString>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "netlab/process/fsm.hpp"
+#include "netlab/ui/code_block.hpp"
+#include "netlab/ui/diagnostics.hpp"
 #include "netlab/ui/frame/editor.hpp"
+#include "netlab/ui/model_compile.hpp"
 #include "netlab/ui/process/code_edit.hpp"
+#include "netlab/ui/process/code_window.hpp"
 #include "netlab/ui/process/fsm_diagram.hpp"
 
 class QAction;
@@ -81,6 +86,27 @@ public:
     QListWidget* warning_list() const { return warnings_; }
     QPushButton* earlier_button() const { return earlier_; }
     QPushButton* later_button() const { return later_; }
+    // --- the author's code, in windows of its own (section 3.6) -----------------------------
+
+    // Opens - or raises - the window on one block of the process model being shown. For a state
+    // or a transition block the DIAGRAM's selection says which one; for a model-wide block there
+    // is nothing to select. Says why in the status line and opens nothing when the block is not
+    // there.
+    void open_code_window(CodeBlock block);
+    // The window open on that block, or nullptr. Blocks are compared by `CodeBlockRef::
+    // same_block`, so a window is found whatever has happened to its fingerprint since.
+    CodeWindow* code_window(const CodeBlockRef& ref) const;
+    const QList<CodeWindow*>& code_windows() const { return windows_; }
+
+    // Compiles the process model being shown and shows what the compiler said: on the state or
+    // transition in the diagram, and at the author's own line in every open window. The action
+    // behind it is `process.compile`.
+    void compile_now();
+    const DiagnosticSet& diagnostics() const { return diagnostics_; }
+    // Which process model the diagnostics are about. A diagnostic belongs to the code that was
+    // compiled, so showing it against another model's diagram would be a lie.
+    const std::string& diagnostics_of() const { return diagnostics_pm_; }
+
     QGroupBox* state_panel() const { return state_box_; }
     QGroupBox* transition_panel() const { return trans_box_; }
     QAction* action(const QString& object_name) const;
@@ -89,6 +115,8 @@ private Q_SLOTS:
     void on_chooser_changed(int index);
     void on_diagram_selection();
     void on_connect(const QString& from, const QString& to);
+    void on_move(const QString& state, double x, double y, bool continuing);
+    void on_arrange();
     void on_add_state();
     void on_delete();
     void on_toggle_forced();
@@ -103,6 +131,8 @@ private Q_SLOTS:
     void on_order_row(int row);
     void on_warning_row(int row);
     void on_state_activated(const QString& name);
+    void on_commit_requested(netlab::ui::CommitTrigger trigger);
+    void on_code_window_closed();
     void say(const QString& text);
 
 private:
@@ -137,6 +167,15 @@ private:
     // action-driven edit calls this first, which makes the keyboard path do what the pointer
     // path already did. `sim/docs/ui-process.md` section 8.7.
     void commit_focused_field();
+    // Every open window, re-read from the document: the text where the window holds nothing
+    // uncommitted, the orphan banner where the block it is open on has gone, and the transition
+    // fingerprint where the arrow is still there under a new name.
+    void refresh_code_windows();
+    // What the last compile said, handed to the diagram and to every open window.
+    void spread_diagnostics();
+    // The block reference for the current selection, or nothing when the selection is not the
+    // kind of thing that block belongs to.
+    std::optional<CodeBlockRef> ref_for(CodeBlock block) const;
     const model::ProcessModel* current() const;
     std::string free_state_name() const;
 
@@ -184,6 +223,12 @@ private:
     QPushButton* later_ = nullptr;
     QListWidget* warnings_ = nullptr;
     QList<QAction*> actions_;
+    // The windows open on this model's blocks. Held by pointer and PARENTED to this editor, so
+    // they go when it does; removed from the list by `on_code_window_closed` before the window
+    // deletes itself, which is the order that keeps `document_changed` off a dead pointer.
+    QList<CodeWindow*> windows_;
+    DiagnosticSet diagnostics_;
+    std::string diagnostics_pm_;
 };
 
 }  // namespace netlab::ui::proc

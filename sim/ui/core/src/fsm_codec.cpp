@@ -92,6 +92,9 @@ Value encode_state(const process::StateDef& s) {
         {"enter_code", Value::string(s.enter_code)},
         {"exit_code", Value::string(s.exit_code)},
         {"doc", Value::string(s.doc)},
+        {"x", Value::real(s.x)},
+        {"y", Value::real(s.y)},
+        {"has_position", Value::boolean(s.has_position)},
     });
 }
 
@@ -197,6 +200,13 @@ std::optional<FsmCodecError> decode_states(const Value& table, const std::string
             if (auto e = get_string(it, "exit_code", p, &s.exit_code)) return e;
         }
         if (auto e = get_string(it, "doc", p, &s.doc)) return e;
+        // Version 3 is where a state learnt where it is drawn. Below it every state is unplaced,
+        // which is what an older document means and what `ui::layout_fsm` answers for.
+        if (version >= kFsmStatePositionVersion) {
+            if (auto e = get_double(it, "x", p, &s.x)) return e;
+            if (auto e = get_double(it, "y", p, &s.y)) return e;
+            if (auto e = get_bool(it, "has_position", p, &s.has_position)) return e;
+        }
         out->push_back(std::move(s));
     }
     return std::nullopt;

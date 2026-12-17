@@ -1,11 +1,13 @@
 # Authoring a model: how a user's own code becomes simulation behaviour
 
-Status: **3.1, 3.2 and 3.3 are built; 3.4, 3.5 and 3.6 are still design.** An authored model runs:
+Status: **3.1, 3.2, 3.3, 3.4 and 3.6 are built; 3.5 is still design.** An authored model runs:
 its author's code becomes a C++ translation unit, a compiler turns that into a shared object, the
-simulator loads it and the kernel invokes it. What is left is the editor around it — the
-diagnostics mapping, the commands that create a model, and the code window. This document was
-written before any of the code so that the decisions could be argued with rather than discovered
-afterwards; each phase keeps that text and adds what was actually built and measured.
+simulator loads it and the kernel invokes it — and a person can now open a block in a window of
+its own, type in it, commit it as one edit, press Compile and see the compiler's own complaint on
+the state whose code it is about. What is left is the commands that create a model from nothing
+(3.5). This document was written before any of the code so that the decisions could be argued with
+rather than discovered afterwards; each phase keeps that text and adds what was actually built and
+measured.
 
 ## 1. The gap this closes
 
@@ -326,7 +328,7 @@ The cases that need a compiler ask for one first and **skip** rather than fail, 
 on a machine with no toolchain. The cases that need none — which models carry code, what happens
 when there is no compiler, the determinism lint — are not guarded and run everywhere.
 
-### 3.4 Diagnostics in the editor
+### 3.4 Diagnostics in the editor — BUILT
 
 Parse the compiler's output, map file and line back through the `#line` map to the block and offset
 the user typed in, and show it on that state or transition. 3.3 carries the compiler's output to it
@@ -338,6 +340,63 @@ text about a generated file the user never saw is not usable; the same error att
 whose enter block has the typo is. It is listed as its own phase for that reason and must not be
 folded into 3.3.
 
+**What was built**, all of it Qt-free in `sim/ui/core` and tested headlessly:
+
+| piece | where |
+|---|---|
+| `parse_compiler_output` → `RawDiagnostic{file, line, column, severity, message, context}` | `sim/ui/core/{include/netlab/ui/diagnostics.hpp, src/diagnostics.cpp}` |
+| `map_diagnostics(output, LineMap, generated_file)` → `DiagnosticSet` of `CodeDiagnostic{severity, message, in_author_code, block, owner, line, column, file, context}` | same |
+| `DiagnosticSet::{for_block, worst_for_state, worst_for_transition, count, elsewhere, summary}` | same — `for_block` is what a window marks its lines from, `worst_for_*` is what the diagram marks a state or an arrow from |
+| `compile_model_code(model, process_model)` → `CompileReport{ok, compiled, no_compiler, carries_code, headline, diagnostics, lint, seconds, artefact}` | `sim/ui/core/{include/netlab/ui/model_compile.hpp, src/model_compile.cpp}` |
+| the `Compile` action (F7), the red ring on a state and the red arrow and badge on a transition, the wash on the line in the open window, the caret moved to it | `sim/ui/app/process/src/{process_editor.cpp, fsm_diagram.cpp, code_window.cpp}` |
+
+**How a diagnostic reaches the block, end to end.** `compile_model_code` decodes the model,
+generates the unit **itself** — `generate` is a pure function, so its `LineMap` is the same map
+`compile_model` builds internally, and a *failed* compile does not hand one back — then calls
+`process::compile_model` with `GenOptions::origin` set to the model's own name, so every `#line`
+tag reads `my_mac/idle.enter`. The compiler quotes that name back, `map_diagnostics` matches it
+against `BlockSpan::tag`, and the line the compiler gives **is already the author's own line**.
+Nothing is computed, estimated or guessed: the directive did the work in 3.2 and this stage reads
+the answer.
+
+Five things it does deliberately:
+
+- **A diagnostic is never dropped.** One whose file is a system header or our own generated
+  scaffolding is kept, marked `in_author_code = false`, and shown as "not in your code" with the
+  file the compiler named. Dropping it would hide a real error, and the error that matters most to
+  an author is often in a header they have never opened.
+- **Output that matches nothing becomes one fatal diagnostic carrying that text**, so there is no
+  input for which a refused compile looks like silence. `Segmentation fault (core dumped)` on its
+  own is reported as a fatal error whose context is that line.
+- **The earliest severity marker in a line wins, not the first in our table.** A warning whose own
+  message contains `: error: ` is a warning; taking the table's order would read it as an error
+  whose file name is most of the warning.
+- **Template spew is capped** at 500 diagnostics, 40 context lines each and 4000 characters a
+  message — and a capped set **says** it was capped, in its summary. A `static_assert` in a header
+  routinely produces megabytes, and an editor that turned all of it into widgets would stop
+  responding over one wrong type in an author's code.
+- **The fallback for directives-off exists and is tested.** `LineMap::at` / `author_line` place a
+  diagnostic that quotes the generated file by its *generated* line; a line of our own scaffolding
+  in that same file resolves to no span, which is "not in your code", correctly.
+
+**The editor never loads.** `compile_model_code` compiles and stops. `load_model` would `dlopen`
+the artefact and register the model in a registry that keeps the FIRST registration of a name and
+never unloads (3.3), so loading from an editing session would leave the process holding every
+build of every model its user had typed and would refuse the second compile of a model. Compiling
+answers the only question the editor has, which is whether the author's code is code.
+
+**A diagnostic belongs to the code that was compiled.** The editor remembers which process model
+its diagnostics are about and shows nothing when the chooser moves to another one: marking a state
+whose code a compiler has never seen would be worse than marking nothing.
+
+**Verified** on this machine, Debug with ASan and UBSan, GCC 15.2.0: the 14 cases of
+`sim/ui/core/tests/test_diagnostics.cpp` and the diagnostics cases of
+`sim/ui/app/process/tests/test_code_window.cpp`. Two of those cases drive a **real compiler** and
+skip where there is none, the way `netlab_process_tests` does: a `seen$ = 1;` typo in a state's
+enter block is reported by GCC, parsed, and lands on `idle / enter` at line 1 with
+`worst_for_state("idle") == Error` — one diagnostic, no noise — and the model whose code is code
+compiles, then answers from the cache the second time.
+
 ### 3.5 Creating models — BUILT
 
 `AddProcessModel`, `AddNodeModel`, `AddPacketFormat`, with the delete and rename forms, in
@@ -346,7 +405,7 @@ loader refuses.
 
 All nine are in `sim/ui/core/include/netlab/ui/definition_commands.hpp`, with
 `tests/test_definition_commands.cpp` (31 cases) beside them; the catalogue entry and the reasoning
-are `sim/docs/ui-core.md` 2.1.2 and 2.2. Four things were decided while building it, and they are
+are `sim/docs/ui-core.md` 2.1.4 and 2.2. Four things were decided while building it, and they are
 decisions rather than typing:
 
 1. **"Refusing exactly what the loader refuses" was taken literally, so the rules are not restated
@@ -364,7 +423,7 @@ decisions rather than typing:
    naming the first referrer in words and `references()` counting them. A cascade would have to edit
    documents out of sight of the gesture, and in two of the three cases could not leave a valid
    document behind at all — a processor must name a process model, and a `Packet` field must name a
-   format. `sim/docs/ui-core.md` 2.1.2 is the full argument and states the other half of the rule: a
+   format. `sim/docs/ui-core.md` 2.1.4 is the full argument and states the other half of the rule: a
    delete still cascades inside the editor the gesture happened in.
 
 3. **A rename of a process model moves the name inside its own state table**, through
@@ -382,10 +441,10 @@ decisions rather than typing:
    The remaining half of this (a process model that arrives from a library or an older document) is
    written down as item 16 of `sim/docs/ui-core.md` section 8 rather than fixed here.
 
-Not done in this phase: the Qt side. These are command-layer objects with no menu item on them yet,
-and 3.6's windows are where a user will reach them.
+Not done in this phase: the Qt side. These are command-layer objects with no menu item on them
+yet; the process editor and the code windows of 3.6 are where a user will reach them.
 
-### 3.6 The code editor: a block is opened, read and changed in its own window
+### 3.6 The code editor: a block is opened, read and changed in its own window — BUILT
 
 Observed on the reference: choosing a block opens a **separate window** holding only that block's
 text. Its title is the path to what is being edited — model, then state, then which block — it
@@ -421,6 +480,98 @@ The window is Qt and lives in `sim/ui/app/process`. The buffer, the undo stack, 
 commit rule and the error cases are Qt-free, live in `sim/ui/core`, and are tested headlessly —
 which is what keeps the rule in `CONTRACT.md` intact and keeps the editor's logic testable without
 a display.
+
+#### What was built
+
+| piece | where | what it is |
+|---|---|---|
+| `CodeBuffer` | `sim/ui/core/{include/netlab/ui/code_buffer.hpp, src/code_buffer.cpp}` | the text, the caret and **its own** undo stack: one `CodeChange{pos, removed, inserted}` per edit, typing merged into a run that a newline or a deliberate `break_run` ends, a redo branch discarded by a new edit, and a byte budget (8 MiB) that forgets its oldest entries and never the newest |
+| `lex_line` / `lex`, `CodeTokenKind`, `CodeLexState`, `is_code_keyword` | `.../code_lexer.hpp, src/code_lexer.cpp` | the lexer, and only a lexer |
+| `CodeBlock`, `CodeBlockRef`, `read_code_block`, `commit_code_block`, `code_block_title`, `transition_fingerprint`, `transition_arrow`, `commits_on`, `proceeds_after_refusal` | `.../code_block.hpp, src/code_block.cpp` | which block, its text, the one command that commits it, and the commit rule |
+| `SetStateCode`, `SetTransitionCode`, `SetModelBlock` | `.../fsm_commands.hpp, src/fsm_commands.cpp` | the three commands the design named. One undo entry for a whole block, `NothingToDo` for text the model already holds, `KindInvalid` for the wrong kind of block, `NoSuchObject` / `IndexOutOfRange` for a hole |
+| `CodeWindow`, `CodeTextEdit` (the gutter), `CodeHighlighter` | `sim/ui/app/process/{include/netlab/ui/process/code_window.hpp, src/code_window.cpp}` | the window: title, File and Edit menus, toolbar, gutter, colouring, status bar |
+| ten `Edit the ... block...` actions, `Compile`, the open-window bookkeeping | `sim/ui/app/process/src/process_editor.cpp` | one action per block, which is what the reference's own `Code Blocks` menu carries |
+
+**The widget's own undo stack is turned off** (`QTextDocument::setUndoRedoEnabled(false)`) and
+Ctrl+Z is the window's action over `CodeBuffer`. That is not belt and braces: with Qt's stack left
+on, an undo would walk one stack while the buffer walked another and the two would disagree about
+what the text is.
+
+**Character-level history never reaches the document, and that is asserted rather than asserted
+about.** `test_code_window.cpp` opens a block, types ten characters with real key events, and
+requires `Document::can_undo()` to still be **false**; one Apply later it is true, the one entry's
+text names the block, and one undo takes the whole block back and empties the stack again.
+
+**The lexer's one known wrongness, recorded rather than fixed:** a raw string literal
+(`R"(...)"`) spanning lines is lexed as an ordinary string that ends at the line's end, so the
+lines after it are coloured as code. Following it needs the delimiter carried across the line, and
+the state a Qt highlighter can carry is an `int`. It is a colour.
+
+#### Open item 7, DECIDED: all three gestures commit, and a refused commit never closes the window
+
+`commits_on(CommitTrigger)` answers **true for `Apply`, for `FocusLost` and for `WindowClosing`**,
+and `proceeds_after_refusal` answers **false for all three**. The reasoning, which the document
+asked for rather than leaving to whoever wrote the widget:
+
+- **Closing must commit, because closing is what a person does when they are finished.** A window
+  that discarded its text on close would be the exact failure this section exists to prevent, and
+  no amount of "are you sure?" makes up for it — a dialog at that moment is a question whose
+  wrong answer is unrecoverable.
+- **Losing the focus must commit, because the panel beside the diagram already does.** `CodeEdit`
+  in the process editor commits when the focus leaves it or on Ctrl+Return, and has since the
+  first wave. Two editors in one product that disagree about what losing the focus means is a
+  product whose users cannot form a habit. For a window of its own, "lost the focus" is
+  `QEvent::WindowDeactivate`: the author went back to the diagram, or to another block.
+- **An explicit Apply is needed anyway, because `Compile` reads the DOCUMENT.** A compile of a
+  model while a window holds the line the author is asking about would answer a question they did
+  not ask, so `compile_now` applies every dirty window first — and an author who wants to compile
+  without closing anything needs a gesture that does only that.
+- **The three are not redundant, they are one rule applied at three moments.** The rule is: *the
+  buffer is never discarded in silence.* Every gesture that would end the author's attention on
+  this block writes it down first.
+- **And a refusal stops the gesture.** If the commit is refused — the state was deleted in the
+  diagram behind the window — `closeEvent` calls `event->ignore()`, the window stays open holding
+  the text, a banner names the state that went and says the text has not been saved, and the
+  status bar carries the reason. A commit that cannot happen must not be allowed to look like one
+  that did.
+
+What this costs, stated: an author who types something, thinks better of it and closes the window
+has committed it. That is one undo away (the document's own undo, one entry for the whole block),
+and `Revert` in the window's File menu is the other way out before the fact. Losing an edit to an
+undo is recoverable; losing it to a close is not.
+
+#### What an open window does when the document moves under it
+
+- **Not dirty: it follows the document.** Another view editing the same block, or an undo, refills
+  the window.
+- **Dirty: the author's text is left alone.** This is the one place the editor departs from "the
+  widget always shows what the document holds", and it is the reason the window has a buffer of its
+  own at all.
+- **The block is gone: the window is orphaned, never closed.** The banner names what went; Apply
+  stays enabled, so an author who puts the state back can commit.
+- **A transition window whose arrow is still there is rebound, not orphaned.** Renaming a
+  transition's condition in the panel changes the fingerprint the commit is checked against and
+  leaves the arrow exactly where it was, so the editor updates the window's fingerprint when the
+  endpoints still match (`transition_arrow`, `arrow_of_fingerprint`). Only for the model being
+  shown, which is where this editor's own edits land.
+
+#### One deviation, recorded
+
+**The two declaration-list blocks lose the window's undo history at a commit.** `state_vars` and
+`temp_vars` are a `std::vector<std::string>`, one declaration per entry, so `SetModelBlock` drops
+the lines that hold nothing but whitespace — an empty entry is an empty declaration, which no
+author means by pressing Return twice. The window then shows what the document holds, which is
+this interface's rule for every field, and `show_text` is a load rather than an edit, so the
+character-level history of that block goes with it. The other eight blocks are stored exactly as
+typed and keep their history across a commit.
+
+**Verified** on this machine, Debug with ASan and UBSan, GCC 15.2.0, headless under
+`QT_QPA_PLATFORM=offscreen`: `netlab_ui_core_tests` **220 cases / 7756 assertions** (45 of those
+cases are this work's, in four new files: 11 for the buffer, 8 for the lexer, 12 for the blocks
+and their commit, 14 for the diagnostics) and `netlab_ui_process_tests` **73 cases / 1548
+assertions**
+(14 of those cases are this work's). All 38 ctest suites pass on this branch, the two long gates
+included.
 
 ## 4. What this costs, stated before it is paid
 
@@ -564,14 +715,76 @@ The costs are exactly the ones the two geometry sections already priced. They ar
   they are the template for what the node and process views now need. The work is not of an unknown
   shape.
 - **Two documents must be corrected rather than left to contradict this one.** `ui-node.md`
-  section 3 and `ui-process.md` section 3 state that a module cannot be dragged and that the layout
-  is a pure function of the model. Both now carry a note at the head of that section saying they
-  are superseded here. What they say about *how* the computed layout works stays accurate and still
-  applies, because that layout still runs.
+  section 3 and `ui-process.md` section 3 stated that a module cannot be dragged and that the
+  layout is a pure function of the model. They carried a note at the head of that section saying
+  they were superseded here; **since 2026-12-17 both sections instead describe what the editors
+  do**, and each keeps its original argument underneath — `ui-node.md` 3.0 and 3.3,
+  `ui-process.md` 3.0 and 3.2 — with every item the argument priced marked as fixed, still true,
+  or answered. What they say about *how* the computed layout works stays accurate and still
+  applies, because that layout still runs. (And the layout *is* still a pure function of the
+  model: a position is part of the model.)
 
 This is recorded in the authoring design rather than in the UI documents because authoring is its
 cause. It is not a change of taste about editors; it is the consequence of letting a user build
 models large enough that no automatic arrangement can serve them.
+
+### 4a.1 What was built — BOTH HALVES, 2026-12-17
+
+Node-model geometry and FSM geometry are both done: stored, commanded, coalesced, versioned,
+guarded, tested and documented. What each piece is:
+
+| | where |
+|---|---|
+| a module's position | `model::Module::x`, `::y`, `::has_position` — the **centre** of its box, `.nlm` schema `Module`, **format minor 1** |
+| a state's position | `process::StateDef::x`, `::y`, `::has_position` — the **centre** of its circle, state table **`fsm_version` 3** |
+| moving one | `ui::MoveModule`, `ui::MoveState` in `sim/ui/core`, each with `absorb` so `Document::run_coalescing` makes one drag one undo entry |
+| throwing an arrangement away | `ui::ArrangeNodeModel`, `ui::ArrangeFsm`, one undo entry that restores every previous position exactly |
+| the starting arrangement | `ui::layout_of_node_model` and `ui::layout_fsm`, both now taking a `ui::LayoutMode`; `ui::computed_module_positions` / `ui::computed_state_positions` are what an `Arrange` stores and what a model is given |
+| given to a document that has none | `ui::Document::open`, once, on the way in; `Document::arranged_on_open()` says how many |
+| the gesture | a plain left-drag of a box or a circle **moves** it; **Shift** held draws a connection or a transition, which is the gesture that used to be plain |
+
+**The gesture split, and why that way round.** In both editors a plain drag out of an object used
+to be the only thing it could be — a connection — *because* there was no position for a drag to
+change. There is one now, and moving is the commoner gesture by a wide margin, so moving is what a
+plain drag does. The connect gesture keeps the same drag with Shift held, and loses nothing by it:
+a wire can also be made from the node editor's `Connect` form and a transition from the process
+editor's own panel, while a position can only be reached by dragging. The modifier is read **at
+the press**, not on the first move, so letting go of the key halfway through a drag does not
+change what the drag means — the project canvas reads Shift the same way for an additive
+selection.
+
+**What the views regained.** The three guards `ui-canvas.md` 3.9 records, in the two places they
+belong:
+
+1. a **non-finite** stored coordinate leaves the object to the layout engine — it is drawn,
+   selectable and draggable, rather than culled. Culling is the canvas's answer for a node and is
+   not available here: these diagrams are the only handle a module or a state has, so an object
+   that cannot be clicked cannot be renamed, deleted or placed properly either. In
+   `layout_of_node_model` and `layout_fsm`;
+2. a **finite coordinate a very long way out** is clamped to `ui::kLayoutCoordLimit` (1e7, the
+   canvas's `kPixelLimit`) for drawing. This is the worse of the two because such a document is
+   **valid** — the validator asks a coordinate to be finite and nothing else — and one object at
+   1e300 would put the diagram's bounds, and so the view's scroll range and its origin, out where
+   nothing else on the sheet can be reached. Clamping is not correction: the model still holds
+   what it held, and the object sits at the far edge of what a pointer can reach so that it can be
+   dragged back. Also in the two layouts;
+3. every **pixel is clamped before it is cast to an `int`**, in the views. The process diagram
+   already had this; the node diagram gained it, along with the project canvas's
+   `recompute_content(keep_view)` trick — the box the scroll bars span comes from the objects' own
+   coordinates, so dragging the leftmost box to the right shrinks the box on the left, which moves
+   the origin, which moves where the pointer points *while the pointer is holding something*, and
+   the box then runs away from it.
+
+**What a 200-module model now looks like**, measured by `netlab_ui_core_tests` rather than
+asserted: a 64-port switch of 193 modules lays out as a band **10 000+ units wide** computed, and
+as **under 1000 units wide** when its ports are placed down two columns with the fabric in the
+middle — a factor of more than ten, and every one of the 193 boxes still answers `module_at` at
+its own centre. That is the case section 4a exists for.
+
+**The band guides go when the diagram is arranged.** `NodeLayout::placed` is how a view knows: the
+node diagram draws its five band separators and captions only while `placed == 0`. Five horizontal
+bands drawn across a hand-arranged diagram would be furniture describing a layout that is not on
+screen, and a box dragged two bands up would sit under the wrong caption.
 
 ## 5. Clean room
 
@@ -628,15 +841,81 @@ stay outside the repository under `~/netlab-oracles/`.
    because it is free; and out-of-process execution of the author's code is refused because a
    process boundary measures twelve times the cost of a whole invocation in the optimised build —
    a margin the development build's own numbers would have got backwards.
-6. Inside the geometry decision of 4a, which settles *that* positions are stored but not these:
-   what a coordinate's unit is, and whether it is clamped on read or on write; whether a position
-   is optional per module — so that a module added to an arranged model is placed by the layout
-   engine while its neighbours keep theirs — or required for all or for none; and whether the
-   editors keep an explicit "arrange automatically" command that throws the stored positions away.
-7. Inside the editor of 3.6: it commits a block "when the editor commits", and which gesture that
-   is — closing the window, losing focus, an explicit apply, or all three — is not decided. It is
-   the difference between an editor that loses an author's work and one that does not, so it is
-   listed here rather than left to whoever writes the widget.
+6. ~~Inside the geometry decision of 4a: the unit and the clamp, optional or required, and
+   whether an explicit "arrange automatically" survives.~~ **Closed 2026-12-17.** All three
+   decided and built; 4a.1 is what was built and this is why.
+
+   **The unit is the layout unit, which is a pixel at 1:1 zoom, and it is the centre of the
+   object.** There was one other candidate — a unit of the model's own, say millimetres or a
+   dimensionless grid step, converted on the way to a view — and it was refused for two reasons.
+   The first is that the layout engines already emit these units, and 4a requires their output to
+   be *stored as it stands* when a model is given a starting arrangement; a conversion there would
+   mean the arrangement a model is given is not the arrangement it was drawn with. The second is
+   that `Node::x`/`Node::y` on the project canvas are already in exactly this unit, so a second
+   convention would mean this product measures position two ways. The centre rather than a corner,
+   again because `Node::x` is a centre, and because a box whose size a view chooses cannot store a
+   corner without storing the size too.
+
+   **It is clamped on WRITE, and guarded — never silently corrected — on READ.** The two halves
+   are deliberately asymmetric:
+   - on write, `MoveModule` and `MoveState` **refuse** a non-finite coordinate with `ValueInvalid`
+     (which is what `model::validate` says of such a coordinate too: a command refuses what the
+     validator refuses) and **clamp** a finite one to `ui::kLayoutCoordLimit`. So nothing this
+     product stores is ever outside the range a pointer can reach;
+   - on read, nothing is rewritten. Clamping on read would make the writer's canonical-bytes rule
+     lie in the one way that matters: read-then-write of a document nobody edited would change its
+     bytes, and "same model, same bytes" would stop being a property of the model and start being a
+     property of how many times it had been opened. Instead the **views** carry the three guards,
+     which is where `ui-canvas.md` 3.9 put them and what 4a predicted. A coordinate out of a
+     document is input, and input is guarded at the point of use, not laundered at the door.
+
+   **A position is OPTIONAL PER OBJECT**, carried by a `has_position` flag beside the two
+   coordinates. Four reasons, in the order they decided it:
+   - it is the only way to answer the question `ui-node.md` 3 said option (b1) had no good answer
+     to: "a module at (0, 0) and a module whose position has never been set are the same bytes and
+     must mean different things". A sentinel coordinate cannot do it, because the validator refuses
+     a non-finite double and (0, 0) is a position an author can choose. A flag can, and it costs
+     one bool — and it is not even a new idiom in this format, which already spells `AttrDef`'s
+     range `has_range` + `min` + `max` for the same reason;
+   - it buys the behaviour 4a names as wanted: a module added to a hand-arranged 64-port switch is
+     placed by the layout engine while its 192 neighbours keep what the author gave them.
+     "Required for all" would mean `AddModule` has to invent a position, and the only one it could
+     invent without consulting the layout engine is (0, 0) — on top of something;
+   - it makes "there is never a model being drawn whose geometry is unknown" true **per object**
+     rather than merely per model, which is strictly the stronger statement;
+   - "all or none" cannot represent a half-arranged model, and a half-arranged model is exactly
+     what a document is between two edits.
+
+     What fills the gaps is fixed and testable rather than clever: the layout engine runs over the
+     whole model as it always did, the placed objects take their stored positions, and **the block
+     of unplaced ones is translated to sit below the placed ones**, keeping its own internal
+     arrangement. A model with nothing placed therefore lays out byte-identically to the way it did
+     before positions existed — which is what an older document and every model compiled into this
+     build get — and a newly added object appears in a block of its own under the arrangement:
+     visible, never on top of a neighbour, and in a place a test can name. The alternative, letting
+     a new module keep its computed column index in a 200-module list, puts it at the right-hand
+     end of a band over ten thousand units wide - off screen, and useless.
+
+   **The editors KEEP an explicit "arrange automatically"** — `ui::ArrangeNodeModel` and
+   `ui::ArrangeFsm`, in both editors' menus. Three reasons:
+   - storing positions makes it possible to reach a state no gesture can get out of: a diagram
+     arranged by somebody else at a scale this user cannot work in, or two hundred modules a script
+     placed on top of each other. Without this the only cure is two hundred drags;
+   - it is what keeps the layout engines **reachable by a user** rather than only by the path that
+     reads an old document. 4a forbids them becoming dead code, and a code path whose only caller
+     is a migration is on its way to being exactly that;
+   - and it is only an acceptable thing to offer because it is **one undo entry that restores every
+     previous position exactly**, including which objects had none. A command that destroys an
+     author's work and cannot be taken back would not have been added whatever it bought. The node
+     editor's form of it says so in words — "replacing the positions they had. Undo brings those
+     back." — because a user should not have to discover that by trying it.
+7. ~~Inside the editor of 3.6: which gesture commits a block.~~ **Closed 2026-12-17: all three —
+   an explicit Apply, losing the focus, and closing the window — and a refused commit never
+   completes the gesture that asked for it.** The rule is one sentence: *the buffer is never
+   discarded in silence*, applied at every moment the author's attention leaves the block. It is
+   two functions in `sim/ui/core` (`commits_on`, `proceeds_after_refusal`) rather than a habit of
+   a widget's event handlers, so it is tested headlessly; the argument for each of the three, and
+   what the decision costs, is in section 3.6.
 8. The reference's own generator was not run. The VM's command relay stopped on 2026-12-12 at
    11:57 and this design did not need it, but a measurement of what the reference emits — and of how
    long it takes — is still owed before any claim of 1:1 on the authoring path.

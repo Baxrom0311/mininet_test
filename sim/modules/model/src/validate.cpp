@@ -366,6 +366,10 @@ Res check_node_model(const Path& p, const NodeModel& nm, const Index& proc_idx) 
         if (!m.process_model.empty() && !proc_idx.count(std::string_view(m.process_model)))
             return fail(dot(mp, "process_model"), "unknown process model '" + m.process_model + "'");
         if (auto e = check_named_values(mp, "attrs", m.attrs)) return e;
+        // The same rule a node's and a subnet's coordinates are held to, and no more: finite.
+        // Checked whether or not the module is placed, because the writer writes both
+        // coordinates either way and a NaN in a file is a NaN whatever it is supposed to mean.
+        if (!finite(m.x) || !finite(m.y)) return fail(mp, "coordinates must be finite");
     }
     if (auto e = check_unique_names(p, "connections", nm.connections)) return e;
     for (std::size_t i = 0; i < nm.connections.size(); ++i) {

@@ -2,13 +2,18 @@
 # ordinary ctest run, and it builds and passes with Qt absent - which is the point of it: a
 # defect in what an edit DOES can then never hide behind the widget that did it.
 add_library(netlab_ui_core
+  src/code_block.cpp
+  src/code_buffer.cpp
+  src/code_lexer.cpp
   src/commands.cpp
   src/definition_commands.cpp
+  src/diagnostics.cpp
   src/document.cpp
   src/fsm_codec.cpp
   src/fsm_commands.cpp
   src/fsm_layout.cpp
   src/node_layout.cpp
+  src/model_compile.cpp
   src/node_model_commands.cpp
   src/packet_commands.cpp
   src/palette.cpp
@@ -22,8 +27,12 @@ target_include_directories(netlab_ui_core PUBLIC include)
 target_link_libraries(netlab_ui_core PUBLIC netlab_model netlab_process PRIVATE netlab_warnings)
 
 add_executable(netlab_ui_core_tests
+  tests/test_code_block.cpp
+  tests/test_code_buffer.cpp
+  tests/test_code_lexer.cpp
   tests/test_commands.cpp
   tests/test_definition_commands.cpp
+  tests/test_diagnostics.cpp
   tests/test_document.cpp
   tests/test_fsm_codec.cpp
   tests/test_fsm_commands.cpp
@@ -45,4 +54,17 @@ target_link_libraries(netlab_ui_core_tests PRIVATE netlab_ui_core netlab_warning
 # itself knows nothing about the CLI beyond the shape of its command line.
 add_dependencies(netlab_ui_core_tests netlab)
 target_compile_definitions(netlab_ui_core_tests PRIVATE NETLAB_UI_SIM_EXE="$<TARGET_FILE:netlab>")
+# The include path an authored model is compiled against, as this source tree has it, for the one
+# test that really runs a compiler (`test_diagnostics.cpp`, which SKIPS where there is none). It
+# is given to the TEST and never to the library, the same way `netlab_process` does it: no
+# absolute path of this machine is baked into netlab_ui_core.
+set(NETLAB_UI_MODEL_INCLUDE_DIRS "")
+foreach(m core kernel packet rng results process)
+  if(NOT NETLAB_UI_MODEL_INCLUDE_DIRS STREQUAL "")
+    string(APPEND NETLAB_UI_MODEL_INCLUDE_DIRS ":")
+  endif()
+  string(APPEND NETLAB_UI_MODEL_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/../../modules/${m}/include")
+endforeach()
+target_compile_definitions(netlab_ui_core_tests PRIVATE
+  NETLAB_UI_MODEL_INCLUDE_PATH="${NETLAB_UI_MODEL_INCLUDE_DIRS}")
 add_test(NAME netlab_ui_core_tests COMMAND netlab_ui_core_tests)

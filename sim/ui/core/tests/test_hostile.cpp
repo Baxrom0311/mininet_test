@@ -169,10 +169,13 @@ TEST_CASE("saving a document the validator complains about is refused, not writt
     CHECK_FALSE(saved.has_value());
     CHECK_FALSE(saved.error().message.empty());
     CHECK(doc.modified());  // it did NOT become clean
-    // And what is on disk is still the last thing that was valid.
+    // And what is on disk is still the last thing that was valid. Opening it gives its modules
+    // the computed arrangement, because `sample()` places none of them, so the comparison is of
+    // the structure - and the arrangement is asserted rather than ignored.
     auto back = Document::open(path);
     REQUIRE(back.has_value());
-    CHECK(back->model() == sample());
+    CHECK(back->arranged_on_open() == sample().node_models[0].modules.size());
+    CHECK(without_module_positions(back->model()) == sample());
 
     // Undoing back to a valid document makes the save work.
     REQUIRE(doc.undo());

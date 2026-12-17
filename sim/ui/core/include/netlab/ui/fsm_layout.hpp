@@ -1,20 +1,34 @@
 // Where a process model's state machine is DRAWN, and what the engine will make of it.
 //
-// WHY THIS IS HERE AND NOT IN THE WIDGET. The document format carries no geometry for a state
-// machine: `process::FsmDef` is states, transitions, conditions and executives, and the encoding
-// in `fsm_codec.hpp` adds no coordinates to it on purpose. So the diagram's layout is COMPUTED
-// from the machine, and a computed layout is a function - one that a headless test can ask "where
-// is state `idle`, and is the arrow the user can see at (120, 40)?" without a window existing.
-// The project canvas learnt the same lesson the hard way (`sim/docs/ui-canvas.md` 3.3): a view
-// that carries its own geometry is a second copy of the model, and the first time the two
-// disagree the tested one is the one in this layer.
+// WHY THIS IS HERE AND NOT IN THE WIDGET. A layout computed in this layer is a function - one
+// that a headless test can ask "where is state `idle`, and is the arrow the user can see at
+// (120, 40)?" without a window existing. The project canvas learnt the lesson the hard way
+// (`sim/docs/ui-canvas.md` 3.3): a view that carries its own geometry is a second copy of the
+// model, and the first time the two disagree the tested one is the one in this layer.
 //
-// DETERMINISM IS THE CONTRACT. `layout_fsm` depends on nothing but the `FsmDef` it is given: the
-// same machine always produces the same picture, on any machine, in any build, whatever order
-// the user made the edits in. That is what makes a layout with no stored coordinates honest -
-// reopening a document cannot rearrange it, and two users looking at the same process model are
-// looking at the same diagram. `sim/docs/ui-process.md` section 3 is the decision and what the
-// alternative would have cost.
+// WHERE A STATE'S POSITION COMES FROM, SINCE 2026-12-17. `process::StateDef` carries one - `x`,
+// `y` and `has_position`, the centre of its circle in these same units - and the state table
+// carries it from `fsm_version` 3 onwards. `sim/docs/model-authoring.md` 4a is the decision.
+// `layout_fsm` is therefore the STARTING arrangement rather than the only answer:
+//
+//   * a state the machine has placed is drawn where the machine says;
+//   * a state it has NOT placed is laid out here, by the breadth-first layering below, exactly
+//     as every state was before;
+//   * when nothing is placed, the result is the one this function has always produced - which
+//     is what every model compiled into this build gets, what a state table written at version 1
+//     or 2 gets, and what `ui::computed_state_positions` hands to an `Arrange`;
+//   * when SOME are placed, the block of unplaced ones is translated to sit below the placed
+//     ones, keeping its own internal layering, so a state added to an arranged machine appears
+//     under the arrangement rather than somewhere inside it.
+//
+// So there is never a state being drawn whose geometry is unknown, and it holds per STATE.
+//
+// DETERMINISM IS STILL THE CONTRACT. `layout_fsm` depends on nothing but the `FsmDef` it is
+// given: the same machine always produces the same picture, on any machine, in any build,
+// whatever order the user made the edits in. Dragging changes the MACHINE (`ui::MoveState`), not
+// a view's private copy of where things are, so reopening a document still cannot rearrange it
+// and two users looking at one process model are still looking at one diagram.
+// `sim/docs/ui-process.md` section 3 is the earlier decision and what this one paid for it.
 //
 // TRANSITION ORDER IS SEMANTICS. `FsmEngine::choose` tries the transitions out of a state in
 // declaration order and takes the FIRST whose condition is true, so two transitions in the wrong
@@ -83,6 +97,8 @@ struct FsmStateItem {
     std::string name;
     std::size_t index = 0;  // into `FsmDef::states`, which is what a command addresses it by
     Point at;               // the centre of the circle
+    // True when `at` came from `StateDef::x`/`::y` rather than from the layering below.
+    bool placed = false;
     bool forced = false;
     // The state the machine starts in: what `FsmDef::initial` names, or the FIRST state when it
     // names nothing (which is what the engine does, and what a fresh machine holds).
@@ -131,6 +147,10 @@ struct FsmLayout {
     // or when `FsmDef::initial` names something that is not one of them - which is a warning.
     std::string initial;
     bool initial_missing = false;
+    // How many circles came from the machine's own coordinates and how many from the layering.
+    // They sum to `states.size()`.
+    std::size_t placed = 0;
+    std::size_t unplaced = 0;
 
     const FsmStateItem* state(std::string_view name) const;
     const FsmStateItem* state_at(std::size_t index) const;
@@ -140,7 +160,14 @@ struct FsmLayout {
 };
 
 // The whole diagram, computed from the machine and from nothing else.
-FsmLayout layout_fsm(const process::FsmDef& def, const FsmLayoutParams& p = {});
+FsmLayout layout_fsm(const process::FsmDef& def, const FsmLayoutParams& p = {},
+                     LayoutMode mode = LayoutMode::Stored);
+
+// Where the layering would put every state if nothing were placed, as the centre of each circle,
+// in `FsmDef::states` order. This is what `ui::ArrangeFsm` stores and what a machine is given at
+// creation; it is separate from the mutation for the reason `computed_module_positions` is.
+std::vector<Point> computed_state_positions(const process::FsmDef& def,
+                                            const FsmLayoutParams& p = {});
 
 // --- hit testing ---------------------------------------------------------------------------
 

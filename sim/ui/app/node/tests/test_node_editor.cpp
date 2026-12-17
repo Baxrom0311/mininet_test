@@ -6,10 +6,14 @@
 // connection that was never made passes every assertion.
 #include <QAction>
 #include <QComboBox>
+#include <QImage>
 #include <QLineEdit>
+#include <QPainter>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <cstddef>
 #include <optional>
 #include <string>
 
@@ -20,6 +24,13 @@ using namespace netlab;
 using namespace netlab::ui::node::test;
 
 namespace {
+
+void paint_once(QWidget* w) {
+    REQUIRE(w != nullptr);
+    QImage image(w->size().isEmpty() ? QSize(400, 300) : w->size(), QImage::Format_ARGB32);
+    QPainter p(&image);
+    w->render(&p, QPoint(), QRegion(), QWidget::DrawChildren);
+}
 
 // The frame's own Undo, found by the objectName `sim/docs/ui-frame.md` 5.1 promises is stable.
 void undo(Fixture& f) {
@@ -290,12 +301,13 @@ TEST_CASE("a rename to a name already taken is refused in words", "[node]") {
     CHECK(f.node()->status_text().contains(QStringLiteral("already has a module called 'mac'")));
 }
 
-TEST_CASE("a drag from one module to another is one connection and one undo entry", "[node]") {
+TEST_CASE("a shift-drag from one module to another is one connection and one undo entry",
+          "[node]") {
     Fixture f;
     const model::Model before = f.model();
     f.node()->src_index_box()->setValue(3);
     f.node()->dst_index_box()->setValue(4);
-    drag(f.diagram()->viewport(), f.pixel_of("rx"), f.pixel_of("queue"), 12);
+    connect_drag(f.diagram()->viewport(), f.pixel_of("rx"), f.pixel_of("queue"), 12);
     pump();
     const model::Connection* made = connection_in(f.model(), "station", "conn_1");
     REQUIRE(made != nullptr);
@@ -310,22 +322,23 @@ TEST_CASE("a drag from one module to another is one connection and one undo entr
     CHECK_FALSE(f.document().can_undo());
 }
 
-TEST_CASE("a drag that lands on nothing changes nothing and leaves no undo entry", "[node]") {
+TEST_CASE("a connect drag that lands on nothing changes nothing and leaves no undo entry",
+          "[node]") {
     Fixture f;
     const model::Model before = f.model();
-    drag(f.diagram()->viewport(), f.pixel_of("rx"), QPoint(3, 3), 6);
+    connect_drag(f.diagram()->viewport(), f.pixel_of("rx"), QPoint(3, 3), 6);
     pump();
     CHECK(f.model() == before);
     CHECK_FALSE(f.document().can_undo());
     CHECK(f.node()->status_text().contains(QStringLiteral("Drop a connection on a module")));
 }
 
-TEST_CASE("a drag that ends where it started is a selection and not a self-connection",
+TEST_CASE("a connect drag that ends where it started is a selection and not a self-connection",
           "[node]") {
     Fixture f;
     const model::Model before = f.model();
     const QPoint at = f.pixel_of("mac");
-    drag(f.diagram()->viewport(), at, at + QPoint(4, 4), 4);
+    connect_drag(f.diagram()->viewport(), at, at + QPoint(4, 4), 4);
     pump();
     CHECK(f.model() == before);
     CHECK_FALSE(f.document().can_undo());
@@ -337,7 +350,7 @@ TEST_CASE("a second stream out of one output index is refused in words", "[node]
     const model::Model before = f.model();
     f.node()->src_index_box()->setValue(0);  // `mac_tx` already leaves mac at output 0
     f.node()->dst_index_box()->setValue(9);
-    drag(f.diagram()->viewport(), f.pixel_of("mac"), f.pixel_of("queue"), 6);
+    connect_drag(f.diagram()->viewport(), f.pixel_of("mac"), f.pixel_of("queue"), 6);
     pump();
     CHECK(f.model() == before);
     const QString said = f.node()->status_text();
@@ -349,7 +362,7 @@ TEST_CASE("a stream out of a transmitter is refused in words", "[node]") {
     Fixture f;
     const model::Model before = f.model();
     f.node()->src_index_box()->setValue(5);
-    drag(f.diagram()->viewport(), f.pixel_of("tx"), f.pixel_of("queue"), 6);
+    connect_drag(f.diagram()->viewport(), f.pixel_of("tx"), f.pixel_of("queue"), 6);
     pump();
     CHECK(f.model() == before);
     CHECK(f.node()->status_text().contains(QStringLiteral("no output stream")));
@@ -362,14 +375,14 @@ TEST_CASE("a statistic wire needs both statistic names and carries no index", "[
     // The index fields are switched off, because a statwire has no index at all.
     CHECK_FALSE(f.node()->src_index_box()->isEnabled());
     CHECK(f.node()->src_stat_field()->isEnabled());
-    drag(f.diagram()->viewport(), f.pixel_of("mac"), f.pixel_of("drain"), 6);
+    connect_drag(f.diagram()->viewport(), f.pixel_of("mac"), f.pixel_of("drain"), 6);
     pump();
     CHECK(f.model() == before);
     CHECK(f.node()->status_text().contains(QStringLiteral("both statistic names")));
 
     type_into(f.node()->src_stat_field(), QStringLiteral("bits sent"));
     type_into(f.node()->dst_stat_field(), QStringLiteral("load"));
-    drag(f.diagram()->viewport(), f.pixel_of("mac"), f.pixel_of("drain"), 6);
+    connect_drag(f.diagram()->viewport(), f.pixel_of("mac"), f.pixel_of("drain"), 6);
     pump();
     const model::Connection* made = connection_in(f.model(), "station", "conn_1");
     REQUIRE(made != nullptr);
@@ -598,4 +611,88 @@ TEST_CASE("zoom keeps the diagram's geometry consistent", "[node]") {
     pump();
     click_point(f.diagram()->viewport(), f.pixel_of("rx"));
     CHECK(f.diagram()->pick().name == "rx");
+}
+
+// --- moving a module -------------------------------------------------------------------
+//
+// A module has a position of its own since 2026-12-17 (`sim/docs/model-authoring.md` 4a), so a
+// plain drag of a box moves it, and the move is a command with one undo entry per drag.
+
+TEST_CASE("a plain drag moves a module, and a whole drag is one undo entry", "[node]") {
+    Fixture f;
+    const model::Model before = f.model();
+    const QPoint from = f.pixel_of("queue");
+    drag(f.diagram()->viewport(), from, from + QPoint(90, 60), 12);
+    pump();
+    const model::Module* q = module_in(f.model(), "station", "queue");
+    REQUIRE(q != nullptr);
+    CHECK(q->has_position);
+    // Where it was dragged to, in layout units, which at zoom 1 are the pixels it travelled.
+    const std::optional<QPoint> now = f.diagram()->pixel_of_module("queue");
+    REQUIRE(now.has_value());
+    CHECK(std::abs(now->x() - (from.x() + 90)) <= 2);
+    CHECK(std::abs(now->y() - (from.y() + 60)) <= 2);
+    // Twelve mouse-move events, ONE undo entry, back to not being placed at all.
+    undo(f);
+    CHECK(f.model() == before);
+    CHECK_FALSE(f.document().can_undo());
+    CHECK_FALSE(module_in(f.model(), "station", "queue")->has_position);
+}
+
+TEST_CASE("two drags of one module are two undo entries", "[node]") {
+    Fixture f;
+    const QPoint from = f.pixel_of("queue");
+    drag(f.diagram()->viewport(), from, from + QPoint(40, 0), 6);
+    pump();
+    const QPoint second = f.pixel_of("queue");
+    drag(f.diagram()->viewport(), second, second + QPoint(0, 40), 6);
+    pump();
+    // Two deliberate drags a user made are two edits. `run_coalescing` collapses what is inside
+    // ONE gesture and nothing across two, because only the view knows where a gesture began.
+    undo(f);
+    CHECK(f.document().can_undo());
+    undo(f);
+    CHECK_FALSE(f.document().can_undo());
+}
+
+TEST_CASE("the band guides are drawn only while the diagram is the computed arrangement",
+          "[node]") {
+    Fixture f;
+    // Nothing placed: the layout says so, and the view's guides describe what is on screen.
+    CHECK(f.diagram()->layout().placed == 0);
+    const QPoint from = f.pixel_of("queue");
+    drag(f.diagram()->viewport(), from, from + QPoint(40, 40), 6);
+    pump();
+    CHECK(f.diagram()->layout().placed == 1);
+    CHECK(f.diagram()->layout().unplaced == f.diagram()->layout().modules.size() - 1);
+    paint_once(f.diagram()->viewport());  // and it still paints, with no guides
+}
+
+TEST_CASE("Arrange automatically replaces the positions and says what it did", "[node]") {
+    Fixture f;
+    const QPoint from = f.pixel_of("queue");
+    drag(f.diagram()->viewport(), from, from + QPoint(300, 200), 8);
+    pump();
+    REQUIRE(f.diagram()->layout().placed == 1);
+
+    f.node()->action_arrange()->trigger();
+    pump();
+    const std::size_t count = f.diagram()->layout().modules.size();
+    CHECK(f.diagram()->layout().placed == count);
+    CHECK(f.node()->status_text().contains(QStringLiteral("Arranged")));
+    // It says what takes it back, and the undo really does.
+    CHECK(f.node()->status_text().contains(QStringLiteral("Undo")));
+    undo(f);
+    pump();
+    CHECK(f.diagram()->layout().placed == 1);
+    const model::Module* q = module_in(f.model(), "station", "queue");
+    REQUIRE(q != nullptr);
+    CHECK(q->has_position);
+
+    // Asked again when there is nothing to do, it says so rather than leaving an undo entry.
+    f.node()->action_arrange()->trigger();
+    pump();
+    f.node()->action_arrange()->trigger();
+    pump();
+    CHECK(f.node()->status_text().contains(QStringLiteral("already")));
 }

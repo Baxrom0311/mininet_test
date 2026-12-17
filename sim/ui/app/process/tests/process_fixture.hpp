@@ -158,15 +158,24 @@ inline void double_click(QWidget* w, QPoint at) {
 }
 
 // A drag: press, a run of moves, release. `steps` is how many mouse-move events it emits.
+//
+// `mods` are the modifiers held AT THE PRESS, because that is where the view decides what the
+// gesture is: a plain drag of a state moves it, and Shift held draws a transition.
 inline void drag(QWidget* w, QPoint from, QPoint to, int steps = 8,
-                 Qt::MouseButton button = Qt::LeftButton) {
-    press(w, from, Qt::NoModifier, button);
+                 Qt::MouseButton button = Qt::LeftButton,
+                 Qt::KeyboardModifiers mods = Qt::NoModifier) {
+    press(w, from, mods, button);
     for (int i = 1; i <= steps; ++i) {
         const QPoint at(from.x() + (to.x() - from.x()) * i / steps,
                         from.y() + (to.y() - from.y()) * i / steps);
         move_to(w, at, button);
     }
     release(w, to, button);
+}
+
+// The drag that draws a transition, spelled out so a test says which gesture it is making.
+inline void connect_drag(QWidget* w, QPoint from, QPoint to, int steps = 8) {
+    drag(w, from, to, steps, Qt::LeftButton, Qt::ShiftModifier);
 }
 
 inline void wheel(QWidget* w, QPoint at, int notches, Qt::KeyboardModifiers mods) {

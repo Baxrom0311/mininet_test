@@ -10,7 +10,16 @@
 namespace netlab::model {
 
 inline constexpr std::uint16_t kFormatMajor = 1;
-inline constexpr std::uint16_t kFormatMinor = 0;
+// Raised to 1 when a module learnt to carry the position the node editor draws it at. Fields are
+// only ever appended, so a minor is forward-readable in both directions: this build opens a
+// minor-0 document (its modules simply carry no position) and an older build opens one of ours
+// (it does not see the two coordinates). The writer always stamps the CURRENT minor, which is
+// what "read the old, write the new" means here - see sim/docs/model-authoring.md 4a.
+inline constexpr std::uint16_t kFormatMinor = 1;
+// The first minor in which `Module::has_position` means anything. A document that declares a
+// minor below this and carries a placed module is REFUSED by the loader rather than patched: the
+// version and the fields have to agree, which is the rule `kFsmEncodingVersion` lives by.
+inline constexpr std::uint16_t kModulePositionMinor = 1;
 
 // Hard limits enforced by validator/loader (hostile-input protection).
 inline constexpr int kMaxValueDepth = 32;
@@ -85,6 +94,22 @@ struct Module {
     ModuleKind kind = ModuleKind::Processor;
     std::string process_model;  // required for Processor, optional for Queue/Generator, else empty
     std::vector<NamedValue> attrs;
+    // WHERE THE EDITOR DRAWS IT: the CENTRE of the module's box, in layout units, which are
+    // pixels at 1:1 zoom - the same unit and the same convention as `Node::x`/`Node::y`. The
+    // validator asks only that they are finite, exactly as it does of a node's.
+    //
+    // `has_position` is false on a module nobody has placed, and that is a state with a meaning
+    // rather than a missing value: `ui::layout_of_node_model` places such a module itself. So a
+    // module added to a node model somebody arranged by hand is placed by the layout engine
+    // while its neighbours keep the positions they were given - which is the whole reason the
+    // flag is per module (sim/docs/model-authoring.md 4a and open item 6).
+    //
+    // THESE THREE ARE AT THE END, as `process::StateDef`'s code blocks are, because models are
+    // built here with positional aggregate initialisation and a field in the middle would
+    // silently shift `attrs` into something else.
+    double x = 0.0;
+    double y = 0.0;
+    bool has_position = false;
     bool operator==(const Module&) const = default;
 };
 

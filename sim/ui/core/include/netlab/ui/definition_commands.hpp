@@ -20,7 +20,7 @@
 //
 // WHAT A DELETE DOES WHEN SOMETHING STILL USES IT: it refuses, with `EditError::InUse`, and
 // `blocked_by()` names the first thing that refers to it. The reasoning is in
-// `sim/docs/ui-core.md` 2.1.2; the short form is that this layer cascades a delete only INSIDE
+// `sim/docs/ui-core.md` 2.1.4; the short form is that this layer cascades a delete only INSIDE
 // the editor the user is looking at. A process model is named by modules of node models, a node
 // model by nodes on the project canvas, a packet format by other formats and by process models -
 // all of them in editors the user does not have open. Clearing a module's `process_model` is not

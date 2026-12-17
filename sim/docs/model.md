@@ -89,13 +89,24 @@ Two levels, both in the file:
   from the identifier *before* verification, since a new major may change the layout). A major bump is
   required for removing/reordering/retyping a field, changing semantics of an existing field, or
   tightening validation so previously valid files break.
-* **Minor** (`format_minor`, currently 0) — backwards-compatible additions only: new table fields
+* **Minor** (`format_minor`, currently **1**) — backwards-compatible additions only: new table fields
   appended at the end of a table, new enum values appended, new tables. FlatBuffers ignores unknown
   fields, so an older reader of a newer minor loads what it understands. Consequences, by design:
   - unknown fields are dropped when such a file is re-written (the writer always emits the *current*
     minor); use a same-or-newer tool to edit newer files;
   - a new enum value an old reader does not know is rejected with a path (`...kind: unknown enum value`),
     never silently remapped.
+
+**What minor 1 added (2026-12-17):** `Module.x`, `Module.y` and `Module.has_position` — where a
+module is drawn, the centre of its box in layout units. `sim/docs/model-authoring.md` 4a is the
+decision and `sim/docs/ui-node.md` 3 is what the editor does with it. A module of a minor-0 file
+simply has no position, which is the correct reading of an absent scalar here. The *other*
+direction cannot be read that way, and so is **refused rather than patched**: a file that declares
+a minor below 1 and carries `has_position: true` on some module is `UnsupportedVersion` with the
+path of the field, from the loader and from the JSON decoder alike. FlatBuffers cannot tell an
+absent scalar from one written at its default, so "the version and the fields must agree" is only
+checkable in that direction — and it is the direction that catches a hand-edited or
+wrongly-generated file. `kModulePositionMinor` in `model.hpp` is the constant.
 
 Extension points that need no version bump: `Model.extensions`, `ProcessModel.extensions` and the
 opaque `ProcessModel.state_table` / module `attrs` value trees.

@@ -102,7 +102,8 @@ EditError DeleteProcessModel::apply(Model& m) {
             if (mod.process_model != name_) continue;
             ++references_;
             if (blocked_by_.empty()) {
-                blocked_by_ = "the module " + quoted(mod.name) + " of node model " + quoted(nm.name);
+                blocked_by_ =
+                    "the module " + quoted(mod.name) + " of node model " + quoted(nm.name);
             }
         }
     }
@@ -115,9 +116,8 @@ EditError DeleteProcessModel::apply(Model& m) {
 }
 
 void DeleteProcessModel::revert(Model& m) {
-    m.process_models.insert(m.process_models.begin() + static_cast<std::ptrdiff_t>(
-                                                           std::min(index_, m.process_models.size())),
-                            removed_);
+    const auto at = static_cast<std::ptrdiff_t>(std::min(index_, m.process_models.size()));
+    m.process_models.insert(m.process_models.begin() + at, removed_);
 }
 
 std::size_t DeleteProcessModel::footprint() const {
@@ -223,9 +223,8 @@ EditError DeleteNodeModel::apply(Model& m) {
 }
 
 void DeleteNodeModel::revert(Model& m) {
-    m.node_models.insert(
-        m.node_models.begin() + static_cast<std::ptrdiff_t>(std::min(index_, m.node_models.size())),
-        removed_);
+    const auto at = static_cast<std::ptrdiff_t>(std::min(index_, m.node_models.size()));
+    m.node_models.insert(m.node_models.begin() + at, removed_);
 }
 
 // --- RenameNodeModel ----------------------------------------------------------------------
@@ -325,9 +324,8 @@ EditError DeletePacketFormat::apply(Model& m) {
 }
 
 void DeletePacketFormat::revert(Model& m) {
-    m.packet_formats.insert(m.packet_formats.begin() +
-                                static_cast<std::ptrdiff_t>(std::min(index_, m.packet_formats.size())),
-                            removed_);
+    const auto at = static_cast<std::ptrdiff_t>(std::min(index_, m.packet_formats.size()));
+    m.packet_formats.insert(m.packet_formats.begin() + at, removed_);
 }
 
 // --- RenamePacketFormat -------------------------------------------------------------------
@@ -348,7 +346,8 @@ EditError RenamePacketFormat::apply(Model& m) {
     for (std::size_t i = 0; i < m.packet_formats.size(); ++i) {
         std::vector<model::PacketField>& fields = m.packet_formats[i].fields;
         for (std::size_t j = 0; j < fields.size(); ++j) {
-            if (fields[j].type != model::FieldType::Packet || fields[j].format_ref != from_) continue;
+            if (fields[j].type != model::FieldType::Packet) continue;
+            if (fields[j].format_ref != from_) continue;
             fields[j].format_ref = to_;
             field_refs_.push_back(FieldRef{i, j});
         }
