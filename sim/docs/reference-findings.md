@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 174
+    open findings: 173
 
 ## Settled by a reading, and NOT a finding
 
@@ -2155,7 +2155,16 @@ should not spend it again.
 ### K1 — ICI formats declare a per-attribute default value; ours initialises every attribute to zero
 
 - **Module:** process
-- **Status:** open, VERIFIED -- a LIVE defect, not a fidelity gap
+- **Status:** closed 2026-12-18, VERIFIED -- `FieldDef` carries the default the reference's format
+  file declares, and every module that declares one of these ICIs declares it. The regression test
+  is `sim/modules/ip/tests/test_forwarding.cpp` `[k1]`: an ICI with only the five attributes the
+  reference's TCP sets now reads TTL 32 and out_intf_index -50, and reads 0 and 0 without the fix.
+  `netlab_format_agreement_tests` folds the default into the signature it compares, which
+  immediately found a **second instance of the same defect** -- `apps` declared `tpal_req`,
+  `tpal_ind` and `tpal_serv_reg` without defaults, so in an apps-first network every `tpal_req`
+  carried an AAL Type of 0 instead of 5. `udp`'s module-local `default_table()` is gone, and
+  `sim/tools/opnet/ici_default_check.py` checks all seven declarations against the reference files
+  in both directions.
 - **Reference:** `ip/inet_encap_req.ic.m`, `ip/ip_encap_req_v4.ic.m`, `ip/ip_mac_req.ic.m`, `tcp/tcp_command_v3.ic.m`, `ip/ip_qos_info.ic.m` (all readable with `strings -n 1`); `ip/ip_encap_v4.pr.c:471`, `:508-509`
 - **Ours:** `sim/modules/packet/include/netlab/packet/format.hpp:17-33`; `src/record.cpp:7-12`; `sim/modules/ip/src/formats.cpp:89`; `sim/modules/tcp/src/conn.cpp:1415-1427`; `sim/modules/ip/src/encap.cpp:221-261`
 - **What differs:** **The reference's `.ic.m` and `.pk.m` files are readable as text** -- each ICI

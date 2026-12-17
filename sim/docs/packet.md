@@ -30,5 +30,33 @@ Depends only on `core` (SimTime). Behaviour requirements only were taken from th
   `sim/modules/validate/tests/test_format_agreement.cpp`, which holds every module's declarations
   of a shared name to the same rule and pins the ones still disagreeing.
 
+- **Declared defaults.** A `FieldDef` carries `std::optional<FieldDefault> initial` — the value the
+  field holds before anything writes it — and `Record`'s constructor uses it. This mirrors the
+  reference, whose format files declare one per attribute or field: read one with
+  `strings -n 1 ip/ip_encap_req_v4.ic.m` and each record comes out as
+  `@@@<name>@<type>@<default>@<flag>@`, that file declaring `TTL@integer@32` and
+  `out_intf_index@integer@-50`.
+
+  Added 2026-12-18, closing finding K1. Before it, every field started at the kind's zero. A
+  higher layer that sets only the attributes it cares about and leaves the rest to the format —
+  which is what the reference's own TCP does, setting five of thirteen — therefore handed `ip` a
+  TTL of 0 and an `out_intf_index` of 0; the first passes `ip_encap`'s own range test and goes on
+  the wire, and the second is not `kIfaceInvalid`, so **every TCP datagram in the simulator was
+  pinned to interface 0 with no route lookup**. `udp` had worked around it with a module-local
+  default table applied at ICI-create time, which is now deleted.
+
+  `FieldDefault` is deliberately narrower than `Value`: no nested packet and no byte string,
+  because the reference declares only integer, real, string and `OPC_NIL` defaults, and because
+  `Value` would make `format.hpp` depend on `Packet`. `Format::make` refuses a default whose
+  alternative does not match the field's kind, and the default is part of the signature
+  `test_format_agreement.cpp` compares, so two modules declaring one shared ICI must agree about
+  its defaults as well as its fields.
+
+  One thing this does **not** express: an *empty* declared default in a reference format file is a
+  third state — the attribute exists but has no value until written, and `op_ici_attr_get` fails
+  for it, which is how `ip_encap_v4` tells "the higher layer named no multicast major port" from a
+  port it did name. That needs a per-field written flag and is finding K2, which is also what K3
+  (`op_pk_nfd_is_set` as a flag rather than a test against zero) needs.
+
 ## Benchmark
 `netlab_packet_bench` (Release, sanitizers off, Apple clang, arm64): default allocator 72.7 ns/packet, pool 54.9 ns/packet (1.32x). Fields are held in a pmr vector so the body, control block and values all come from the pool; individual String/Bytes values still use the heap.

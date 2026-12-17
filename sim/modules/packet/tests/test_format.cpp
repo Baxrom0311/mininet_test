@@ -75,7 +75,7 @@ TEST_CASE("zero-width integer fields are pseudo fields") {
 TEST_CASE("a real field may be narrower than 64 bits, and then the format is not serializable") {
     // The reference library's BGP OPEN carries its hold time as a 16-bit floating-point field:
     // it occupies 16 bits of the packet and holds a real number (sim/docs/spec-bgp.md 7.3).
-    auto f = Format::make({"narrow_real", {FieldDef::uint_("a", 8), FieldDef{"hold", FieldKind::Double, 16}}});
+    auto f = Format::make({"narrow_real", {FieldDef::uint_("a", 8), FieldDef{"hold", FieldKind::Double, 16, {}}}});
     REQUIRE(f);
     CHECK_FALSE((*f)->serializable());
     REQUIRE((*f)->fixed_bits());
@@ -92,12 +92,12 @@ TEST_CASE("a real field may be narrower than 64 bits, and then the format is not
     REQUIRE(wide);
     CHECK((*wide)->serializable());
     CHECK(*(*wide)->fixed_bits() == 64);
-    auto zero = Format::make({"zero_real", {FieldDef{"d", FieldKind::Double, 0}}});
+    auto zero = Format::make({"zero_real", {FieldDef{"d", FieldKind::Double, 0, {}}}});
     REQUIRE(zero);
     CHECK(*(*zero)->fixed_bits() == 64);
     CHECK((*zero)->serializable());
     // Above 64 is still refused.
-    CHECK(Format::make({"x", {FieldDef{"d", FieldKind::Double, 65}}}).error().code == Errc::invalid_format);
+    CHECK(Format::make({"x", {FieldDef{"d", FieldKind::Double, 65, {}}}}).error().code == Errc::invalid_format);
 }
 
 // add_shared: the registration a module uses for a format that a peer module of the same stack
@@ -186,4 +186,47 @@ TEST_CASE("add_shared accepts an identical declaration and refuses a different o
         REQUIRE_FALSE(r);
         CHECK(r.error().code == Errc::duplicate_format);
     }
+}
+
+// ---- declared field defaults (finding K1) ------------------------------------------------------
+//
+// The reference's format files declare a default per field -- `strings -n 1
+// ip/ip_encap_req_v4.ic.m` renders each attribute as `@@@<name>@<type>@<default>@<flag>@`, and that
+// file says `TTL@integer@32` and `out_intf_index@integer@-50`. Until 2026-12-18 FieldDef could not
+// express one and every field started at the kind's zero.
+
+TEST_CASE("a field starts at its declared default", "[format][default]") {
+    auto f = Format::make({"defaults",
+                           {FieldDef::int_("ttl", 0, 32), FieldDef::int_("out_intf", 0, -50),
+                            FieldDef::uint_("u", 16, 7u), FieldDef::real("r", 2.5),
+                            FieldDef::string("s", 0, std::string("x")), FieldDef::int_("plain", 0)}});
+    REQUIRE(f);
+    Record r{*f};
+    CHECK(r.get_int("ttl").value() == 32);
+    CHECK(r.get_int("out_intf").value() == -50);
+    CHECK(r.get_uint("u").value() == 7u);
+    CHECK(r.get_double("r").value() == 2.5);
+    CHECK(r.get_string("s").value() == "x");
+    // A field with no declared default still reads as the kind's zero, which is what an
+    // undefaulted reference field reads as.
+    CHECK(r.get_int("plain").value() == 0);
+}
+
+TEST_CASE("a declared default is still overwritten by a write", "[format][default]") {
+    auto f = Format::make({"d2", {FieldDef::int_("ttl", 0, 32)}});
+    REQUIRE(f);
+    Record r{*f};
+    REQUIRE(r.set_int("ttl", 1));
+    CHECK(r.get_int("ttl").value() == 1);
+    // and a fresh record is back at the default, i.e. the default lives in the format
+    Record fresh{*f};
+    CHECK(fresh.get_int("ttl").value() == 32);
+}
+
+TEST_CASE("a default of the wrong kind is refused", "[format][default]") {
+    FieldDef d{"x", FieldKind::Int, 0, {}};
+    d.initial = FieldDefault{std::in_place_index<0>, std::uint64_t{5}};  // UInt default on an Int field
+    auto f = Format::make({"bad", {d}});
+    REQUIRE_FALSE(f);
+    CHECK(f.error().code == Errc::invalid_format);
 }

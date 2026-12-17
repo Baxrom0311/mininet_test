@@ -80,22 +80,35 @@ void register_tcp_formats(process::Network& net) {
     //
     // Until 2026-12-17 this module declared six fields with 32-bit unsigned addresses instead,
     // plus a `protocol` field the reference does not have and nothing here ever wrote.
+    // The third argument of each int_ is the default ip/inet_encap_req.ic.m declares for that
+    // attribute (`strings -n 1` renders one record per attribute as
+    // `@@@<name>@<type>@<default>@<flag>@`). Until 2026-12-18 none was declared, every attribute
+    // started at zero, and because TcpConn::send_segment below sets only the five attributes the
+    // reference's TCP sets, ip read TTL == 0 and out_intf_index == 0 and forced every segment out
+    // of interface 0 with no route lookup (finding K1).
+    //
+    // `dest_addr` and `multicast_major_port` carry an EMPTY default there, which means "no value
+    // until written" (finding K2); they keep the kind's zero here. `src_addr` is declared
+    // OPC_NIL, which for the string we carry it in is the empty string, already the kind's zero.
     add_shared_format(net, FormatDef{std::string(kEncapReqIci),
-                                     {FieldDef::int_("connection_class", 0), FieldDef::string("dest_addr"),
-                                      FieldDef::int_("multicast_major_port", 0), FieldDef::int_("Type of Service", 0),
+                                     {FieldDef::int_("connection_class", 0, 0), FieldDef::string("dest_addr"),
+                                      FieldDef::int_("multicast_major_port", 0), FieldDef::int_("Type of Service", 0, 0),
                                       FieldDef::string("src_addr"), FieldDef::int_("RSVP Packet Route Info", 64),
-                                      FieldDef::int_("multicast_minor_port", 0), FieldDef::int_("TTL", 0),
-                                      FieldDef::int_("ECN", 0), FieldDef::int_("out_intf_index", 0),
-                                      FieldDef::int_("version", 0), FieldDef::int_("src_mac_addr", 64),
-                                      FieldDef::int_("vrf_index", 0)}});
+                                      FieldDef::int_("multicast_minor_port", 0, 0), FieldDef::int_("TTL", 0, 32),
+                                      FieldDef::int_("ECN", 0, 0), FieldDef::int_("out_intf_index", 0, -50),
+                                      FieldDef::int_("version", 0, 6), FieldDef::int_("src_mac_addr", 64, -1),
+                                      FieldDef::int_("vrf_index", 0, -1)}});
+    // ip/inet_encap_ind.ic.m: the two interface attributes and the two ports carry an empty
+    // default (finding K2); the rest are declared here.
     add_shared_format(net, FormatDef{std::string(kEncapIndIci),
                                      {FieldDef::string("src_addr"), FieldDef::string("interface_received"),
                                       FieldDef::int_("iface_mtu", 0), FieldDef::real("iface_reliability"),
                                       FieldDef::real("iface_load"), FieldDef::real("iface_speed"),
-                                      FieldDef::int_("Type of Service", 0), FieldDef::int_("major_port_received", 0),
+                                      FieldDef::int_("Type of Service", 0, 0), FieldDef::int_("major_port_received", 0),
                                       FieldDef::int_("minor_port_received", 0),
-                                      FieldDef::int_("congestion_experienced", 0), FieldDef::string("dest_addr"),
-                                      FieldDef::int_("incoming_intf_index", 0), FieldDef::int_("vrf_index", 0)}});
+                                      FieldDef::int_("congestion_experienced", 0, 0), FieldDef::string("dest_addr"),
+                                      FieldDef::int_("incoming_intf_index", 0, -50),
+                                      FieldDef::int_("vrf_index", 0, -1)}});
 }
 
 std::uint32_t segment_header_bytes(const SegFields& f) {

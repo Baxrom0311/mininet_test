@@ -29,4 +29,12 @@ inline Value default_value(FieldKind k) {
     return Value{};
 }
 
+// The value a field starts at: its declared default when the format declares one, else the kind's
+// zero. FieldDefault's alternatives are the first four of Value's in the same order, so the
+// conversion is a visit that preserves the alternative index.
+inline Value initial_value(const FieldDef& f) {
+    if (!f.initial) return default_value(f.kind);
+    return std::visit([](const auto& x) { return Value{x}; }, *f.initial);
+}
+
 }  // namespace netlab::packet

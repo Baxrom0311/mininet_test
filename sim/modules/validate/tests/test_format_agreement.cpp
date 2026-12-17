@@ -42,6 +42,8 @@
 #include "netlab/udp/formats.hpp"
 #include "netlab/wireless/frames.hpp"
 
+#include <type_traits>
+
 using namespace netlab;
 
 namespace {
@@ -58,16 +60,32 @@ const char* kind_name(packet::FieldKind k) {
     return "?";
 }
 
-// Everything that makes two formats of the same name the same format: the fields, their kinds and
-// widths, in order. Order counts -- two formats listing the same fields in a different order pack
-// to different bytes.
+// Everything that makes two formats of the same name the same format: the fields, their kinds,
+// widths and declared defaults, in order. Order counts -- two formats listing the same fields in a
+// different order pack to different bytes.
+//
+// The default joined the signature on 2026-12-18 with finding K1. Three modules declare the encap
+// ICIs, and before that day the defaults lived in one of them as a hand-written table applied at
+// create time; a module that declared the format and forgot the table sent datagrams with a TTL of
+// zero. A default is now part of what the format IS, so a disagreement about one is a disagreement
+// about the format, and this test is what says so.
+std::string default_text(const packet::FieldDef& fd) {
+    if (!fd.initial) return "-";
+    return std::visit(
+        []<class T>(const T& v) -> std::string {
+            if constexpr (std::is_same_v<T, std::string>) return '"' + v + '"';
+            else return std::to_string(v);
+        },
+        *fd.initial);
+}
+
 std::string signature(const packet::Format& f) {
     std::string s;
     for (const auto& fd : f.fields()) {
         s += fd.name;
         s += ':';
         s += kind_name(fd.kind);
-        s += '(' + std::to_string(fd.bits) + ") ";
+        s += '(' + std::to_string(fd.bits) + ")=" + default_text(fd) + " ";
     }
     return s;
 }

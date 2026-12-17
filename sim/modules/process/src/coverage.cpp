@@ -160,7 +160,10 @@ const std::vector<KpCoverageRow> kRows = {
     {"strm", "op_strm_max_index_in", I, true, 4, "-1 when nothing is connected"},
     {"strm", "op_strm_max_index_out", I, true, 4, "-1 when nothing is connected"},
     // ici
-    {"ici", "op_ici_create", I, true, 594, ""},
+    {"ici", "op_ici_create", I, true, 594,
+     "Each attribute starts at the default its format declares, as the reference's .ic.m "
+     "does. True only since 2026-12-18 (finding K1); before that every attribute started "
+     "at zero."},
     {"ici", "op_ici_destroy", I, true, 653, ""},
     {"ici", "op_ici_install", I, true, 941, "stays installed for every later interrupt until replaced"},
     {"ici", "op_ici_attr_set", I, true, 2099, ""},

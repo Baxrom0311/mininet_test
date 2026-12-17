@@ -8,7 +8,7 @@ Record::Record(std::shared_ptr<const Format> fmt, std::pmr::memory_resource* res
     : fmt_(std::move(fmt)), values_(res) {
     if (!fmt_) return;
     values_.reserve(fmt_->fields().size());
-    for (const auto& f : fmt_->fields()) values_.push_back(default_value(f.kind));
+    for (const auto& f : fmt_->fields()) values_.push_back(initial_value(f));
 }
 
 Result<std::size_t> Record::locate(std::string_view f, FieldKind want) const {

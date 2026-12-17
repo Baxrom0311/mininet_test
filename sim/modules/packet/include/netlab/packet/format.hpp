@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "netlab/packet/error.hpp"
@@ -13,6 +14,12 @@ namespace netlab::packet {
 
 // Order matches the alternative order of Value (value.hpp).
 enum class FieldKind : unsigned { UInt = 0, Int = 1, Double = 2, String = 3, Bytes = 4, Packet = 5 };
+
+// The value a field starts at, as the reference's format files declare it. Deliberately narrower
+// than Value: it carries no nested packet and no byte string, because the reference declares only
+// integer, real, string and OPC_NIL defaults, and because Value would make this header depend on
+// Packet. Alternative order matches the first four of FieldKind.
+using FieldDefault = std::variant<std::uint64_t, std::int64_t, double, std::string>;
 
 struct FieldDef {
     std::string name;
@@ -25,12 +32,42 @@ struct FieldDef {
     // (size follows the nested packet; not serializable).
     unsigned bits = 0;
 
-    static FieldDef uint_(std::string n, unsigned bits) { return {std::move(n), FieldKind::UInt, bits}; }
-    static FieldDef int_(std::string n, unsigned bits) { return {std::move(n), FieldKind::Int, bits}; }
-    static FieldDef real(std::string n) { return {std::move(n), FieldKind::Double, 64}; }
-    static FieldDef string(std::string n, unsigned bits = 0) { return {std::move(n), FieldKind::String, bits}; }
-    static FieldDef bytes(std::string n, unsigned bits = 0) { return {std::move(n), FieldKind::Bytes, bits}; }
-    static FieldDef packet(std::string n) { return {std::move(n), FieldKind::Packet, 0}; }
+    // The value the field holds before anything writes it. The reference's format files declare
+    // one per attribute or field -- `strings -n 1 ip/ip_encap_req_v4.ic.m` renders them as
+    // `@@@<name>@<type>@<default>@<flag>@`, and that file declares `TTL@integer@32` and
+    // `out_intf_index@integer@-50`. Until 2026-12-18 this slot did not exist, every attribute
+    // started at the kind's zero, and because tcp/src/conn.cpp sets only the five attributes the
+    // reference's TCP sets, every TCP datagram was sent with a TTL of zero and forced out of
+    // interface 0 with no route lookup (finding K1).
+    //
+    // Empty means "this format declares no default", which is still the kind's zero. An *empty*
+    // declared default in the reference file is a third state -- the attribute exists but has no
+    // value until written, and the get fails -- that this slot cannot express; that is finding K2,
+    // and it needs a per-field written flag, which is also what K3 needs.
+    std::optional<FieldDefault> initial;
+
+    static FieldDef uint_(std::string n, unsigned bits, std::optional<std::uint64_t> init = {}) {
+        FieldDef d{std::move(n), FieldKind::UInt, bits, {}};
+        if (init) d.initial = FieldDefault{std::in_place_index<0>, *init};
+        return d;
+    }
+    static FieldDef int_(std::string n, unsigned bits, std::optional<std::int64_t> init = {}) {
+        FieldDef d{std::move(n), FieldKind::Int, bits, {}};
+        if (init) d.initial = FieldDefault{std::in_place_index<1>, *init};
+        return d;
+    }
+    static FieldDef real(std::string n, std::optional<double> init = {}) {
+        FieldDef d{std::move(n), FieldKind::Double, 64, {}};
+        if (init) d.initial = FieldDefault{std::in_place_index<2>, *init};
+        return d;
+    }
+    static FieldDef string(std::string n, unsigned bits = 0, std::optional<std::string> init = {}) {
+        FieldDef d{std::move(n), FieldKind::String, bits, {}};
+        if (init) d.initial = FieldDefault{std::in_place_index<3>, std::move(*init)};
+        return d;
+    }
+    static FieldDef bytes(std::string n, unsigned bits = 0) { return {std::move(n), FieldKind::Bytes, bits, {}}; }
+    static FieldDef packet(std::string n) { return {std::move(n), FieldKind::Packet, 0, {}}; }
 };
 
 // Plain value type: a format definition before validation. Usable by other modules as data.
