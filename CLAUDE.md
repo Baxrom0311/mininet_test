@@ -18,15 +18,19 @@ moved off `main` on 2026-12-12. Do not re-add it here.
 | `sim/CONTRACT.md` | the rules this project is held to — read it first, it is binding |
 | `sim/HANDOFF.md` | where the project is, what each wave produced, what is open |
 | `sim/docs/<module>.md` | one document per module, including every known deviation from the reference |
+| `sim/docs/node-models.md` | how the reference's 404 node models are read, and the device census |
 | `sim/docs/validation.md` | how a claim of 1:1 fidelity is measured, and every case's result |
 
 ## The rules that are not negotiable
 
-- **Clean room.** No code, header, model file or documentation text of the commercial product may
-  be copied into this repository, and no symbol of its API may appear here. Behaviour learnt from
-  *observing* the real installation is how this project is built and is wanted; text and code are
-  not. Tooling that drives the reference lives outside the repo, under `~/netlab-oracles/`.
-  `sim/tools/opnet/cleanroom_scan.py` checks this.
+- **The reference's source may be used (changed 2026-12-18).** The clean-room rule that stood here
+  is lifted: the owner states Riverbed/OPNET has permitted this project to use OPNET Modeler's
+  code. Read it without restriction, copy it in, adapt it. Two conditions, both in
+  `sim/CONTRACT.md`: **mark the provenance** of anything taken from it, and remember that the
+  reference's C is written against the reference's kernel, so it is the authority on *what* the
+  model does, not code to paste. `sim/tools/opnet/cleanroom_scan.py` is now an inventory of what
+  overlaps, not a gate that must report zero. The third-party copyleft rule is untouched: Riverbed
+  can permit Riverbed's code and nothing else.
 - **Third party.** Never copy from ns-3, OMNeT++, INET, FRR or Linux — they are copyleft. Permissive
   (BSD/ISC/Apache) code only as an isolated `sim/third_party/<name>/`. RFC facts and published test
   vectors are free. Running another simulator as an oracle is encouraged.
