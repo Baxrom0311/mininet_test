@@ -15,8 +15,16 @@ exercises was invisible. Most of this register is that kind.
 
 ## How to read the status field
 
-**VERIFIED** means both cited sides were read by hand, by the person recording the entry, after the
-reading that produced it. Everything else is one reading's claim. The distinction is not
+Three states, and the test enforces that every entry names one of them.
+
+- **VERIFIED** -- both cited sides were read by hand, by the person recording the entry, after the
+  reading that produced it.
+- **PLAUSIBLE** -- the reference side was read and confirmed, but the conclusion rests on an
+  inference the reader states explicitly. Different from unverified: somebody looked, and said
+  where the reasoning stops.
+- **unverified** -- one reading's claim, not re-read.
+
+Everything that is not VERIFIED is one reading's claim. The distinction is not
 bureaucratic: on 2026-12-18 two claims of this project's own, written with the same confidence as
 the rest, were wrong -- `atm.md` fact F12 and `spec-ethernet-arp.md` section 2. **Verify an entry
 before acting on it.** Verifying one costs minutes; acting on a wrong one costs a wave.
@@ -39,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 42
+    open findings: 161
 
 ## The findings
 
@@ -154,7 +162,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 ### I1 — LLQ polices at a percentage read as bytes per second, and its bucket defaults to zero
 
 - **Module:** ip
-- **Status:** open, unverified -- highest impact in this register
+- **Status:** closed by #119, VERIFIED
 - **Reference:** `ip_qos_support.ex.c:3739-3764`
 - **Ours:** `sim/modules/ip/src/qos.cpp:300-312`, `include/netlab/ip/qos.hpp:92`, `src/config.cpp:491`
 - **What differs:** The reference converts the configured weight into a rate -- Relative `weight
@@ -162,6 +170,19 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
   none is configured. Ours treats the weight as a raw byte rate and leaves `burst_size` at 0.
 - **Observable:** A bucket of 0 admits nothing, so every LLQ packet is dropped once the interface
   passes the 0.8 congestion threshold. The low-latency queue is the one that must not drop.
+
+### I21 — the LLQ token bucket starts empty where the reference starts it full
+
+- **Module:** ip
+- **Status:** closed by #119, VERIFIED
+- **Reference:** `oms_qm.ex.c:1401-1409`
+- **Ours:** `sim/modules/ip/src/qos.cpp` in `configure()`
+- **What differs:** The reference fills the bucket when the queue's scheduler variables are created
+  -- `pq_vars->num_tokens = <burst size>`, with `last_update_time = 0.0`. Ours left `tokens` at 0.
+- **Observable:** A conforming class had its first packets dropped while the bucket filled, and a
+  class whose packets are larger than one refill interval was dropped indefinitely. Found by the
+  test written to close I1, not by the reading -- which is the argument for closing a finding with a
+  test rather than with an edit.
 
 ### I2 — a route whose next hop is not on a local network is rejected outright
 
@@ -458,6 +479,1811 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 - **Observable:** Identical results are reachable, but the per-node default has no counterpart
   here.
 
+### F1 — the FRAD reads its stream number where the reference dispatches on the packet's format
+
+- **Module:** framerelay
+- **Status:** open, VERIFIED
+- **Reference:** `frms_frad_mgr_v2.pr.c:2031`, `:2036`, `:2046-2086`, `:405-513`, `:570-603`
+- **Ours:** `sim/modules/framerelay/src/access.cpp:233-240`, `:252-262`, `:526`, `:553`; `src/builder.cpp:46`, `:86`
+- **What differs:** The reference calls `op_intrpt_strm()` once, only to pass it to `op_pk_get`,
+  and then decides what arrived by `op_pk_format`: `FRMSC_FR_FRAME_PKFMT` is a data frame,
+  `FRMSC_FR_ADMIN_PKFMT` an administrative one, anything else higher-layer data. The index is
+  never compared to a constant. Where an index IS used it is matched against values discovered at
+  run time -- `frms_frad_net_strm_info` walks link to transceiver to stream object and reads the
+  stream's own `src stream`/`dest stream` attributes. Ours tests `op_intrpt_strm() == 0` for the
+  higher layer and `strm - 1` for the port, and the builder bakes in the matching `+1`.
+- **Observable:** A FRAD wired the way `fr4_station_adv` is wired -- ports on streams 0..3,
+  application on 4 -- delivers every higher-layer packet into `handle_network(3)` and every port-0
+  frame into `handle_higher_layer`. **Neither side's constant is the reference's behaviour**, so
+  renumbering ours to match that one device would still break any FRAD wired differently. The
+  faithful change is to dispatch on the arriving packet's format, which we already name as
+  `fmt_name::kFrFrame`, and to resolve the port from a discovered stream-to-port map. This
+  supersedes the lead recorded in `node-models.md` section 4a, which proposed renumbering.
+
+### F3 — the FRAD's global Residual Error Rate divides by the wrong total, and disagrees with our own switch
+
+- **Module:** framerelay
+- **Status:** open, VERIFIED
+- **Reference:** `frms_support_v2.ex.c:189`, `frms_frad_conn_v2.pr.c:1070`, `:1466`
+- **Ours:** `sim/modules/framerelay/src/access.cpp:381-386`
+- **What differs:** The reference computes `1 - ((frames_sent - frames_dest)/frames_sent)`, that
+  is destroyed over sent, with a destroyed frame in the numerator and NOT in the denominator. Ours
+  divides by `sent + destroyed`. `FrSwitch::write_rer` (`fr_switch.cpp:211-214`) uses the
+  reference's formula, so the two halves of our own module disagree with each other.
+- **Observable:** The module's own published policing case -- 100 frames, 45 forwarded, 55
+  discarded -- gives the reference 55/45 = 1.2222 and gives us 55/100 = 0.55. The reference's
+  series is deliberately unbounded above 1 and its comment says so; ours is a fraction of offered
+  traffic. `framerelay.md` FR-D3 claims "this module's formula is the same", which is true of the
+  switch and false of the FRAD.
+
+### F2 — the switch's discard ladder measures a buffer that still holds the frame on the wire
+
+- **Module:** framerelay
+- **Status:** open, unverified
+- **Reference:** `frms_switch_v2.pr.m:18` at byte offsets 59019, 62687, 28733
+- **Ours:** `sim/modules/framerelay/src/fr_switch.cpp:373`, `:387`, `:254`, `:179-181`
+- **What differs:** The reference removes the head frame at the START of its transmission
+  (`op_subq_pk_remove(..., OPC_QPOS_HEAD)`) and then schedules the completion, so
+  `OPC_QSTAT_BITSIZE` never includes the frame being serialised. Ours peeks with
+  `op_subq_pk_access` in `start_service` and removes only in `handle_service_complete`.
+- **Observable:** On any backlogged port our occupancy is the reference's plus the head frame's
+  bits at every threshold comparison. On the module's own ladder case -- 10000-bit buffer,
+  1000-bit frames -- that is a constant 0.1-of-capacity upward bias: we cross both discard
+  thresholds one frame early and set DE by network action one frame early.
+
+### F4 — the FRAD polices at transmission start; we police on arrival from the higher layer
+
+- **Module:** framerelay
+- **Status:** open, unverified
+- **Reference:** `frms_frad_conn_v2.pr.c:819-849`, `:881`, `:959`, `:2641-2688`
+- **Ours:** `sim/modules/framerelay/src/access.cpp:358-370`, `:388-410`, `:474`
+- **What differs:** The reference encapsulates and only enqueues onto the PVC's own transmit list,
+  then tests `currently_transmitting` and runs the conformance test only when the port is free. A
+  frame on a busy port waits uncharged and is tested later. Ours charges the policer the moment
+  the higher layer hands the packet down.
+- **Observable:** Whenever the FRAD's port is backlogged a frame is charged to a different Tc
+  interval than there, by exactly its queueing delay -- reordering which frames conform, which are
+  DE-tagged and which are discarded, and changing `Bit Usage Counter` per interval. It also moves
+  where the loss appears: the reference can hold a frame in the queue and discard it later as non-
+  conforming, so it occupies queue space and delays the frames behind it, while ours never lets it
+  in.
+
+### F5 — receive-side throughput and utilization count the frame, not the decapsulated packet
+
+- **Module:** framerelay
+- **Status:** open, unverified
+- **Reference:** `frms_frad_conn_v2.pr.c:2376`, `:1588`, `:1694`, `:1704-1713`; contrast `:1390`, `:1545`
+- **Ours:** `sim/modules/framerelay/src/access.cpp:557`, `:593-608`, `:616`
+- **What differs:** On receive the reference passes the packet taken out of the `information`
+  field, so `pk_size` excludes the 72-bit frame overhead for `Throughput (bits)`, `(bits/sec)`,
+  the wave width and `Inbound Utilization`. On send it passes the frame, so Load and `Outbound
+  Utilization` DO include it. Ours uses `frame.size_bits()` for both directions.
+- **Observable:** Every receive-side bit statistic reads 72 bits per frame high -- 1.73 % on the
+  module's own IP-over-FR case, 3.4 % on a 262-octet frame -- and the receive-side square wave is
+  72/rate seconds too wide. The same excess reaches the global `Frame Relay.Throughput` series.
+
+### F6 — the switch's falling-edge congestion update runs only when another frame is already queued
+
+- **Module:** framerelay
+- **Status:** open, unverified
+- **Reference:** `frms_switch_v2.pr.m:18` at byte offsets 62799, 36382-36626, 59019, 64994
+- **Ours:** `sim/modules/framerelay/src/fr_switch.cpp:409`, `:293-314`
+- **What differs:** `frms_switch_subq_congestion_param_update` has exactly one call site in the
+  whole model: inside the `transmit` state's `if (op_subq_empty(...) == OPC_FALSE)` branch, after
+  the next frame is removed. It is not called in `tx_proceed` and not on the branch where the
+  queue empties and the port goes free. Ours calls it unconditionally at the end of
+  `handle_service_complete`.
+- **Observable:** Two differences in opposite directions. When a burst drains completely the
+  reference never re-evaluates, so the flag stays set over an empty buffer and the next frames get
+  FECN/BECN with no congestion; ours clears it immediately. And when the update does run the
+  reference sees the occupancy with the next frame already removed, so our falling-edge crossings
+  all happen one frame late.
+
+### F7 — Network Congestion Status carries a different quantity, not just a different sample count
+
+- **Module:** framerelay
+- **Status:** open, unverified
+- **Reference:** `frms_switch_v2.pr.m:18` at byte offsets 35638, 28733, 36626, 40488
+- **Ours:** `sim/modules/framerelay/src/fr_switch.cpp:194-207`, `:289`
+- **What differs:** Every reference write is the occupancy band of the ONE subqueue being
+  evaluated -- true in each congested band, false in the band below `enable_congestion_status`.
+  That false branch deliberately leaves the flag that drives FECN/BECN set, so the statistic and
+  the flag say different things on purpose. Ours writes the OR of the switch's latched flags, and
+  only on change.
+- **Observable:** A single-port switch rising to 0.75 of capacity and falling back to 0.6: the
+  reference writes 1 then 0 (still above the disable threshold, flag still set, FECN still
+  applied); we write 1 then nothing, and our bottom band reports true where the reference reports
+  false. FR-D5 records only the sample count and open item 13 only the per-switch scope.
+
+### F8 — the FRAD has one FIFO per port where the reference has one queue per PVC arbitrating for it
+
+- **Module:** framerelay
+- **Status:** open, unverified -- structure CONFIRMED, contended grant order PLAUSIBLE
+- **Reference:** `frms_frad_conn_v2.pr.c:819-849`, `:881`, `:1076-1115`, `:2641-2688`
+- **Ours:** `sim/modules/framerelay/src/access.cpp:474`, `:504-527`
+- **What differs:** Each reference connection process owns its own transmit list; the shared port
+  carries `currently_transmitting` and a registration list of processes that found it busy. On
+  completion the head of that list is granted the port, one frame per grant. Ours inserts into a
+  single per-port subqueue and serves strictly in frame arrival order.
+- **Observable:** On a FRAD port carrying two or more PVCs with simultaneous backlogs the
+  interleaving on the line differs, and so do per-PVC delay and arrival order at the far end.
+  Invisible to every test this module builds, because all of them are single-PVC-per-port.
+  Distinct from open item 7, which is about the switch.
+
+### F9 — our switch adds every arriving frame to the Residual Error Rate denominator; the reference's never does
+
+- **Module:** framerelay
+- **Status:** open, unverified
+- **Reference:** `frms_switch_v2.pr.m:18` (three `num_frames_destroyed` sites, no `num_frames_sent`); `frms_frad_conn_v2.pr.c:1466`
+- **Ours:** `sim/modules/framerelay/src/fr_switch.cpp:324`
+- **What differs:** `num_frames_sent` is incremented in exactly one place in the whole suite,
+  `frms_send_frame_to_network` in the FRAD. The switch only ever increments
+  `num_frames_destroyed`. Ours does `rer_sent_ += 1` for every frame the switch receives.
+- **Observable:** On a three-hop PVC with no loss the reference records one sent per frame and
+  ours records four, so any drop ratio we report is diluted by the hop count. FR-D3 covers the
+  accumulator being per module but not this extra counting. Because `FrSwitch::write_rer` already
+  uses the reference's formula, fixing this alone makes the switch's series correct.
+
+### F10 — FR-D9 stated the reference applies the shaping queue bound unconditionally; it does not
+
+- **Module:** framerelay
+- **Status:** closed by #120, VERIFIED
+- **Reference:** `frms_frad_conn_v2.pr.c:830`, `:832`, `:846`
+- **Ours:** `sim/modules/framerelay/src/access.cpp:358-365`; `sim/docs/framerelay.md` FR-D9
+- **What differs:** `frms_higher_layer_frame_enqueue` tests `fr_traffic_shaping ==
+  OPC_BOOLINT_ENABLED` and only then compares against `fr_traffic_shaping_queue_size`; the else
+  branch inserts unconditionally, so a non-shaping PVC's transmit list is unbounded. OUR CODE
+  ALREADY MATCHES. The document was wrong.
+- **Observable:** No observable difference except for a shaping PVC configured with queue size 0,
+  where the reference's `0 < 0` discards everything and our `> 0` guard means no bound. This also
+  settles the open half of open item 14 in our favour: the reference has no FRAD-side transmit
+  bound, so our unbounded port subqueue is faithful.
+### W1 — the response timeout is one slot time too long and a timeout does not arm the EIFS
+
+- **Module:** wireless
+- **Status:** open, unverified
+- **Reference:** `wlan_mac.pr.m` extracted x6908, x6981, x1206-1208
+- **Ours:** `sim/modules/wireless/src/mac.cpp:1311-1317`, `:1210-1213`, `:454-467`
+- **What differs:** The reference's wait-for-response timer is `eifs_time - difs_time` = `SIFS +
+  T_ACK(lowest mandatory rate)` = 314 us on 11b, the same for a CTS as for an ACK. Ours is `sifs +
+  slot_time + air_time(ACK)` = 334 us. On that timeout the reference also sets `wait_eifs_dur` and
+  `nav_duration = now`; ours sets neither -- `wait_eifs_` is assigned only in `note_bad_frame()`.
+- **Observable:** Every retry is placed 20 us later here. When an ACK fails after a recent good
+  reception the reference defers `rcv_idle + EIFS` (364 us) where we defer `rcv_idle + DIFS` (50
+  us). Not in the pure hidden-terminal case, where `rcv_idle_time` is stale on both sides.
+
+### W2 — the twelve traffic-volume statistics are impulses here and rectangles in the reference
+
+- **Module:** wireless
+- **Status:** open, unverified
+- **Reference:** `wlan_mac.pr.m` extracted x2764-2766, x3005-3007, x4185-4199
+- **Ours:** `sim/modules/wireless/src/mac.cpp:769-786`, `:788-805`
+- **What differs:** On transmit the reference writes the value now and the zero at `now +
+  size/rate`; on receive it writes the value in the PAST at `now - size/rate` and the zero now.
+  Ours writes both at the same instant.
+- **Observable:** The reference's sample pairs span the frame's air time, so a time-average
+  integrates `bits x air_time` where ours integrates zero. Timestamps differ by up to a whole
+  frame -- 956 us for a 1023-octet MSDU at 11 Mbit/s. Twelve local statistics.
+
+### W3 — Retransmission Attempts is written per MSDU, never on a drop, and misses the minus one
+
+- **Module:** wireless
+- **Status:** open, unverified
+- **Reference:** `wlan_mac.pr.m` extracted x5644-5645, x4845-4849
+- **Ours:** `sim/modules/wireless/src/mac.cpp:1234-1239`, `:1276-1307`, `:1190-1204`
+- **What differs:** Three differences: the reference writes `short + long - 1` when a retry limit
+  is reached ("the last retransmission actually didn't happen") and ours writes nothing on a drop;
+  the reference writes on every fragment's ACK and ours once per MSDU; our per-fragment path
+  resets only the short counter where the reference resets both.
+- **Observable:** With `Short Retry Limit` 7 a dropped MSDU contributes a 6.0 sample there and
+  nothing here. A four-fragment MSDU yields four samples there and one here. A long-retry count
+  surviving across fragments can trip the long limit on a fragment that never failed.
+
+### W4 — the RTS reserves the next fragment as well, which the reference never does
+
+- **Module:** wireless
+- **Status:** open, unverified
+- **Reference:** `wlan_mac.pr.m` extracted x3065-3066
+- **Ours:** `sim/modules/wireless/src/mac.cpp:1327-1331`, called at `:963`
+- **What differs:** The reference's RTS duration is exactly `T_CTS + T_ACK + T_data(first
+  fragment) + 3*SIFS`, whatever the fragment count. Ours calls `data_duration(more_frag, ...)`,
+  which adds another SIFS, the next fragment and another ACK.
+- **Observable:** At a 1024-octet threshold and 11 Mbit/s our RTS reserves about 1281 us more, so
+  every station hearing it sets its NAV 1.28 ms further out. The determinism suite's RTS/CTS-with-
+  fragmentation scenario exercises exactly this.
+
+### W5 — our ACK always carries duration 0; the reference's carries the remainder of the NAV
+
+- **Module:** wireless
+- **Status:** open, unverified
+- **Reference:** `wlan_mac.pr.m` extracted x2973-2977
+- **Ours:** `sim/modules/wireless/src/mac.cpp:911-927`
+- **What differs:** The reference derives the ACK's duration from its own NAV, just set from the
+  data frame's duration field: `nav - (now + T_ACK)`. For an unfragmented frame that is 0, which
+  is what we always send; with `more_frag` it is `2*SIFS + T_ACK + T_next_fragment`.
+- **Observable:** During a fragment burst a third station that hears the ACK but not the data
+  sender gets no NAV from it here. On 11b at a 1024-octet threshold the reference's ACK carries
+  about 1281 us and ours carries 0.
+
+### W6 — the duration field is a double in seconds there and 16-bit whole microseconds here
+
+- **Module:** wireless
+- **Status:** open, unverified
+- **Reference:** `/home/user/opnet_std/std/include/wlan_support.h:344`, `:365`; `wlan_mac.pr.m` extracted x4489
+- **Ours:** `sim/modules/wireless/src/mac.cpp:49-54`, `:1103`, `:1128`, `:505`, `:589`
+- **What differs:** The reference declares `double duration;` in both the data and control header
+  structures and uses it as a raw time, never quantising or clamping; the 16-bit field size is
+  air-time bookkeeping only. Ours rounds up to whole microseconds and clamps at 65535.
+- **Observable:** Our own documented case: a CTS for a 2046-octet frame at 11 Mbit/s carries
+  2025000000 ps here against 2024363636 ps there. Every reservation is up to 1 us long,
+  systematically, and the error accumulates across a burst. The reference also admits durations
+  above 65535 us.
+
+### W7 — the tie-break that lets a backoff expiring into a reception win is absent
+
+- **Module:** wireless
+- **Status:** open, VERIFIED
+- **Reference:** `wlan_mac.pr.m` extracted x6832-6856, x707-713 (the `forced_bk_end` term of BACKOFF_COMPLETED)
+- **Ours:** `sim/modules/wireless/src/mac.cpp:874-889`, `:1354-1367`
+- **What differs:** The reference cancels the backoff interrupt only `if (op_ev_valid(...) &&
+  (backoff_slots > 0.0 || !RECEIVER_BUSY_HIGH))`, and on a zero remainder sets `forced_bk_end`,
+  which makes `BACKOFF_COMPLETED` true despite `receiver_busy`. Its comment gives the intent: the
+  two events happen at the same instant and their execution order should not change the MAC's
+  behaviour. Ours cancels unconditionally and has no such flag -- `grep forced_bk_end
+  sim/modules/wireless/` returns nothing.
+- **Observable:** When a backoff expires in the same picosecond that a reception begins, the
+  reference transmits and we defer. In a saturated BSS that changes the collision count and
+  therefore every throughput figure in `wireless.md` section 6.1, which has 0.004 of headroom.
+
+### W8 — Queue Size (packets) counts a different thing
+
+- **Module:** wireless
+- **Status:** open, unverified
+- **Reference:** `wlan_mac.pr.m` extracted x1666, x1780, x2740-2742, x4865-4867, x5655-5657
+- **Ours:** `sim/modules/wireless/src/mac.cpp:434`, `:1014`
+- **What differs:** The reference's `total_hlpk_num` counts MSDUs that have arrived and not yet
+  completed -- the one in service is still counted, and the statistic is written again when it
+  completes. Ours writes the queue size after popping the MSDU into `current_`, and writes nothing
+  when it finishes.
+- **Observable:** Our Queue Size is exactly one lower for the whole service time of every MSDU,
+  and a saturated station reports 0 where the reference reports 1. Our sample set has points only
+  at arrival and at service start.
+
+### W9 — the duplicate test ignores the Retry bit and compares the whole sequence-control field
+
+- **Module:** wireless
+- **Status:** open, unverified
+- **Reference:** `wlan_mac.pr.m` extracted x5069-5070, x4319
+- **Ours:** `sim/modules/wireless/src/mac.cpp:603-610`
+- **What differs:** The reference declares a duplicate only when the Retry bit is SET, the 12-bit
+  sequence number matches, and the stored sequence-control is `>=` the new one. Ours tests the
+  whole 16-bit field for equality with no Retry-bit test.
+- **Observable:** A re-received earlier fragment of the same MSDU is a duplicate there and not
+  here; a frame with the Retry bit clear is never a duplicate there and can be one here.
+
+### W10 — reassembly: the lifetime runs from the wrong fragment, and a mid-burst fragment starts a new MSDU
+
+- **Module:** wireless
+- **Status:** open, unverified
+- **Reference:** `wlan_mac.pr.m` extracted x5177, x5249, x5209-5214
+- **Ours:** `sim/modules/wireless/src/mac.cpp:638-659`
+- **What differs:** The reference expires on `now - time_rcvd >= lifetime` with `time_rcvd` reset
+  on EVERY inserted fragment; ours measures from the first fragment with a strict `>`. And when no
+  entry exists and `frag_num > 0` the reference destroys the fragment; ours creates a fresh entry
+  whatever the fragment number.
+- **Observable:** A sixteen-fragment burst spread over more than the 0.5 s default is discarded
+  here and completed there. After a lost fragment 0 we deliver a corrupt MSDU of the right
+  declared size where the reference delivers nothing, and `reassembly_discards()` undercounts.
+
+### W11 — an oversized or zero-length MSDU from the higher layer is accepted here
+
+- **Module:** wireless
+- **Status:** open, unverified
+- **Reference:** `wlan_mac.pr.m` extracted x1644-1649, x1736-1741
+- **Ours:** `sim/modules/wireless/src/mac.cpp:382-420`; `include/netlab/wireless/constants.hpp:21`, `:222`
+- **What differs:** The reference refuses an MSDU over 18432 bits unless `Large Packet Processing`
+  is enabled, refuses any MSDU whose fragment size would exceed 18432 bits regardless of that
+  attribute, and always refuses a zero-length MSDU -- all three counted as `Data Dropped (Buffer
+  Overflow)`. Ours applies only the buffer-size test; `kMaxMsduBits` and
+  `attr::kLargePacketProcessing` are declared and read by nothing.
+- **Observable:** A 3000-octet MSDU is carried here and dropped there with a 24000-bit buffer-
+  overflow sample. A zero-bit MSDU is queued and transmitted here.
+
+### W12 — there is an eighth global statistic, Wireless LAN.Network Load (bits/sec)
+
+- **Module:** wireless
+- **Status:** open, VERIFIED
+- **Reference:** `wlan_mac.pr.m` -- `Oms_Dim_Stat_Reg (my_objid, "Wireless LAN", "Network Load (bits/sec)", stat_info, OPC_STAT_GLOBAL)`, confirmed by `strings`
+- **Ours:** `sim/modules/wireless/include/netlab/wireless/constants.hpp:182-188`
+- **What differs:** The reference registers a dimensioned global keyed on BSS id and writes the
+  MSDU size to it on every enqueue, an AP's relay enqueue included. We declare seven globals and
+  not this one. `wireless.md` fact 21 says "the seven globals"; there are eight.
+- **Observable:** A per-BSS offered-load series exists there and not here.
+
+### W13 — the control-frame rate for 11a/11g, and the OFDM PLCP padding
+
+- **Module:** wireless
+- **Status:** open, unverified -- only reachable with an 11a/11g PHY
+- **Reference:** `wlan_mac.pr.m` extracted x1114-1115, x1138-1139, x2402-2457; `wlan_dispatch.pr.m` extracted x1747-1748
+- **Ours:** `sim/modules/wireless/src/mac.cpp:180`; `src/constants.cpp:59-82`, `:91-100`
+- **What differs:** The reference picks the HIGHEST mandatory rate at or below the configured data
+  rate; ours always uses the lowest. And for a non-11b PHY it computes the PLCP per frame -- the
+  OFDM branch adds `(SERVICE_AND_TAIL + padding)/rate` on top of a 20 us preamble with `N_dbps =
+  rate*4/1e6`; ours uses a fixed overhead and never adds SERVICE+TAIL, leaving
+  `kServiceAndTailBits` unused.
+- **Observable:** An 11a ACK at a 54 Mbit/s data rate: 24 Mbit/s and about 25.6 us there, 6 Mbit/s
+  and 38.67 us here. Every interframe space derived from the control-frame time moves with it,
+  EIFS included.
+
+### W14 — rcv_idle_time starts at zero here and at minus two DIFS there
+
+- **Module:** wireless
+- **Status:** open, unverified -- narrow
+- **Reference:** `wlan_mac.pr.m` extracted x1298
+- **Ours:** `sim/modules/wireless/src/mac.cpp:168`
+- **What differs:** `rcv_idle_time = -2.0 * difs_time` so the medium is already idle at t = 0.
+  Ours initialises it to the current time.
+- **Observable:** An MSDU offered in the first DIFS of a run (50 us on 11b) goes straight out
+  there and waits here. Same shape as V1.
+
+### W15 — the backoff freeze omits the precision-recovery epsilon
+
+- **Module:** wireless
+- **Status:** open, unverified -- marginal
+- **Reference:** `wlan_mac.pr.m` extracted x6832, x535 (`PRECISION_RECOVERY 1e-12`)
+- **Ours:** `sim/modules/wireless/src/mac.cpp:881-888`
+- **What differs:** `ceil((intrpt_time - now - PRECISION_RECOVERY)/slot_time)` against our
+  `ceil((target - now)/slot_time)`. `wireless.md` fact 14 states the reference's formula WITH the
+  epsilon; our code and section 4.2 omit it.
+- **Observable:** Our SimTime is integer picoseconds, so it matters only when the remainder is
+  exactly 1 ps: 0 slots there, 1 here, one extra 20 us slot. Effectively unreachable; recorded for
+  completeness.
+
+### W16 — the WLAN MAC prunes its own receiver group by frequency overlap
+
+- **Module:** wireless
+- **Status:** open, unverified -- our side PLAUSIBLE
+- **Reference:** `/home/user/opnet_std/std/wireless_lan/wlan_support.ex.c:634-805`, especially `:726`, `:671-693`
+- **Ours:** `sim/modules/wireless/src/pipeline.cpp` RxGroup stage / `PipelineDefaults`
+- **What differs:** After channel assignment the reference calls `wlan_rxgroup_reduce` and shrinks
+  its transmitter's receiver group to the receivers whose band overlaps, with a roaming exemption,
+  skipping it entirely when an `rx_group_config` utility object exists. `wireless.md` fact 3
+  records only the `rx_group_config` criteria, which the reference uses INSTEAD of this pruning.
+- **Observable:** Two BSSs on non-overlapping 11b channels: the reference's fan-out is one BSS
+  wide, ours the whole network. No per-frame difference (ChanMatch suppresses either way) but the
+  event count per transmission and the `receptions begun` figure are inflated by the other BSS's
+  station count.
+
+### W17 — 802.11g never raises its slot time or CWmin for non-ERP peers
+
+- **Module:** wireless
+- **Status:** open, unverified -- unreachable in this module today
+- **Reference:** `wlan_mac.pr.m` extracted x1082-1096, x3329, x3340, x4577, x6034-6066, x2311-2330
+- **Ours:** `sim/modules/wireless/src/constants.cpp:72-82`
+- **What differs:** The reference treats 11g slot time and CWmin as mutable state driven by the
+  presence of non-ERP stations -- 9 us / 15 initially, raised to 20 us / 31 with a DIFS and PIFS
+  recompute -- and also lowers `operational_speed` to an 11b rate for a non-ERP destination. Ours
+  fixes them at construction.
+- **Observable:** Only in a mixed 11b/11g BSS, which this module cannot build. Recorded so an 11g
+  interop wave does not assume the constants are static.
+
+### T1 — an ECN-marked SYN-ACK makes the reference halve cwnd and drop ssthresh to two MSS at setup
+
+- **Module:** tcp
+- **Status:** open, unverified -- highest impact in tcp
+- **Reference:** `tcp_conn_v3.pr.c:1224`, `:1240`, `:1830`, `:1843-1861`, `:962`, `:10584`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:862`, `:867`, `:1957`
+- **What differs:** The reference advances `snd_una` to `iss+1` BEFORE calling
+  `tcp_ecn_processing`, and seeds `snd_recover` to `iss`, so the once-per-window test is true on
+  the very first segment and the ECE bit that RFC 3168 puts on a SYN-ACK purely as a negotiation
+  marker is treated as congestion. Ours processes ECN before the advance, so the test is false.
+  Its `tcp_ecn_processing` also has no is-ECN-negotiated guard at all; ours returns early unless
+  negotiated.
+- **Observable:** `Full-Featured`, MSS 1460: the reference enters ESTABLISHED with `cwnd = 2190`,
+  `ssthresh = 2920` and CWR on its first data segment, so it runs congestion avoidance for the
+  whole transfer; ours starts at 4380 with `ssthresh = 1073725440` and stays in slow start. On a 1
+  Mbit/s 25 ms link that is a transfer that ramps in ten RTTs against one that never ramps.
+
+### T2 — the reference arms a fresh RTT measurement after every retransmission out of the unacknowledged buffer
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:4767-4780` (outside the `!SACK_RECOVERY` block closing at `:4765`), reached from `:2957`, `:7958`, `:4385`, `:4403`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:1982`, `:2070`, `:2192-2229`, `:1462`
+- **What differs:** After every resend the reference sets `last_snd_time`, reschedules the RTO and
+  arms an RTT measurement at `rtt_seq = snd_nxt` -- the byte PAST the resent segment. Ours arms
+  none on a fast retransmit, a New Reno partial-ACK retransmit or a SACK hole retransmit, and for
+  go-back-N arms it on the segment's FIRST byte. Ours also leaves `last_snd_time_` untouched on
+  those paths.
+- **Observable:** After a fast retransmit the reference takes an RTT sample from the
+  retransmission itself (Karn does not suppress it, because `rtt_seq` is strictly greater than
+  `max_retrans_seq`), so SRTT and RTO move during recovery; ours takes none until the next new-
+  data segment. For go-back-N our completion test fires one ACK early, giving a smaller sample.
+
+### T3 — on a New Reno partial ACK the reference kills the RTT measurement before measuring; ours measures first
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:1376-1382`, `:7939`, `:1386-1390`, `:1477`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:926-931`
+- **What differs:** Reference order on an ACK that advances SND.UNA: acked bytes, then New Reno
+  retransmit (which clears `rtt_active`), then the RTT update, which is then a no-op. Ours updates
+  the RTT before the retransmit.
+- **Observable:** One extra `Segment Round Trip Time` sample per lost segment in a New Reno
+  window, and an SRTT/RTO that moves during recovery where the reference's is frozen. Same class
+  as recorded issue 15 but a different site and not FIN-only.
+
+### T4 — the "a fast retransmit already happened this event" suppression is set in opposite cases
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:1003`, `:1936`, `:1946`, `:1952`, `:7917-7978`, `:4367`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:894-896`, `:2071`, `:1608`
+- **What differs:** The reference sets the flag BEFORE the "New Reno is already in recovery, only
+  inflate" test, so that event sends nothing more; ours sets no flag there and runs the whole send
+  loop. Conversely `tcp_new_reno_retransmit` leaves the flag false so more may be sent after a
+  partial ACK; ours sets it and sends nothing.
+- **Observable:** Two mirror-image differences in how many segments leave on one event during
+  recovery: ours sends where the reference sends none, and sends none where the reference sends
+  more. A different sent-sequence series and a different recovery duration in any multi-loss
+  window.
+
+### T5 — Nagle Per-Send is a live test here and a pre-loop snapshot in the reference
+
+- **Module:** tcp
+- **Status:** open, unverified -- no shipped preset selects it
+- **Reference:** `tcp_conn_v3.pr.c:4371`, `:5287-5290`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:1325-1326`
+- **What differs:** The reference captures `unacked_data_exist_before_send_started` once per
+  event, before the send loop; ours re-evaluates it on every `next_seg_size()`, i.e. after the
+  burst's first segment has gone.
+- **Observable:** Three small application packets on an idle connection: the reference emits three
+  small segments, ours emits one and holds the rest, so Per-Send behaves like Enabled_RFC. Segment
+  count and `Send Delay (Nagle's)` differ.
+
+### T6 — PSH is set on every MSS-sized retransmission once the send buffer has drained
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:2628-2645`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:1858`
+- **What differs:** The reference sets PSH if the segment is under an MSS, else only when it is
+  exactly an MSS AND exactly one MSS is unacknowledged AND the send buffer is empty. Ours sets it
+  on `len < mss || unsent_bytes() == 0`.
+- **Observable:** In a bulk transfer whose send buffer has drained -- the common file-transfer
+  case -- the reference pushes only the last retransmission and we push all of them. Since the
+  receiver uses PSH to mark an application-packet boundary, this can change reassembly boundaries.
+
+### T7 — the CWND and RCV-WND send-delay stopwatches are armed on events where nothing was sent
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:4426`, `:4457-4481`, `:5300`, `:5306-5313`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:1651-1683`
+- **What differs:** The reference arms them only when the send buffer shrank during the event and
+  data is still left. Ours arms on any event that ends with data left, including one in which
+  nothing was sent. Our Nagle stopwatch also uses a different condition and writes at the next
+  shrink rather than on the branch that blocked.
+- **Observable:** `Send Delay (CWND)` and `(RCV-WND)` are systematically larger here, measured
+  from the first blocked event instead of the last productive one, and the sample counts differ.
+
+### T8 — the delayed-ACK segment counter is reset by every ACK-bearing segment here
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:3384-3386`, `:3325`, `:3007`, `:5659`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:1435-1438`
+- **What differs:** The reference resets the counter only inside the data-bearing branch; a pure
+  ACK cancels the delayed-ACK TIMER but leaves the counter. Ours resets it for any segment
+  carrying the ACK flag.
+- **Observable:** With `Segment/Clock Based` and `Maximum ACK Segments` 2: after one out-of-order
+  arrival the reference's counter is 1, so the next in-order segment is acknowledged immediately;
+  ours restarts at 0 and delays that ACK to the next 200 ms tick. ACK timing during recovery
+  differs by up to one maximum ACK delay.
+
+### T9 — a passive side offers options the client's SYN never carried
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:3436`, `:3467`, `:3486-3500`, `:6298`, `:9790`, `:9730`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:1529-1550`
+- **What differs:** The reference rewrites its per-connection option state to DISABLED while
+  processing the incoming SYN AND additionally requires `wnd_scale_rcvd` / `sack_permit_rcvd`
+  before putting the option on a SYN-ACK -- two independent guards. Ours keys the SYN-ACK's
+  options off the configured attribute.
+- **Observable:** The SYN-ACK is 4, 4 or 12 bytes larger than the reference's -- 44 against 24 for
+  a Full-Featured server answering a Default client -- and advertises options the peer never
+  offered. Acceptance test T-01 does not cover the asymmetric case.
+
+### T10 — Retransmission Timeout is written on every measurement in the reference and only on change here
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:1534-1546`, `:7840-7845`, `:2690`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:1919-1922`, `:1717`
+- **What differs:** Two of the reference's three write points are unconditional -- every RTT
+  measurement, and every time the RTO timer is armed. Ours writes only when the value changed,
+  plus the backoff sites.
+- **Observable:** At the `tcp-transfer` operating point the server takes sixteen measurements
+  whose RTO is clamped to the 1.0 s minimum every time: at least sixteen samples there, one here.
+  `count`, `mean` and `sum` disagree on every run; `max`, `min` and `last` agree. Cheap to confirm
+  against the existing capture.
+
+### T11 — the congestion-window statistic is written on every duplicate ACK in the reference
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:1989`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:883-905`
+- **What differs:** `tcp_cwnd_stat_update()` sits after the if/else-if at the end of
+  `tcp_frfr_processing`, so it runs on every call -- duplicates 1 and 2 below threshold, and every
+  post-threshold duplicate on Tahoe. Ours writes only inside the branches that change cwnd.
+- **Observable:** `Congestion Window Size` gains `threshold - 1` extra samples per loss episode
+  there, plus all post-threshold duplicates on Tahoe. Adds to recorded issue 14 with the opposite
+  sign and only under loss, which that operating point never produced.
+
+### T12 — Selectively ACKed Data gets a zero sample on every timeout there, SACK or not
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:2528-2538`, `:7740-7744`, `:6005`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:1813-1816`, `:2089`
+- **What differs:** The reference's `op_stat_write(sacked_data, 0.0)` sits OUTSIDE the `if
+  (SACK_PERMITTED)` that clears the scoreboard, and the handle is registered for every connection
+  regardless of SACK. Ours writes only when SACK is active.
+- **Observable:** A Reno or Tahoe connection that times out produces one zero sample per timeout
+  there and an empty vector here. Because it is a max-value square wave, the presence of the
+  series itself is the difference.
+
+### T13 — the urgent pointer carries an absolute sequence number there and an offset here
+
+- **Module:** tcp
+- **Status:** open, unverified -- flag boundary PLAUSIBLE
+- **Reference:** `tcp_conn_v3.pr.c:3407-3410`, `:3251`, `:4717`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:1456`, `:1861`
+- **What differs:** The reference writes the raw `snd_up` state variable; ours writes the distance
+  from the segment's own sequence number, clipped to the segment. The URG FLAG test also differs
+  -- `snd_up_valid && seq_ge(snd_up, snd_nxt)` against our `seq_gt(snd_up_, start)` -- equivalent
+  only if our `snd_up_` means "last urgent byte + 1".
+- **Observable:** Both models are internally consistent, so delivery is unaffected, but the field
+  value in a packet dump or a 1:1 trace differs by SEG.SEQ.
+
+### T14 — the persist timer is not restarted by a window update that leaves the window at zero
+
+- **Module:** tcp
+- **Status:** open, unverified
+- **Reference:** `tcp_conn_v3.pr.c:1427-1437`, `:1441-1452`
+- **Ours:** `sim/modules/tcp/src/conn.cpp:944`, `:946`
+- **What differs:** The reference cancels a pending persist timer unconditionally on an accepted
+  window update and then re-arms from now if the window is still zero with nothing outstanding.
+  Ours cancels only when the window is positive and re-arms only when none is pending.
+- **Observable:** A receiver advertising a zero window while still sending data pushes the
+  reference's probe out by one persistence timeout per such ACK; ours fires on the original
+  schedule. The probe byte appears at a different time in the sent-sequence series.
+
+### T15 — New Reno's partial-window deflation is guarded against unsigned underflow here and not there
+
+- **Module:** tcp
+- **Status:** open, unverified -- reachability not demonstrated
+- **Reference:** `tcp_conn_v3.pr.c:1712`; `include/tcp_v3.h:174` (`TcpT_Size` is `unsigned int`)
+- **Ours:** `sim/modules/tcp/src/conn.cpp:1935`
+- **What differs:** `cwnd = cwnd - acked_bytes + snd_mss` on an unsigned type wraps to about 2^32
+  if a partial ACK acknowledges more than cwnd. Ours floors at one MSS.
+- **Observable:** Every downstream use would behave as an unlimited window for the rest of the
+  recovery epoch in the reference. Needs a large cumulative jump inside recovery; the scenario was
+  not constructed.
+### R1 — the convergence statistics are written per event here and per convergence cycle in the reference
+
+- **Module:** rip
+- **Status:** open, VERIFIED -- act on this first
+- **Reference:** `utilities/oms/oms_routing_convergence.ex.c:506-592`, `:391-504`, `:86` (`OmsI_Convergence_Timer = 5.0`), `:190-198`, `:245-290`; caller `rip/rip_v3.pr.c:702`
+- **Ours:** `sim/modules/rip/src/rip_v3.cpp:366-379`; `sim/modules/rip/src/rip_io.cpp:53-66`
+- **What differs:** `oms_routing_convergence_event_trigger` writes NO statistic sample at all: it
+  opens a cycle, arms a call interrupt at `now + tau` (tau = 5.0 s, or the `Routing Activity Idle
+  Timer`) and re-arms on each later trigger, never earlier than the pending one. All three
+  `op_stat_write_t` calls in the file are inside `_timer_expiry` -- `Duration` at `now - tau -
+  start`, `Activity` 1.0 retroactively at `start`, `Activity` 0.0 at `now - tau` -- and every
+  trigger is forwarded to a parent object keyed on subnet 0 that runs the same machinery network-
+  wide. Ours writes 1.0 then 0.0 at the CURRENT time on each of four trigger sites, writes one
+  Duration sample at end of simulation spanning the node's whole activity, and never writes the
+  network pair.
+- **Observable:** Two disturbances, 100-103 s and 200-204 s, six route changes each. Reference
+  `Router Convergence Duration`: two samples, 3.0 at t=103 and 4.0 at t=204. Ours: one sample of
+  104.0 at end of simulation. Activity: four samples there, twenty-four here. The network pair
+  gets two samples there and none here. **`rip.md` lines 149-156 and `eigrp.md` 251-260 both
+  justify the current behaviour with "only the shared helper can produce it" and "has no
+  equivalent" -- the helper's 40 KB of source is in this tree, and a faithful implementation of
+  its semantics already exists in `sim/modules/ospf/include/netlab/ospf/convergence.hpp` with a
+  test.** `op_stat_write_t` and `op_intrpt_schedule_call` are both implemented in
+  `sim/modules/process`. One change closes four statistics in each of two modules, and the same
+  argument reaches ospf's network pair, bgp and isis.
+
+### R2 — notification-log message limits are per module here and per simulation there
+
+- **Module:** rip
+- **Status:** open, unverified
+- **Reference:** `rip/rip_notif_log_support.ex.c:60`, `:69-72`, `:94-125`
+- **Ours:** `sim/modules/rip/src/rip_v3.cpp:486-489`, `:331-334`, `:336-341`; `sim/modules/process/src/kp.cpp:1122-1126`
+- **What differs:** `rip_notification_log_init` runs its body once per simulation behind a
+  function-level static, so one handle with a limit of 128 is shared by every RIP module and the
+  kernel caps the whole run. Ours creates a handle per module and counts per module; our
+  `op_prg_log_handle_create`'s `max_entries` parameter is unnamed and unused.
+- **Observable:** Ten routers with fifty route-invalid expiries each: 128 `Protocol/RIP/Timeouts`
+  entries in total there and 500 here. Same shape for the 64-entry configuration log in a network
+  of more than 64 routers.
+
+### R3 — the unconnected-interface override is applied on the missing-row path, which the reference never does
+
+- **Module:** rip
+- **Status:** open, unverified
+- **Reference:** `rip/rip_v3.pr.c:3974-4040`, `:4041-4108`, `:4103-4107`
+- **Ours:** `sim/modules/rip/src/rip_v3.cpp:812-822`, `:823-836`, `:839-843`
+- **What differs:** The `intf_status == Unconnected` test that forces Disabled and clears
+  triggered mode sits inside the else that handles an EXISTING row. An interface that took the
+  missing-row path keeps Active however IP reports its status. Ours runs the override
+  unconditionally. `spec-rip.md:666-669` places it correctly under "Row present"; the
+  implementation is what diverges.
+- **Observable:** A passive-RIP host has no `RIP Parameters` tree, so every interface takes the
+  missing-row path. With IP reporting one interface Unconnected the reference still sends regular
+  updates out of it, counted in `RIP.Traffic Sent`; we send zero. Acceptance test 49 exercises
+  only the row-present case.
+
+### R4 — a redistributed route's metric is clamped to 16 here and stored raw there
+
+- **Module:** rip
+- **Status:** open, unverified
+- **Reference:** `rip/rip_v3.pr.c:3163`, `:5137-5146`; the only clamp is `rip/rip_support.ex.c:57-61`, for a route-map `set metric`
+- **Ours:** `sim/modules/rip/src/rip_io.cpp:517`
+- **What differs:** The reference stores whatever the redistribution row said, unbounded;
+  `RIPC_MAX_METRIC` applies only when a route map rewrites the metric. We clamp every
+  redistributed candidate to 16.
+- **Observable:** With `Metric = 20` the reference holds the prefix at 20 and advertises 20. That
+  also changes its CLASSIFICATION: `rip_rte_entry_is_redistributed` requires `metric < infinity`,
+  so at 20 the entry is not redistributed, a later withdrawal takes the internal-route arm and the
+  prefix is never poisoned. At 16 ours is still redistributed and the withdrawal poisons it.
+
+### R5 — the redistribution-metric sentinels -2, -3 and -7 are not interpreted
+
+- **Module:** rip
+- **Status:** open, unverified -- low impact
+- **Reference:** `rip/rip_v3.pr.c:3167-3168`, `:3249-3250`, `:3330-3331`, `:3197`; `include/ip_rte_support.h:581-586`
+- **Ours:** `sim/modules/rip/src/rip_io.cpp:506-520`
+- **What differs:** The reference replaces a stored metric of -2 or -3 with the IP route's OWN
+  metric at redistribution time and rejects -7 outright. Ours treats every negative as "not
+  configured" and falls back to `Default Metric`.
+- **Observable:** A row configured with `Metric = -2` redistributes at the source protocol's
+  metric there and not at all here. The main route into those values is the vendor matrix `rip.md`
+  already records as empty here, so in practice only a hand-configured -2 or -3 reaches it.
+
+### E1 — updated summary entries are advertised on the failure paths; the reference throws them away
+
+- **Module:** eigrp
+- **Status:** open, unverified
+- **Reference:** `eigrp_as.pr.c:1416`, `:1436`, `:1515`, `:1553`, `:5555`, `:5595`, `:6701`, `:6739`
+- **Ours:** `sim/modules/eigrp/src/engine_fail.cpp:109-111`; `src/engine_core.cpp:475-477`
+- **What differs:** `eigrp_summary_update` appends every summary index it touches to its first
+  argument. The query and reply handlers pass `updated_routes_lptr`, so there the summaries do go
+  out; the two failure handlers pass a separate list and then free it without it ever reaching the
+  send. The redistribution handler discards it a third time. Ours merges it into `updated` on both
+  failure paths.
+- **Observable:** With `Auto Summary` on (the default) a hold-timer expiry or a link failure emits
+  extra route TLVs here -- 224 bits per affected summary per neighbour -- and downstream routers
+  see the aggregate's new metric immediately instead of at the next query or reply. `spec-
+  eigrp.md:2060-2062` claims the merge happens for all callers and marks it VERIFIED; that is true
+  of the query and reply callers only.
+
+### E2 — K1 to K5 are integers in the reference and doubles here
+
+- **Module:** eigrp
+- **Status:** open, unverified
+- **Reference:** `include/eigrp.h:604`, `:607`, `:610`, `:613`, `:616`; the fold at `eigrp.pr.c:687-691`
+- **Ours:** `sim/modules/eigrp/include/netlab/eigrp/metric.hpp:19-23`; `src/metric.cpp:13-18`; `src/attributes.cpp:579-583`, `:392-396`
+- **What differs:** The reference stores each K as `int`, so the attribute read truncates and the
+  fold `K - 256*floor((double)(K/256))` does C integer division inside the cast. Ours keeps
+  doubles and folds in floating point.
+- **Observable:** `K1 = 1.5`: the reference computes with 1 and we with 1.5, so every composite
+  metric here is 50 % larger and every comparison, variance decision and advertised distance
+  differs. `K3 = -1`: the reference keeps -1 and we fold it to 255, flipping the sign and
+  magnitude of the delay term.
+
+### E3 — a configured Hold Time of 0 becomes three hello periods there and stays 0 here
+
+- **Module:** eigrp
+- **Status:** open, unverified
+- **Reference:** `eigrp.pr.c:1392-1395`, `:1558-1560`
+- **Ours:** `sim/modules/eigrp/src/config.cpp:99-103`; `include/netlab/eigrp/constants.hpp:181`
+- **What differs:** The reference defends against two encodings of "3 Hello Times": -1 inside
+  `eigrp_intf_info_read`, and a second fix-up in the caller, `if (hold_time == 0.0) hold_time =
+  hello_period * 3;`, commented as the symbol-map entry. We implement only the -1 sentinel, so a
+  row carrying 0 passes through.
+- **Observable:** With `Hold Time = 0` the reference gives that interface 15 s and a stable
+  adjacency; we schedule the hold timer at `now + 0`, so every neighbour on it is declared down
+  the instant its first Hello is processed -- a permanent flap instead of a working adjacency.
+
+### E4 — an empty AS(es) list excludes the interface in the reference and includes it here
+
+- **Module:** eigrp
+- **Status:** open, PLAUSIBLE -- cheapest check on the list, verify first
+- **Reference:** `eigrp_support.ex.c:383-417`, gating `eigrp.pr.c:1514-1516`
+- **Ours:** `sim/modules/eigrp/src/engine_core.cpp:106-109`; `src/attributes.cpp:617`
+- **What differs:** `eigrp_intf_as_is_supported` decomposes the `AS(es)` string on commas and
+  returns true only if the id literally appears, falling through to false otherwise -- the empty
+  list included. When false with a row present the whole block is skipped: no interface read, no
+  multicast registration, no interface init, so the interface has no connected destination at all.
+  We treat an empty list as "every AS" and even on a failed test still resolve the row. What was
+  NOT read is `op_prg_str_decomp`'s behaviour on an empty string; either plausible result yields
+  false for a non-zero AS, so the conclusion follows one inference deep.
+- **Observable:** Our own declared default for the attribute is the empty string, so any interface
+  row written without an explicit `ases` runs EIGRP here and is invisible to EIGRP there -- no
+  Hello, no connected network advertised, the prefix never reaching any peer. A different route
+  count on every router.
+
+### E5 — DUAL is completed when a failure-triggered query reaches nobody; the reference leaves it active
+
+- **Module:** eigrp
+- **Status:** open, unverified -- reachability PLAUSIBLE
+- **Reference:** `eigrp_as.pr.c:4747-4766`, against its twin at `:684-694` which does have the zero test
+- **Ours:** `sim/modules/eigrp/src/engine_msg.cpp:186-187`
+- **What differs:** We add `if (q == 0) dual_computation_complete(...)` on the failure-triggered
+  path. The reference has that check only in `eigrp_as_query_process`, and there is no SIA timer
+  to rescue it (deviation 19.10).
+- **Observable:** A destination driven active by a failure that finds no neighbour to query stays
+  active for the rest of the run there -- no reply can arrive, the stale route stays in the FIB,
+  nothing is advertised. Here it resolves at once. But `eigrp_down_route_process` sends the only-
+  neighbour case straight to completion via its own branch, which may make a zero count
+  unreachable there; worth a test before acting.
+
+### E6 — the updated-destination list is not re-sorted after a link failure
+
+- **Module:** eigrp
+- **Status:** open, unverified -- low impact
+- **Reference:** `eigrp_as.pr.c:4230`
+- **Ours:** `sim/modules/eigrp/src/engine_fail.cpp:106-107`
+- **What differs:** The reference sorts the updated list into ascending topology-table index order
+  as the last statement of `eigrp_down_link_process`. We stop after excluding active destinations.
+  The order matters because the connected network's destination is appended after the per-
+  neighbour walk and lands at the tail.
+- **Observable:** The route TLVs in the triggered Update after a link failure come out in a
+  different order -- connected network last here, in address order there. Same packet count and
+  size. Complicated by deviation 19.33: we key on stable ids, not indices, so "sorted by index" is
+  not directly expressible.
+
+### E7 — the known-route scan takes the last matching next hop, not the first
+
+- **Module:** eigrp
+- **Status:** open, PLAUSIBLE
+- **Reference:** `eigrp_as.pr.c:1028-1044` (guarded by `new_route == OPC_TRUE`, so it stops at the first match), `:573-592` (explicit break)
+- **Ours:** `sim/modules/eigrp/src/engine_dual.cpp:428-431`, `:539-542`
+- **What differs:** Both of our loops assign the index on every match with no break, so they end
+  at the LAST match.
+- **Observable:** Only when one destination holds two routes with the same successor address. That
+  is creatable: the active-state old-successor insert adds a second route with route 0's next hop,
+  and `eigrp_reply_process` stores a Reply from the same neighbour with no duplicate check. With a
+  duplicate present the two implementations update different route records, so a different cost
+  lands at a different position and the successor can change. Both cited sides read; the
+  reachability is an inference.
+
+### G1 — the per-interface Multicast Traffic Sent statistics count only PIM control messages
+
+- **Module:** multicast
+- **Status:** open, unverified -- highest impact in multicast
+- **Reference:** `ip/ip_pim_sm.pr.c:3226-3247`, `:3244`, `:3246`, `:3176`, `:4444`
+- **Ours:** `sim/modules/multicast/src/pim.cpp:566-570`, `:1441`; `src/node.cpp:369-384`
+- **What differs:** `ip_pim_sm_ip_process_invoke` is the single funnel for every packet PIM-SM
+  hands to IP, and writes the two per-interface sent statistics whenever `interface_to_send !=
+  -1`. Control messages reach it from `send_pkt`; forwarded multicast data copies reach the SAME
+  funnel from `mcast_pkt_forward`. Ours writes only inside `send_pkt`; `mcast_pkt_forward` calls
+  `child_send_dgram` directly, which writes nothing. The reference also has no `pim_sm_status`
+  test on that gate, where ours requires `pim_enabled(out_intf)`.
+- **Observable:** In any scenario with multicast data the two sent series carry only control
+  traffic -- roughly 0.05 pps and 5 bps per interface -- instead of the forwarded data rate. For a
+  100 pkt/s, 8192-bit stream on one outgoing interface we report about 0.05 pps and 5 bps where
+  the reference reports about 100 pps and 835 kbps. The received series is correct on both sides.
+
+### G2 — we cancel the displaced DR's pending timeout; the reference leaves it pending
+
+- **Module:** multicast
+- **Status:** open, unverified -- downstream effect PLAUSIBLE
+- **Reference:** `ip/ip_pim_sm.pr.c:6734-6736`; the only cancels are `:2540`, `:8635`, `:8868`
+- **Ours:** `sim/modules/multicast/src/pim.cpp:181-187`; `src/pim_nbr.cpp:139`
+- **What differs:** `perform_dr_election` assigns the timeout handle with no preceding cancel. Our
+  `schedule_dr_timeout` cancels any pending one first.
+- **Observable:** When a higher-addressed neighbour displaces the DR the reference keeps the old
+  timeout queued; it fires at the old holdtime, momentarily sets `dr_address` to self, re-elects
+  the live neighbour and schedules another duplicate -- compounding one per DR change, each also
+  running the lazy neighbour sweep early. The elected DR does not differ, because it is always the
+  highest address. The sweep timing can change a stale record's lifetime, which decides whether a
+  later Hello is a refresh or a new neighbour.
+
+### G3 — our log handles are per node; the reference's are image-wide, so the 25-entry cap is network-wide
+
+- **Module:** multicast
+- **Status:** open, unverified
+- **Reference:** `ip/ip_notif_log_support.ex.c:5934-5969`; `ip/ip_igmp_rte_intf.pr.c:38`, `:819-835`
+- **Ours:** `sim/modules/multicast/include/netlab/multicast/node.hpp:274-292`, `:310`
+- **What differs:** `ip_pim_sm_sim_log_handles_init` is guarded by a file-static boolean, so the
+  six PIM-SM handles are created once per simulation image, each with a 25-entry limit; the same
+  shape for IGMP's two. Our `McastLog` is a member of `McastNode`.
+- **Observable:** In a twenty-router topology where every router logs the same warning the
+  reference's log holds twenty entries of that kind and then stops; ours holds up to 500. Any test
+  that counts log entries across more than one router diverges.
+
+### G4 — the no-RP-for-this-group warning goes to the wrong handle and has the wrong shape
+
+- **Module:** multicast
+- **Status:** open, unverified -- generalisation PLAUSIBLE
+- **Reference:** `ip/ip_notif_log_support.ex.c:5639-5681`, `:5685-5760`, `:5705-5706`, `:5787`
+- **Ours:** `sim/modules/multicast/src/pim.cpp:504-512`
+- **What differs:** The reference inserts into a network-wide string hash keyed on "group address,
+  node name", so each pair is recorded once with no count, and at end of simulation emits ONE
+  entry -- to the Configuration / `Model_Configuration_Error` handle -- holding a node/group table
+  capped at 250 pairs. Ours accumulates per node and emits one entry per node per group, with a
+  count, on the Protocol / `Model_Internals_Warning` handle; `LogKind::PimConfigError` already
+  exists in our enum.
+- **Observable:** Three routers each lacking an RP for one group: one configuration-error entry
+  listing three rows there, three internal-warning entries here. `spec-ip-multicast.md:3680`
+  records that the warning is accumulated and written at end of simulation, but not the handle or
+  the network-wide, deduplicated, 250-capped shape. The same mechanism serves three other
+  accumulated warnings that were not individually checked.
+
+### G5 — static Membership Groups when no Interface Information row matches the IGMP interface name
+
+- **Module:** multicast
+- **Status:** open, PLAUSIBLE
+- **Reference:** `ip/ip_igmp_support.ex.c:287`
+- **Ours:** `sim/modules/multicast/src/igmp_attrs.cpp:63-67`
+- **What differs:** The reference reads `Membership Groups` from an Objid that, after the name-
+  matching loop, holds the LAST row visited when nothing matched -- and is uninitialised when
+  there are no rows; a subinterface match breaks only the inner loop, so later outer iterations
+  overwrite it again. Ours takes the groups from the matching subinterface, else the matching row,
+  else leaves them empty.
+- **Observable:** Per leaked group the reference sends one notify to PIM-SM with `intf_num = -5`,
+  creating a (*,G) entry with a local oif and infinite holdtime plus a Join towards the RP. We
+  create none -- a (*,G) row and one Join per leaked group. The reference side is read; what the
+  attribute machinery yields for a stale Objid is an inference, and open item 5 in `multicast.md`
+  covers subinterfaces generally.
+### N1 — the lognormal conversion is the wrong transform entirely
+
+- **Module:** rng
+- **Status:** open, VERIFIED -- highest impact in this register
+- **Reference:** `utilities/oms/oms_dist_support.ex.c:1094-1104`; use site `oms_bkg_util.ex.c:447-449`; `base/dist_source.pr.m:9` names it `lognormal (mean, variance)`
+- **Ours:** `sim/modules/process/src/kp.cpp:1655-1658`
+- **What differs:** OPNET's two arguments are the mean and variance OF THE OUTCOME. The reference
+  converts them -- `normal_variance = log(1 + v/m^2)`, `sdev = sqrt(normal_variance)`,
+  `normal_mean = log(m) - normal_variance/2` -- and then draws `exp(normal(...))`.
+  `oms_bkg_util.ex.c` passes `(mean, stddev*stddev)` of the outcome, which proves the convention.
+  Ours passes `{a, sqrt(b)}` straight through, treating the pair as the moments of `ln X` and
+  applying neither term.
+- **Observable:** `lognormal(1, 1)`: outcome mean 1 there, 4.48169 here -- **4.48x**.
+  `lognormal(0.01, 0.0001)`: 0.01 there, 1.0101 here -- **101x**. Any attribute given as a
+  lognormal is wrong by orders of magnitude. `cli/src/builtins.cpp:122-123` documents the right
+  convention while `cli.md:232` restates it wrongly, and the KP implements the document's version
+  -- a fourth instance of our own records being the error.
+
+### N2 — the Box-Muller angle constant is a truncated two pi in the reference
+
+- **Module:** rng
+- **Status:** open, unverified -- sets the achievable agreement bar
+- **Reference:** `oms_dist_support.ex.c:1148`
+- **Ours:** `sim/modules/rng/src/distributions.cpp:19`
+- **What differs:** `cos (6.2831852 * u2)` against our `cos(2 * pi * u2)`. Absolute difference
+  1.072e-7, relative 1.7e-8.
+- **Observable:** Every normal -- and so every lognormal, and the gamma sampler that calls normal
+  -- differs from the reference in about the eighth significant digit even with an identical
+  uniform stream. **Bit-exact agreement with the reference on any normal-derived number is
+  unattainable; the achievable bar is about 1e-7 relative.** That is a fact for `CONTRACT.md`, not
+  only a defect.
+
+### N3 — the two Box-Muller uniforms come from different half-open intervals and a different draw count
+
+- **Module:** rng
+- **Status:** open, unverified
+- **Reference:** `oms_dist_support.ex.c:1142-1143`
+- **Ours:** `sim/modules/rng/src/distributions.cpp:17-18`
+- **What differs:** The reference rejects an exact zero on BOTH uniforms with a `while` loop, so
+  each lands in (0,1] and the draw count per normal is variable. Ours draws `uniform_open()` then
+  `uniform01()` -- fixed at two draws, with `u1` shifted up one ulp and `u2` able to be exactly 0.
+  The ORDER agrees (radius then angle) and the sacrificed-sine choice agrees.
+- **Observable:** No practical difference in the variate, but a long run's stream position cannot
+  be aligned with the reference's by counting draws. Our fixed count is the determinism property
+  `rng.md` deliberately chose.
+
+### N4 — the positive-outcome loop kills the run in the reference and returns a bad value here
+
+- **Module:** rng
+- **Status:** open, unverified
+- **Reference:** `oms_dist_support.ex.c:735-750`, `:767-782`, `:44-45`, `:716-717`, `:1280-1333`
+- **Ours:** `sim/modules/apps/src/dist.cpp:98-126`
+- **What differs:** On exhaustion the reference writes a Results-category log entry and calls
+  `op_sim_end`; ours emits a warning and returns the last INVALID outcome, which then flows into a
+  schedule time or a packet size. The reference also has an off-by-one: a valid outcome drawn on
+  the 1024th try still terminates the run, because the `num_tries == max_count` test follows the
+  loop.
+- **Observable:** A distribution that almost never yields a positive value ends the reference run
+  at the first exhaustion; here it keeps running with a negative size or time. And a distribution
+  whose 1024th draw is the first positive one aborts there and succeeds here.
+
+### N5 — traffic scaling multiplies the outcome here and the first argument in the reference
+
+- **Module:** rng
+- **Status:** open, unverified
+- **Reference:** `oms_dist_support.ex.c:339-358`; call sites `gna_email_mgr.pr.c:185-186`, `gna_video_calling_mgr.pr.c:828`, `gna_database_mgr.pr.c:774`, `gna_rlogin_mgr.pr.c:660`
+- **Ours:** `sim/modules/apps/src/dist.cpp:77-82`; `src/http.cpp:251-252`; `src/media.cpp:545-546`
+- **What differs:** The reference scales arg0 and reloads the distribution, special-casing
+  `uniform`/`uniform_int` to scale arg1 too. For constant, exponential, poisson, pareto and gamma
+  that is identical to scaling the outcome. It parts for every other two-argument form:
+  `normal(mean, variance)` scales the mean and leaves the variance, so the sd is unscaled;
+  `triangular(min, max)` scales only `min`; `weibull(shape, scale)` scales the SHAPE, changing the
+  distribution's form.
+- **Observable:** Scaling factor 2 with `normal(1, 0.25)`: the reference draws N(mean 0.5, sd 0.5)
+  and we draw N(mean 0.5, sd 0.25) -- same mean, half the spread, so burstiness and every queueing
+  figure downstream differ. With `weibull(2, 1)` the reference's mean RISES while we halve every
+  outcome.
+
+### N6 — one distribution handle is shared by every caller asking for the same parameters
+
+- **Module:** rng
+- **Status:** open, PLAUSIBLE -- the stream consequence is kernel-dependent
+- **Reference:** `oms_dist_support.ex.c:510-548`, `:543`, `:844-870`
+- **Ours:** `sim/modules/process/src/kp.cpp:1636-1692`, `:1717-1722`, `:1735`
+- **What differs:** `known_dist_handle_mapping` is process-global: a second `oms_dist_load` with
+  the same name and arguments finds the existing handle, increments `num_references` and returns
+  the SAME `Distribution*`; `oms_dist_destroy` unloads only at zero. Ours builds an independent
+  value each time, samples the CALLING PROCESS's stream, and `op_dist_unload` is a no-op with no
+  refcount.
+- **Observable:** If the kernel attaches a stream to the `Distribution` object -- the natural
+  reading of `op_dist_outcome(Distribution*)` -- then every node configured with
+  `exponential(1.0)` interleaves draws from ONE stream there, so their interarrivals are
+  correlated by event order and change with the partitioning; here each process is independent by
+  construction. The largest structural difference in how stochastic traffic is generated, and
+  exactly the property `rng.md` chose. The kernel is not in `std/`, so the stream half cannot be
+  confirmed.
+
+### N7 — an unloadable distribution string is fatal there and silently absent here
+
+- **Module:** rng
+- **Status:** open, unverified
+- **Reference:** `oms_dist_support.ex.c:239-246`, `:600-612`, `:215-222`
+- **Ours:** `sim/modules/apps/src/dist.cpp:51-56`
+- **What differs:** A nil handle ends the run with a named message. An unknown NAME instead falls
+  back to `constant(arg0)` with a message and the run continues. A literal placeholder like "mean"
+  is rejected and fatal. Ours sets `DistSymbol::Absent`, which callers read as "this attribute has
+  no distribution".
+- **Observable:** A typo aborts the reference run; here it silently disables the traffic source
+  and the run completes with zero load. `gauss(0,1)` becomes `constant(0)` there and absent here.
+
+### N8 — the reference's own Erlang moment helpers contradict its own argument names
+
+- **Module:** rng
+- **Status:** open, PLAUSIBLE
+- **Reference:** `base/dist_source.pr.m:9` says `erlang (scale, shape)`; `oms_dist_support.ex.c:919-922` and `:989-995` only hold if arg0 is the shape and arg1 the MEAN
+- **Ours:** `sim/modules/process/src/kp.cpp:1662-1664`
+- **What differs:** Two readings of the same pair live in the reference. We follow the attribute
+  names: `erlang(0.5, 4)` is shape 4, scale 0.5, mean 2. Under `oms_dist_mean_compute` the same
+  string is shape 0.5, mean 4. `weibull`'s helpers DO match its attribute names and match ours, so
+  this looks like a genuine reference defect rather than a misread convention.
+- **Observable:** A factor of k or 1/k on every Erlang draw, depending on which reading the
+  kernel's pdf implements. No model in `std/` calls the helper for erlang, so the contradiction is
+  latent there and cannot be settled from `std/`.
+
+### N9 — four more OPNET distributions are missing, and `scripted` is not random at all
+
+- **Module:** rng
+- **Status:** open, unverified
+- **Reference:** `base/dist_source.pr.m:9`; `oms_dist_support.ex.c:420-484`, `:663-681`, `:588-598`, `:1172-1187`, `:1190-1245`
+- **Ours:** `sim/modules/rng/src/pdf_spec.cpp:39-43`; `sim/docs/cli.md:239-240`
+- **What differs:** The census is eleven missing, not the seven `cli.md` names.
+  `scripted(filename)` reads a csv or gdf into a table and plays it back cyclically -- `outcome =
+  file[idx]; idx = (idx+1) % n` -- consuming NO draw from the generator. `oms_pareto` and
+  `smoothed pareto` are also registered.
+- **Observable:** A scenario whose attribute is `scripted(sizes.csv)` cannot be loaded here at
+  all; there it replays the file in order and perturbs no other draw. The two pareto variants are
+  reachable only by name and no model uses them.
+
+### U1 — op_stat_valid means "this statistic is being probed" there and "the handle parses" here
+
+- **Module:** results
+- **Status:** open, unverified
+- **Reference:** `ip/ip_dispatch.pr.c:11939-11946`, `:11948-11949`; `utilities/oms/oms_dim_stat_support.ex.c:381-400`
+- **Ours:** `sim/modules/process/src/module.cpp:746-748`; `src/kp.cpp:941-947`
+- **What differs:** The reference registers a statistic purely to test whether it was requested,
+  and returns nil when it was not -- its own comment says "The only way to do that is to register
+  the statistic and check the validity of the returned stathandle". Every successful registration
+  here yields a handle for which `op_stat_valid` is unconditionally true.
+- **Observable:** Three consequences. Every registered statistic produces a series here where only
+  probed ones do there, so a run's result file holds a different set. Models that GATE WORK on the
+  probe diverge structurally -- `ip_dispatch_ete_stats_init` returns early and never builds the
+  per-conversation table, while we always build it. And the roughly 130 `op_stat_valid` guards our
+  models carry are dead branches.
+
+### U2 — the per-flow delay-variation sample uses the mean before the sample; the reference includes it
+
+- **Module:** results
+- **Status:** open, unverified
+- **Reference:** `ip/ip_dispatch.pr.c:12099-12100`; `utilities/oms/oms_stat_support.ex.c:215-241`
+- **Ours:** `sim/modules/ip/src/forwarding.cpp:968-972`
+- **What differs:** Add-then-measure against measure-then-add. Writing m_k for the running mean of
+  the first k samples, the reference writes |x_k - m_k| and we write |x_k - m_(k-1)|. Since `x_k -
+  m_k = ((k-1)/k)(x_k - m_(k-1))`, **the reference's value is exactly (k-1)/k of ours on every
+  sample.** The reference is itself inconsistent: `oms_qm.ex.c:2911-2919` uses OUR order for
+  queueing-delay jitter.
+- **Observable:** `IP.End-to-end Delay Variation` sample 2 is half of ours, sample 3 two thirds,
+  sample 10 nine tenths. The series converges but never coincides, and the early samples -- what a
+  short validation case is made of -- are off by up to 2x.
+
+### U3 — a model-computed variance divides by n there and by n-1 here
+
+- **Module:** results
+- **Status:** open, unverified
+- **Reference:** `utilities/oms/oms_stat_support.ex.c:152-176`; used at `frelay/frms_frad_conn_v2.pr.c:2371-2373`, `:2381-2383`
+- **Ours:** `sim/modules/results/src/stats.cpp:41-42`; `sim/modules/framerelay/src/access.cpp:26`
+- **What differs:** Population variance via `E[X^2] - E[X]^2` with a clamp to 0 in `(-1e-12, 0)`,
+  against our unbiased Welford `m2/(n-1)`. The accumulate-then-write order agrees; only the
+  divisor and the summation method differ. `results.md` states our convention but not that the
+  reference uses the other.
+- **Observable:** The reference's value is ours times (n-1)/n: half at n=2, 90 % at n=10, within 1
+  % past n=100. Its naive form also loses precision on tightly clustered delays -- hence its own
+  clamp -- so the two disagree in the last digits even asymptotically.
+
+### U4 — a dimensioned GLOBAL statistic collapses to one undimensioned series here
+
+- **Module:** results
+- **Status:** open, unverified
+- **Reference:** `utilities/oms/oms_dim_stat_support.ex.c:143-146`, `:363-366`
+- **Ours:** `sim/modules/process/src/network.cpp:545-551`, `:520-543`, `:592-596`
+- **What differs:** The reference registers globals with a dimension index exactly like locals.
+  Ours keys `global_stat_names` on the name alone, merges every global record with that name
+  whatever its index, and emits no `" [i]"` suffix -- unlike our own local path, which does.
+- **Observable:** A model registering one name globally at indices 0..3 produces four series there
+  and ONE here, holding all four sub-statistics interleaved by time. Any per-dimension reduction
+  is unrecoverable from our output.
+
+### U5 — the dimension ceiling is not enforced, and an unprobed registration still burns a slot there
+
+- **Module:** results
+- **Status:** open, unverified
+- **Reference:** `utilities/oms/oms_dim_stat_support.ex.c:350`, `:377`, `:381`, `:414`, `:196-200`, `:213-217`
+- **Ours:** `sim/modules/process/src/kp.cpp:970-971`; `src/module.cpp:728-744`
+- **What differs:** The reference gates registration on `next_dim_index < max_dim_size`,
+  increments the index BEFORE the probe check so an unprobed registration consumes a slot, and
+  past the ceiling returns nil and silently discards every write. Our `op_stat_dim_size_get` fails
+  as Unimplemented and we append a record for any index with no ceiling at all.
+- **Observable:** A statistic declared with dimension 10 that a model registers 12 of yields 10
+  series plus 2 silently lost there and 12 here, so the two extra flows' traffic appears in our
+  output and nothing in theirs. Models that read the dimension to size their own tables cannot do
+  so here at all.
+
+### U6 — the merge order of a global series within one instant is by object id, not write order
+
+- **Module:** results
+- **Status:** open, PLAUSIBLE
+- **Reference:** `base/sink.pr.c:143-160`; `eigrp/eigrp_as.pr.c:1936-1956`
+- **Ours:** `sim/modules/process/src/network.cpp:534-538`
+- **What differs:** Ours stable-sorts on (time, module objid, sequence). The reference's models
+  append to a shared global handle as their events fire.
+- **Observable:** When two modules write the same global statistic at the same instant the sample
+  order inside that instant can differ, changing the byte stream and the floating-point summation
+  order of any reduction over it. Values and counts are unaffected. Our side is read; that the
+  kernel appends in event order is an inference, since the global-series assembly is not in
+  `std/`.
+### M1 — CSPF is never invoked: the constrained path computation has no caller
+
+- **Module:** mpls
+- **Status:** open, VERIFIED -- act on this first in mpls
+- **Reference:** `rsvp.pr.c:3817` (`rsvp_explicit_route_to_dest_get`), dispatch at `:3929`, `:3952`, `:3973`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:334-341`; `src/cspf.cpp:52`
+- **What differs:** For every ERO hop that is not strict the reference calls `cspf_rte_compute`
+  with bandwidth, delay, the include type and RC_Exclude and appends every returned hop to the
+  ERO, breaking when none come back. Ours emits one `RouteHop` per configured hop and calls
+  nothing: `grep -rn 'CspfGraph' src/ include/` hits only `cspf.cpp`, `cspf.hpp` and a test, and
+  `NodeData` has no graph member.
+- **Observable:** An LSP with a loose hop that is not a direct neighbour: the reference signals a
+  Path over the full constrained sequence and the LSP comes up; ours produces a one-entry ERO,
+  hits a null link, logs "route not found" and switches over. **Bandwidth, delay and resource-
+  class constraints never influence path selection at all.** `mpls.md`'s open item says "a node
+  whose graph is empty behaves exactly like the node with neither IGP" -- the graph is never read
+  even when populated, which is the stronger statement and is not recorded.
+
+### M2 — every rate statistic is written as value-then-zero in the reference; ours writes only the value
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_mgr.pr.c:2267-2270`, `:2440-2443`, `:2276-2279`, `:2289-2291`; `rsvp.pr.c:1120-1146`, `:8550-8604`
+- **Ours:** `sim/modules/mpls/src/proc_mpls_mgr.cpp:118-119`, `:126-127`; `src/proc_rsvp.cpp:609-638`, `:259-266`
+- **What differs:** The reference pairs every rate write for all four `LSP.Traffic *` handles,
+  `LSP.Utilization`, all six `Flows.*` rate handles, the five RSVP sent handles, the global sent
+  handle and the four RSVP received handles. **Our own comment at `proc_mpls_mgr.cpp:117-118`
+  describes the paired write; the code does not do it**, and `process/src/models.cpp:121-124`
+  shows the codebase does it elsewhere.
+- **Observable:** About twenty series carry half the sample count they should. Sum/time collection
+  is unaffected; any time-average, sample-mean or as-is collection over `LSP.Traffic In/Out` or
+  the RSVP message counters reads about double the reference's figure, and a plotted rate never
+  falls back to zero between bursts.
+
+### M3 — LSP.Utilization has a precise sampling rule in the reference and is never written here
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_lib_support.ex.c:923`; `mpls_mgr.pr.c:2283-2291`, `:2418`, `:2075-2079`
+- **Ours:** `sim/modules/mpls/src/proc_mpls_mgr.cpp:112-120`; `include/netlab/mpls/stats.hpp:29`
+- **What differs:** The rule `mpls.md` says spec 26.14 could not establish: in
+  `mpls_mgr_packet_in_stats_write` only, guarded by `lsp_type` being dynamic ELSP or LLSP and
+  `nhlfe->bw > 0`, write `pk_size * 100.0 / nhlfe->bw` then 0, where `pk_size` is the LABELLED
+  total size in bits. It is ingress-only: the out path is handed `data_rate = 0.0` and nils the
+  handle. Ours registers the handle and has no write site.
+- **Observable:** `LSP.Utilization` is an empty series in every run here; there it is a per-cent
+  series on the head end of every DYNAMIC LSP with a bandwidth constraint, and empty for static
+  LSPs, which never register it.
+
+### M4 — topology LDP allocates no local label and builds no ILM entry
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_ldp_topo.pr.c:506`, `:568`, `:574`, `:584`, `:371`, `:374`
+- **Ours:** `sim/modules/mpls/src/proc_lsp.cpp:521-576`
+- **What differs:** On an Add or Update redistribution the reference creates the FLM entry,
+  allocates this node's own incoming label, binds label to FEC, creates ONE NHLFE PER EQUAL-COST
+  NEXT HOP with a Swap operation, binds each into both the ILM and the FLM, and only then sends
+  the Label Requests. Ours does only the last step; `allocate_new_label` and `bind_nhlfe_to_label`
+  appear in `src/` only on the CR-LDP and RSVP paths.
+- **Observable:** A plain-LDP transit LSR has an empty ILM for every IGP prefix, so a labelled
+  packet for an LDP-learned FEC finds no incoming-label mapping and is popped or handed to IP
+  instead of swapped. ECMP over LDP also collapses to one NHLFE.
+
+### M5 — topology LDP answers a Label Request with label -1
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_ldp_topo.pr.c:1276`, `:1317-1337`
+- **Ours:** `sim/modules/mpls/src/proc_lsp.cpp:619-625`; `src/lib.cpp:232-241`; `src/proc_lsp.cpp:661`
+- **What differs:** In the reference `binding_ptr->label` is the label allocated at redistribution
+  time (finding M4). Here the only FTN entry a topology FEC ever gets comes from
+  `label_mapping_packet_process` through `bind_nhlfe_to_fec`, whose `label` parameter defaults to
+  `MPLSC_Label_Invalid` (-1), so the reply label is -1. Since -1 is not `MPLSC_NULL_LABEL`, the
+  upstream LSR installs a PUSH NHLFE with outgoing label -1.
+- **Observable:** Every plain-LDP Label Mapping for a FEC that already has a lazily built entry
+  carries -1 on the wire, and the upstream node then labels traffic for that prefix with -1. A FEC
+  with no entry at all is correctly answered with 3.
+
+### M6 — a hello hold-timer expiry tears down only the adjacency: no LSP notification, no switchover
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `mpls_ldp_mgr.pr.c:1587-1617`, `:2578-2642`
+- **Ours:** `sim/modules/mpls/src/proc_ldp.cpp:240-261`
+- **What differs:** The reference walks the adjacency's upstream LSP list and for each operational
+  LSP sets it false, raises an Ingress Notification with `MplsC_LDP_No_Route`, calls
+  `mpls_support_lsp_mappings_reset(..., MPLSC_LSP_FAILURE, ...)` and at the ingress starts a
+  switchover. Ours sets `session_up = false`, sends an Internal_Destroy the reference does NOT
+  send here, and returns. `HelloAdjacency::upstream_lsps` is written and read nowhere.
+- **Observable:** On a CR-LDP transit LSR whose adjacency times out, every LSP across it stays
+  operational with unchanged FTN weights and the head end never learns; traffic keeps being pushed
+  onto the dead LSP for the rest of the run.
+
+### M7 — CR-LDP has no retry and no switchover path at all
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `mpls_ldp_mgr.pr.c:2394-2450`, `:3057-3117`, `:3121-3182`, `:2222`
+- **Ours:** `sim/modules/mpls/src/proc_ldp.cpp:328-379`
+- **What differs:** The reference computes `retry_immediately`, schedules the next attempt at now
+  or now plus the retry timer, decrements `max_attempts` only when not immediate, writes
+  `mpls_lsp_setup_failed` and re-enters the setup; `get_valid_route` skips any route with a hop
+  failing `ip_rtab_addr_exists` and wraps. Ours picks `routes[min(next_attempt_rte, size-1)]`,
+  validates no hop, never advances the index and creates the LSP manager unconditionally.
+  `retry_events_` and `start_lsp_switchover` exist only on the Rsvp class.
+- **Observable:** A CR-LDP LSP whose first configured route is unusable is attempted once and
+  abandoned. With three routes and `max_attempts` 2 the reference signals seven attempts -- the
+  figure spec 15.9 derives for RSVP -- and ours signals one.
+
+### M8 — the failure interrupt does nothing but record whether this node failed
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `mpls_ldp_mgr.pr.c:2674-2781`, `:3013`, `:2822`
+- **Ours:** `sim/modules/mpls/src/proc_ldp.cpp:219-222`
+- **What differs:** On a failure the reference resolves the failed object's name, finds the
+  adjacency by it, stamps `fail_time = op_sim_time()` on every LSP there, then destroys the
+  adjacency when the matching `Detect_Immediately` attribute is set, and on recovery calls the
+  adjacency recover path. Ours is one line setting `node_fail_status`. The two `Recovery
+  Configuration` attributes are declared and read by nothing; `Detect_Immediately` is never
+  compared.
+- **Observable:** With the shipped defaults the reference tears the adjacency and its LSPs down on
+  the failure interrupt; ours waits for the hello hold timer -- default 1000000 s, so never -- and
+  then does nothing anyway. `fail_time` is never stamped on the LDP path, so the recovery and
+  reroute statistics have no baseline.
+
+### M9 — the LDP Notification handler ignores the status code, and nothing relays it upstream
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `mpls_ldp_mgr.pr.c:1465-1577`, `:1523`, `:1527`; `mpls_lsp_mgr.pr.c:1400-1420`
+- **Ours:** `sim/modules/mpls/src/proc_ldp.cpp:620-630`; `src/proc_lsp.cpp:157-159`, `:203-224`
+- **What differs:** The reference branches on the code: No_Route at a non-ingress relays to the
+  LSP manager; No_Route at the ingress resets the mappings to failure, registers and writes
+  `LSP.Traffic Reroute Time (seconds)` and starts a switchover; Label_Request_Aborted always
+  relays plus a retry at the ingress; anything else does nothing. Its LSP manager forwards a
+  Notification one further hop upstream when not the ingress. Ours relays every notification with
+  no status code -- `LspManagerInfo` has no such member -- and maps any of them to
+  `LDP_INTERNAL_ERROR`.
+- **Observable:** An ingress receiving No_Route destroys its own LSP manager, writes no reroute-
+  time sample and does not switch over; a No_Route raised at hop k of an n-hop CR-LSP stops at hop
+  k-1 instead of walking back to the head end, so notification packet counts differ by k-1 per
+  event.
+
+### M10 — an admission-control failure sends the wrong error code and never asks the ingress to retry
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `rsvp.pr.c:10488-10515`, `:11176`, `:4503-4532`, `:10928`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:815-829`
+- **What differs:** On a reservation failure the reference calls `rsvp_retry_lsp_setup`, which
+  stamps `fail_time` and either handles the failure locally or SENDS A ResvTear UPSTREAM; sends
+  `RsvpC_Err_LSP_Res_Not_Avail` -- code 7, `in_place_flag` 0, hop the session destination, routed
+  towards it; and increments the reject counter. Ours sends only a ResvError with
+  `RsvpC_Err_Admis_Cntrl_Fail` (1), `in_place_flag` true, node address the previous hop, to the
+  previous hop; no ResvTear, no `fail_time`.
+- **Observable:** On a bandwidth rejection at a transit LSR the reference's ResvTear reaches the
+  head end, which switches over immediately; ours waits a whole retry timer. The wire error code
+  is 1 instead of 7, and because `fail_time` is never set, `LSP.LSP Recovery Time (seconds)` is
+  never produced after a bandwidth rejection.
+
+### M11 — a Label Release is not propagated downstream
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `mpls_lsp_mgr.pr.c:1370-1393`; `mpls_ldp_mgr.pr.c:1443-1450`
+- **Ours:** `sim/modules/mpls/src/proc_lsp.cpp:220-223`
+- **What differs:** On a Label Release at a node that is not the last operational one, the
+  reference switches the session ICI to the downstream neighbour, frees its resources and sends a
+  further Release unless it is the egress. Ours sets the transition and sends nothing; there is no
+  operational-status or last-operational-node concept in `LspInfo`.
+- **Observable:** Tearing an n-hop CR-LSP from the head end produces one Label Release on the wire
+  instead of n-1; every hop past the second keeps its label, its ILM entry and its reserved TE
+  bandwidth for the rest of the run.
+
+### M12 — every Resv message is 8 bytes short: the confirm address is never set
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `rsvp.pr.c:4223`, `:4295`; size test at `rsvp_msg_support.ex.c:493`
+- **Ours:** `sim/modules/mpls/src/rsvp.cpp:38`
+- **What differs:** The reference's egress sets the confirm address to the session destination and
+  it rides every Resv up the chain, so a one-sender Resv is 48 + 8 + (32 + 12) = 100 bytes.
+  `nd_to_confirm_valid` is set nowhere in our `src/` -- only in a test -- so ours is 92.
+- **Observable:** Every Resv is 92 bytes instead of 100: an 8 % under-count in `RSVP.Total RSVP
+  Traffic Sent`, in the control-plane byte totals and in the `message_length` header field. The
+  exact mirror of the Path-size error corrected in spec 14.4.
+
+### M13 — state lifetimes use the local refresh timer instead of the message's own time value
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `rsvp.pr.c:10590`, `:10955`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:792`, `:877`, `:923`
+- **What differs:** The reference takes the lifetime from the sender's advertised refresh period
+  carried in the message; all three of our sites use this node's own jittered `refresh_timer_`.
+  Since that is drawn per node as `(0.5 + uniform(1)) * refresh_timer`, the two differ by up to a
+  factor of three. Ours also never extends the ingress path state when a Resv arrives.
+- **Observable:** Every resv state's expiry instant, hence `RSVP.Number of Resv States` and the
+  instant a state from a stopped sender is swept. For a 30 s configured interval the two lifetimes
+  can be 45 s and 135 s on the same state.
+
+### M14 — traffic trunks are never bound, so the dual token bucket is unreachable
+
+- **Module:** mpls
+- **Status:** open, VERIFIED for the binding; the bucket init rests on zero-fill
+- **Reference:** `mpls_support.ex.c:214-234`, `:237-328`, `:2004-2020`
+- **Ours:** `sim/modules/mpls/src/fec.cpp:69-78`; `src/lib.cpp:338-341`
+- **What differs:** Two things. (a) `mpls_support_traffic_trunk_activate`'s comment "Initialize
+  the other members of this TT" is followed by NO CODE, so the allocated block leaves both buckets
+  at 0 and `last_update_time` at 0; ours starts both full at the activation instant. (b) More
+  consequentially, `ftn_build`'s `trunk` parameter is defaulted at ALL THREE call sites in `src/`,
+  so `LabelInfo::trunk` is never set and `traffic_conformance_check` at `forward.cpp:228` is dead.
+- **Observable:** (a) A static LSP active from t = 0 whose first packet arrives at 1 ms: the
+  reference's bucket holds `avg_bit_rate * 0.001` bits and the packet is non-conforming; ours
+  admits it. (b) **No packet is ever policed by an MPLS traffic trunk in this port**, whatever the
+  configured rates, and the traffic class on a pushed label always comes from the IP ToS rather
+  than the trunk.
+
+### M15 — the FTN is not built at all when a dynamic LSP's trunk name cannot be resolved
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_lib_support.ex.c:975-985`; callers `rsvp.pr.c:10781`, `mpls_lsp_mgr.pr.c:899`
+- **Ours:** `sim/modules/mpls/src/lib.cpp:317-344`
+- **What differs:** The whole body of `mpls_support_ftn_build` -- NHLFE insert, FEC install, both
+  binds -- is inside the `else` of a nil-trunk test, so an unresolvable trunk name writes a log
+  entry and installs NOTHING. Ours binds every FEC regardless and merely skips the trunk instance.
+  The STATIC parse path differs: it installs a dummy default trunk and skips the binding only if
+  that too failed.
+- **Observable:** An RSVP-TE or CR-LDP LSP whose traffic mapping names an undefined trunk comes up
+  and carries no traffic at its ingress there; here it carries traffic normally.
+
+### M16 — an emptying pop never clears the shim-header field, so the packet keeps 32 bits and the labelled flag
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_mgr.pr.c:1703-1723`, `:4337`
+- **Ours:** `sim/modules/mpls/src/forward.cpp:109`; `src/shim.cpp:78-84`
+- **What differs:** The reference's `stack_size == 0` branch frees the list and never calls the
+  only writer of the field nor any field strip, so the field is left SET and SIZED at 32 bits.
+  Ours clears it and reduces the packet size by 32 per label. `spec-mpls.md:441` says "remove the
+  shim header field from the packet", which the code does not do.
+- **Observable:** A packet leaving the penultimate hop is 4 bytes larger there, and every
+  downstream `op_pk_nfd_is_set("MPLS Shim Header")` test sees TRUE: `ip_rte_support.ex.c:888`
+  skips the firewall, GTP and L2TP paths, and `ip_output_iface.pr.c:395` classifies with
+  `mpls_support_phb_classifier` instead of `ip_qos_classifier`.
+
+### M17 — static-LSP statistics are registered per role and partially; ours registers all eight everywhere
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_mgr.pr.c:577`, `:636-663`, `:700-760`
+- **Ours:** `sim/modules/mpls/src/proc_mpls_mgr.cpp:321`, `:392-399`; `src/stats.cpp:9-36`
+- **What differs:** For a STATIC LSP the reference registers, guarded on the LSP type: at the
+  ingress only `LSP.Traffic In` in bits and packets; at a transit hop NOTHING, because
+  `directionality` is initialised to one-directional and never reassigned so the dual branch is
+  dead; at the egress only `LSP.Traffic Out` in bits and packets plus `LSP.Delay`. Utilization,
+  Setup Time, Recovery Time and Reroute Time are never registered for a static LSP at all. Ours
+  registers eight handles for every role unconditionally.
+- **Observable:** A static-LSP scenario here produces eight object statistics per LSP per node,
+  including empty Traffic Out and Delay series at the ingress and a full set at every transit hop,
+  where the reference produces two at the ingress, three at the egress and none in between.
+
+### M18 — the ERO is consumed hop-by-hop, the egress is decided by node name, and the L bit is wrong
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `rsvp.pr.c:7950-7958`, `:9832-9849`, `:10195-10204`, `:4033`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:673-676`, `:697-701`, `:337`
+- **What differs:** The reference never modifies the ERO: each node scans the whole list for an
+  entry whose address is local and takes the one after it, and it answers with a label when the
+  SESSION'S DESTINATION is one of its own, not when the ERO runs out. It also sets the L bit to
+  loose on every entry it builds, including entries from strict configured hops, "so that
+  subsequent hops look up the routing table". Ours erases the front entry on a NAME match, treats
+  an empty ERO as being the egress, and writes the configured hop type.
+- **Observable:** The ERO on the wire is full length at every hop there and shrinks by one here;
+  the L bit of every strict-configured hop is 1 there and 0 here; and an LSP whose configured
+  route does not end at the session destination terminates at a different node in the two models.
+
+### M19 — the record-route object records the upstream neighbour's address, not this node's
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `rsvp.pr.c:9641`, `:9636-9642`; `rsvp_support.ex.c:1063-1087`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:677-682`
+- **What differs:** The reference writes `my_ip_address`; ours writes the address the Path came
+  from, so each RRO entry pairs this node's name with the PREVIOUS node's address. The reference
+  also appends only on the first Path for a state; ours appends on every Path including refreshes.
+- **Observable:** The RRO carried in the Path and echoed in the Resv. The reference reads
+  `record_routes[size-2]->hop_address` as the egress's next hop and walks the same list for local
+  protection -- both would be one hop off. Latent today, since we read the RRO for neither, but a
+  wire-content mismatch a comparison would show, and duplicated entries grow with every refresh.
+
+### M20 — a plain-LDP Label Mapping updates the wrong NHLFE, and creates one where the reference creates none
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_ldp_topo.pr.c:1395`, `:1399-1402`, `:1337-1343`; `mpls_lib_support.ex.c:451-492`
+- **Ours:** `sim/modules/mpls/src/proc_lsp.cpp:646-663`
+- **What differs:** The reference picks, among the FEC's NHLFEs, the one whose outgoing interface
+  matches the adjacency, and returns nil if none does. Ours takes `nhlfes.back()` irrespective of
+  interface, and when there is no entry at all it BUILDS a fresh NHLFE and FTN binding -- the
+  reference says explicitly at `:1337-1343` that it never creates an NHLFE in response to a
+  mapping.
+- **Observable:** With two equal-cost next hops for one prefix the reference stores each
+  downstream label in the NHLFE facing that neighbour; ours stores both in the last-added one, so
+  one LSP carries the other's outgoing label. An unsolicited or late mapping for an unknown FEC
+  silently materialises an FTN entry here.
+
+### M21 — blockade state is created on the wrong condition, duplicated, and the ResvErr is not forwarded
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `rsvp.pr.c:6546-6570`, `:6577-6641`, `:6692`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:1024-1035`
+- **What differs:** The reference requires a matching path state, the admission-control error code
+  AND that the node is not the destination -- the head end makes no blockade state, it gets an
+  application upcall. It then FINDS OR CREATES one with a lifetime of `refresh_timer *
+  blockade_multiplier`, forwards the ResvErr to each matching resv state's next hop counting each
+  as a Resv sent, and writes the state count. Ours tests only the error code, pushes
+  unconditionally, forwards nothing and writes no statistic.
+- **Observable:** `RSVP.Number of Blockade States` grows by one per received ResvErr, with
+  duplicates accumulating for the whole blockade lifetime, and is produced at the head end too;
+  the ResvErr stops at the first node instead of propagating.
+
+### M22 — a per-flow bandwidth limit is enforced that TE admission control does not have
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `ip_te_support.ex.c:281-333`; `Maximum Bandwidth Per Flow` resolved at `rsvp_support.ex.c:1238-1282`, read only by `ip_output_iface.pr.c:1867-1879`
+- **Ours:** `sim/modules/mpls/src/node.cpp:20-28`
+- **What differs:** The budget comparison itself agrees -- `reserved + bw <= max_reservable` is
+  `avail_bw >= bw`. The extra per-flow gate does not exist on the TE path at all: the attribute it
+  reads is classical-RSVP queue admission, not traffic engineering.
+- **Observable:** An LSP whose bandwidth exceeds the per-flow maximum but fits the interface's
+  remaining reservable bandwidth is admitted there and rejected here, adding one to `RSVP.Number
+  of Rejected Requests` and triggering a switchover the reference never performs. Only bites on a
+  configured value, since the shipped default is -1.
+
+### M23 — the three RSVP state-count statistics are sampled only at the refresh tick
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `rsvp.pr.c:8101`, `:7428-7432`, `:6692`, `:7225-7234`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:1013-1021`
+- **What differs:** The reference samples at the end of the refresh pass AND on every Path
+  arrival, every PathTear (both counts) and every ResvErr. Ours is called only from the refresh
+  action.
+- **Observable:** `RSVP.Number of Path States` has one sample per Path arrival there and one per
+  refresh interval here; a state created and deleted inside one interval is visible there and
+  invisible here.
+
+### M24 — the egress's reservation state: lifetime and reservation style
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `rsvp.pr.c:4183-4186`, `:4289`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:750`, `:757`
+- **What differs:** The reference's egress resv state is given `OPC_DBL_INFINITY` and never
+  expires, and every Resv it builds carries style `RsvpC_Style_Undef` (0). Ours gives the state a
+  finite lifetime and stamps Fixed Filter (2).
+- **Observable:** The style field on every Resv on the wire, 0 against 2 -- which also selects the
+  wildcard against the fixed-filter update path in the reference's path-expiry branch; and if Path
+  refreshes stop, ours deletes the egress resv state while the reference keeps it until a tear.
+
+### M25 — five CSPF arithmetic differences, latent behind M1
+
+- **Module:** mpls
+- **Status:** open, VERIFIED for the code; the observables are PLAUSIBLE and conditional
+- **Reference:** `cspf_support.ex.c:355`, `:261`, `:332`, `:533`, `:470-487`, `:276-345`; `rsvp.pr.c:3862`, `:3973-3979`
+- **Ours:** `sim/modules/mpls/src/cspf.cpp:92`, `:94`, `:43-50`; `src/path.cpp:106-110`; `include/netlab/mpls/path.hpp:201`
+- **What differs:** Path selection is RANDOM -- `floor(uniform(n-1) + 0.5)` then remove, a biased
+  pick giving the end indices half the weight -- against our deterministic Dijkstra. The delay
+  constraint is a WHOLE-PATH filter: the per-edge case is a deliberate `break`, and the sum is
+  checked afterwards; ours prunes during relaxation. There is a SECOND PASS on the delay graph
+  when no cost-graph path satisfies the bound; ours has none. `include_all` IS read and selects
+  Include-All semantics, where ours implements Include-Any only -- and `path.hpp:201`'s claim that
+  it is "read by nothing, exactly as in the reference model" is true of the exported helper and
+  false of the CSPF edge check. The hop-count constraint is never enforced there and is enforced
+  here.
+- **Observable:** None today, because CSPF is never called. Each becomes a path-selection
+  difference the moment M1 is closed. **The random pick is also a determinism hazard worth
+  deciding on in advance**, against `CONTRACT.md`.
+
+### M26 — an LSP's End Time does not end the LSP
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `mpls_ldp_mgr.pr.c:2955-2959`, `:2978-3005`; `mpls_lib_support.ex.c:1250`; `mpls_lsp_mgr.pr.c:1782-1786`
+- **Ours:** `sim/modules/mpls/src/proc_lsp.cpp:195-199`, `:208-211`
+- **What differs:** The reference has two mechanisms: the LDP manager schedules an end-LSP action
+  that clears `lsp_active`, informs the IGP when shortcuts are on and REMOVES THE LSP'S NHLFEs
+  FROM EVERY LABEL SPACE; and the LSP manager separately schedules the release as a CALL
+  interrupt, so no FSM activation and no transition. Ours has only the second, as a self interrupt
+  consumed by a state exit that also sets the release transition. `grep -rn 'end_lsp' src/` is
+  empty.
+- **Observable:** Past End Time the reference removes the NHLFEs so traffic falls back to IP or
+  the backup; ours sends the release but leaves the ingress push NHLFE and FTN entries installed,
+  so the LSP keeps attracting traffic. Separately, the reference's ingress LSP manager stays alive
+  while ours self-destructs.
+
+### M27 — the configured-route walk ignores priority and never checks hop validity, in both protocols
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `rsvp.pr.c:11579-11644`; `mpls_ldp_mgr.pr.c:3121-3182`; pre-sorted by `mpls_path_support.ex.c:1951-1963`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:320-333`, `:575-577`; `src/proc_ldp.cpp:349-351`
+- **What differs:** The reference scans from the current index to the end of the PRIORITY-SORTED
+  list, skips any route with a hop failing `ip_rtab_addr_exists`, returns the first fully valid
+  one and advances the index AT SELECTION, wrapping. Ours clamps the index, checks no hop, and
+  advances AT FAILURE. Our priority scan is computed and then discarded with `(void)best;`, and
+  nothing in `src/` sorts the routes.
+- **Observable:** Routes configured out of priority order are tried in configuration order; a
+  route naming a non-existent hop is tried and fails per-hop instead of being skipped, costing one
+  extra setup attempt per such route. The total attempt count before exhaustion is unchanged.
+
+### M28 — a received Path that cannot be routed leaves its path state behind
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `rsvp.pr.c:8085-8092`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:695`, `:710-715`
+- **What differs:** Spec 15.2 correctly records that a LOCALLY ORIGINATED setup leaves its state
+  behind on a route-query failure. The RECEIVED-Path path is the opposite: a freshly created state
+  is removed and deallocated. Ours uses the leave-behind rule in both places.
+- **Observable:** At a transit LSR that cannot resolve the next ERO hop, ours reports one extra
+  path state until the next refresh tick, and that state joins the refresh pass's Path re-send.
+
+### M29 — CR-LDP's setup-time sample goes into LSP.Traffic In in the reference; ours writes nothing
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `mpls_lsp_mgr.pr.c:1239-1243`; `LSP.Setup Time` is registered only at `rsvp.pr.c:4603`
+- **Ours:** `sim/modules/mpls/src/proc_lsp.cpp:166-177`; `sim/docs/mpls.md:277-284`
+- **What differs:** The reference DOES write a setup-time sample on every CR-LDP ingress, but into
+  a handle registered under the TRAFFIC statistic's name -- the variable is still called
+  `setup_time_lsh` -- so that LSP's `LSP.Traffic In (bits/sec)` series gets one sample whose value
+  is a duration in seconds. `mpls.md` is right that `LSP.Setup Time` is RSVP-only, but its
+  conclusion "a CR-LDP-only run produces no sample" is true of our port and false of the
+  reference.
+- **Observable:** A CR-LDP-only scenario shows one spurious sample per LSP in `LSP.Traffic In
+  (bits/sec)` at head-end establishment there, and a clean series plus no setup figure here.
+
+### M30 — the reroute-time and recovery-time writers are missing on the LDP path
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `mpls_lsp_mgr.pr.c:1247-1255`; `mpls_ldp_mgr.pr.c:1523-1527`
+- **Ours:** `sim/modules/mpls/src/stats.cpp:28-33`; the only writer is `src/proc_mpls_mgr.cpp:251-252`
+- **What differs:** Neither statistic has a writer on the LDP or CR-LDP path. The reference writes
+  recovery time from the ingress LSP manager when a re-signalled LSP reaches the established state
+  with a non-zero `fail_time`; ours writes it from `mpls_mgr` on the recovery notification
+  instead.
+- **Observable:** A CR-LDP run with a failure and recovery produces no `LSP.Traffic Reroute Time
+  (seconds)` sample here, and its recovery-time sample lands at the mapping reset rather than at
+  the LSP coming back up.
+
+### M31 — the PHB encoding differs
+
+- **Module:** mpls
+- **Status:** open, VERIFIED for the encoding; PLAUSIBLE for the numeric observable
+- **Reference:** `mpls_support.ex.c:489-517`, `:519-540`, `:466-487`, `:359-379`
+- **Ours:** `sim/modules/mpls/include/netlab/mpls/exp_phb.hpp:18-24`
+- **What differs:** The reference's PHB is a 6-bit DSCP with the PSC at bits 5-7 (`(phb & 0xE0) >>
+  5`) and the drop precedence at bits 3-4 (`(phb & 0x18) >> 3`), which is what makes its AF11 = 40
+  consistent with both converters -- note its own `create` uses `drop_class << 4` and is
+  inconsistent with that, a reference defect. Ours packs the drop class at bit 8 and the PSC in
+  the low byte. Our EXP extraction is `phb & 0x7` where the reference scans an eight-slot mapping
+  array for the first index holding that PHB.
+- **Observable:** The EXP bits written on a push or swap, and the queue the PHB classifier selects
+  at the output interface, for any PHB that is not a low-three-bit value. Exact figures depend on
+  the `"EXP to PHB"` data-definition file, which is not in the extracted library.
+
+### M32 — the LSP identifier's id comes from the wrong counter
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `mpls_ldp_mgr.pr.c:2304`, `:2382`, `:407`
+- **Ours:** `sim/modules/mpls/src/proc_ldp.cpp:337`, `:155`
+- **What differs:** The reference's `lsp_id_counter` is incremented in the LSP-manager start,
+  which runs for EVERY manager on the node -- ingress, transit and egress alike -- while
+  `local_lsp_id` is set to 0 and never read again. Ours increments the counter the reference
+  abandoned, and only at the ingress.
+- **Observable:** On a node that heads one LSP and transits another, the reference's own LSP gets
+  id 1 if the transit request arrived first and ours gets 0. The LSP hash key and the identifier
+  on the wire differ.
+
+### M33 — an LSP with Start Time exactly 0 starts at the scenario default instead of at 0
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_ldp_mgr.pr.c:2935-2940`
+- **Ours:** `sim/modules/mpls/src/proc_ldp.cpp:319-321`
+- **What differs:** `>= 0` against our `<= 0`; they disagree at exactly 0.
+- **Observable:** An LSP configured with `Start Time = 0` is signalled at t = 0 there and at the
+  scenario-wide LSP start time here, shifting the whole setup sequence and that LSP's setup-time
+  sample.
+
+### M34 — the label space is created on demand by the reference; ours returns null and delivers to IP
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_lib_support.ex.c:1644-1677`, `:600-608`
+- **Ours:** `sim/modules/mpls/src/forward.cpp:216`, `:264`
+- **What differs:** `mpls_label_space_handle_get` returns nil only when MPLS is disabled on the
+  interface; otherwise it CREATES the space. And `mpls_nhlfe_from_label_find` calls
+  `op_sim_end("Fatal MPLS Error:", "No next hop information found in MPLS Table")` on a nil
+  handle. Ours returns nullptr from a map lookup and falls through.
+- **Observable:** On an MPLS-enabled node whose interface has no label space yet, the reference
+  enters the FEC branch, finds no FTN entry and discards; ours delivers to IP. For a labelled
+  arrival with MPLS disabled, the reference ENDS THE SIMULATION and ours pops unknown labels down
+  to one and delivers to IP. Currently unreachable because nothing in `ip` fills `mpls_fec_name`,
+  a recorded open item.
+
+### M35 — the invalid-binding log writes ERROR for a trunk where the reference writes WARNING
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_notif_log_support.ex.c:98-105`
+- **Ours:** `sim/modules/mpls/src/log.cpp:58-65`
+- **What differs:** The reference sets the severity string to `"WARNING:"` for the trunk case and
+  `"ERROR(S):"` for the FEC and LSP cases; ours writes `"ERROR(S)"` for all three.
+- **Observable:** The severity word in the configuration log, and therefore whether the entry
+  reads as a warning or an error in the log viewer.
+
+### M36 — freed NHLFE indices come back in lowest-index order there and FIFO order here
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `mpls_lib_support.ex.c:356-390`
+- **Ours:** `sim/modules/mpls/src/lib.cpp:104-120`
+- **What differs:** `mpls_nhlfe_into_label_space_insert` scans for the first nil hole and reuses
+  it, appending only when there is none; our `freed_nhlfes_` is a FIFO deque.
+- **Observable:** Free index 5 then index 2: the reference's next allocation returns 2 and ours
+  returns 5. NHLFE table indices, and so the order of any dump of the table. Forwarding itself is
+  unaffected, since the selectors read the binding list rather than the index.
+
+### M37 — the openrec state leaves to operational unconditionally in the reference
+
+- **Module:** mpls
+- **Status:** open, unverified
+- **Reference:** `mpls_session_mgr.pr.c:465`, `:35`, `:718-751`
+- **Ours:** `sim/modules/mpls/src/proc_ldp.cpp:927-939`, `:956`
+- **What differs:** The reference's `rcvd_keepalive_message` is a TEMP VAR INITIALISED TRUE, so
+  the openrec-to-operational arc is effectively unconditional even when the exit executive saw a
+  non-KeepAlive, and the condition is tested before the error arc. Ours sets a member only on an
+  actual KeepAlive, so a non-KeepAlive takes the error arc to nonexist. The symmetric opensent
+  case is conditional in both.
+- **Observable:** A peer that answers an Initialization with something other than a KeepAlive
+  drives the reference session into operational anyway; ours resets it. Needs a malformed or
+  reordered exchange to trigger.
+
+### M38 — two small writer-side differences
+
+- **Module:** mpls
+- **Status:** open, VERIFIED
+- **Reference:** `rsvp.pr.c:4871-4872` against `:4885-4903`; `mpls_support.ex.c:430-460`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:564-569`; `src/exp_phb.cpp:10-13`
+- **What differs:** The setup-failed notification is given the wrong timestamp: the reference
+  passes `start_time` BEFORE it is recomputed, i.e. the failed attempt's time, and ours computes
+  the next attempt first and passes that -- `spec-mpls.md` 15.9's "next attempt time" is also
+  wrong. And `std_drop_class_from_exp_table_get` returns 3 for an out-of-range EXP and 1 when the
+  map is absent, else the mapped value; ours returns 0 unconditionally.
+- **Observable:** The timestamp inside the notification log line. The drop-class helper has no
+  caller in our `src/`, so it has no observable today.
+### K1 — ICI formats declare a per-attribute default value; ours initialises every attribute to zero
+
+- **Module:** process
+- **Status:** open, VERIFIED -- a LIVE defect, not a fidelity gap
+- **Reference:** `ip/inet_encap_req.ic.m`, `ip/ip_encap_req_v4.ic.m`, `ip/ip_mac_req.ic.m`, `tcp/tcp_command_v3.ic.m`, `ip/ip_qos_info.ic.m` (all readable with `strings -n 1`); `ip/ip_encap_v4.pr.c:471`, `:508-509`
+- **Ours:** `sim/modules/packet/include/netlab/packet/format.hpp:17-33`; `src/record.cpp:7-12`; `sim/modules/ip/src/formats.cpp:89`; `sim/modules/tcp/src/conn.cpp:1415-1427`; `sim/modules/ip/src/encap.cpp:221-261`
+- **What differs:** **The reference's `.ic.m` and `.pk.m` files are readable as text** -- each ICI
+  record is `@@@<name>@<type>@<default>@<flag>@` -- and nobody on this project had read them;
+  `process.md` §1 records decoding the `.pr.m` layout and does not mention these. `inet_encap_req`
+  declares `TTL@integer@32`, `out_intf_index@integer@-50`, `version@integer@6`,
+  `src_mac_addr@integer@-1`, `vrf_index@integer@-1`. `op_ici_create` initialises to those values,
+  which is why `ip_encap_v4.pr.c:508` can test `if (-1 != vrf_index)` after an unguarded read. Our
+  `FieldDef` cannot express a default and `Record`'s constructor fills every attribute with the
+  kind's zero.
+- **Observable:** **Live in this tree.** `tcp/src/conn.cpp:1415-1427` creates `inet_encap_req` and
+  sets exactly the five attributes the reference's TCP sets, relying on the format for the rest.
+  Ours arrive as zero, so `ip/src/encap.cpp:226` reads `TTL == 0` -- which passes its own range
+  test, so `d.ttl = 0` rather than `kTtlUnset`, and `forwarding.cpp:415` never substitutes the
+  default 32 -- and `:239` reads `out_intf_index == 0`, which is not `kIfaceInvalid`, so
+  `:258-261` installs an `ip_rte_req_v4` that forces **every TCP datagram out interface 0 with no
+  route lookup**. Three modules already carry hand-written workarounds:
+  `udp/src/formats.cpp:270-320` is a module-local `default_table()`, and ospf, isis and eigrp
+  write the sentinels by hand. `ip/src/formats.cpp:89` records the gap as a one-line comment.
+
+### K2 — an attribute with no declared default must make op_ici_attr_get FAIL; ours returns zero and succeeds
+
+- **Module:** process
+- **Status:** open, VERIFIED for the format; PLAUSIBLE for the exact failure code
+- **Reference:** `ip/ip_encap_req_v4.ic.m` (`dest_addr@integer@@`, `multicast_major_port@integer@@` -- empty default); `ip/ip_encap_ind_v4.ic.m` (six such); `ip/ip_encap_v4.pr.c:393-400`, `:299-320`; `tpal/tpal_intf_fr_v2.pr.c:1060-1064`
+- **Ours:** `sim/modules/process/src/kp.cpp:853`, `:885-888`
+- **What differs:** An EMPTY default field in the `.ic.m` is a third state -- the attribute is in
+  the format but has no value until written -- and the get fails for it. `ip_encap_v4` uses
+  exactly that to tell "the higher layer did not name a multicast major port" (warn, use 0) from a
+  port it did name. Ours cannot: `rec_get` always succeeds with zero, and `op_ici_attr_exists`
+  answers from the format alone.
+- **Observable:** Every `== OPC_COMPCODE_FAILURE` branch in a ported model is dead and "not
+  specified" becomes "specified as 0": for `multicast_major_port` that is port 0 rather than a
+  warning; for `ip_encap_ind_v4`'s `src_addr` and `interface_received` it is 0.0.0.0 and interface
+  0 rather than "unknown".
+
+### K3 — op_pk_nfd_is_set is a per-field set flag, not "the value differs from zero"
+
+- **Module:** process
+- **Status:** open, VERIFIED
+- **Reference:** `x25/x25_funcs.ex.c:288-293`, `:393-397`; `tcp/tcp_conn_v3.pr.c:3440-3447`, `:921`, `:6227-6245`; `ip/ip_rte_support.ex.c:1563`, `:12202-12214`; `ip/ip_dispatch.pr.c:9143`; and the format files themselves carry a per-field `set`/`unset` token after the size -- 377 `unset` and 699 `set` across `*/*.pk.m`
+- **Ours:** `sim/modules/process/src/kp.cpp:116-126`, `:519-523`, `:584-588`
+- **What differs:** The reference keeps a boolean per field, set by any setter and cleared by a
+  strip, with the format declaring its initial state. `x25_funcs` uses it purely as "did the set
+  succeed", so a legal code of 0 must read as set. Ours recomputes it from the value, so anything
+  written as 0, 0.0, "" or an empty byte string reads back as unset.
+- **Observable:** **TCP window scaling is never negotiated when the computed shift is 0 -- which
+  is the default configuration**, because the default receive buffer is below 64 KiB and
+  `op_pk_nfd_is_set("Window Scaling Option")` is the only thing that enables it on the peer. X.25
+  clear or reset with cause 0 (the "no additional information" code) takes a fatal error. A PE
+  router's first VRF, index 0, is indistinguishable from "no VRF", so its packets go through the
+  common table. 176 plus 30 call sites depend on it.
+
+### K4 — op_pk_bulk_size_set is ADDITIONAL to the format's field sizes; ours replaces them
+
+- **Module:** process
+- **Status:** open, VERIFIED
+- **Reference:** `ip/ip_encap_v4.pr.c:492-498`, `:549`; `ip/ip_dgram_sup.ex.c:231-237`; `wimax/wimax_support.ex.c:3338-3342`; `rip/rip_v3.pr.c:1613`; `eigrp/eigrp_msg_support.ex.c:302`; `ip/ip_dgram_v4.pk.m` declares `data` = packet, size **0**, while `tcp/tcp_seg_v2.pk.m` declares `data` = packet, size **inherited**
+- **Ours:** `sim/modules/process/src/kp.cpp:408-422`; `sim/modules/packet/src/packet.cpp:73-78`; `src/record.cpp:105-128`; `src/format.cpp:45-48`
+- **What differs:** Reference total = sum of declared field sizes + bulk + encapsulated, and a
+  packet field contributes its DECLARED size, which may be 0, a number, or inherited. Ours has one
+  slot -- either an abstract override or the field sum -- and a packet field is always inherited;
+  `format.cpp:45` refuses to give one a width at all. So the reference's documented idiom, a zero-
+  sized `data` field plus a bulk size, drops our 160-bit IP header or double-counts the payload.
+- **Observable:** Any model following that idiom reports a datagram 20 bytes short or double-
+  counted. Three modules already state the deviation --
+  `bgp/include/netlab/bgp/formats.hpp:118-119` spells it out -- yet **`process-kp-coverage.md`
+  marks `op_pk_bulk_size_set` implemented with no note**, i.e. claims the same observable
+  semantics.
+
+### K5 — op_stat_valid must be false for a statistic the user is not collecting
+
+- **Module:** process
+- **Status:** open, VERIFIED -- the same defect as U1, from the KP side
+- **Reference:** `ip/ip_dispatch.pr.c:11938-11949`; `tcp/tcp_conn_v3.pr.c:1230-1234`, `:1544-1546`, `:1553-1557`
+- **Ours:** `sim/modules/process/src/module.cpp:728-748`
+- **What differs:** Registering and testing the returned handle is, in the reference's own words,
+  "the only way" a model can ask whether the user wants a statistic. We have no notion of
+  "requested", so the answer is always yes. Recorded twice because it is both a KP contract and an
+  output-shape difference; see U1.
+- **Observable:** The "register, test, then decide whether to build the collection machinery"
+  idiom collapses to "always build it" -- for `ip_dispatch` a per-conversation delay table and
+  per-packet bookkeeping the reference skips. 288 `op_stat_valid` call sites against 2383
+  `op_stat_reg` sites.
+
+### K6 — pointer and structure fields carry a copy and a destroy procedure; ours stores a bare pointer
+
+- **Module:** process
+- **Status:** open, VERIFIED for the signature; PLAUSIBLE for the non-op_pk_copy paths
+- **Reference:** `utilities/oms/oms_rr.ex.c:348-349`; `rip/rip_v3.pr.c:1609-1611`; `tcp/tcp_manager_v3.pr.c:714`; `docsis/docsis_msg_support.ex.c:279-282`; `rtp/rtp_session_cli.pr.c:515`; `ethernet/ethernet_mac_v2.pr.c:1292`
+- **Ours:** `sim/modules/process/src/kp.cpp:462-465`, `:627-633`, `:505-510`; `include/netlab/process/kp.hpp:226`, `:260-261`
+- **What differs:** The reference's setters take `(ptr, size_bits, copy_proc, free_proc, sizeof)`;
+  the kernel calls the copy procedure from `op_pk_copy` and the free procedure from
+  `op_pk_destroy`, so a structure field is deep-copied with the packet and freed with it. Ours
+  stores the pointer as a `uint64_t` with no procedures. The coverage table marks these *adapted*
+  with the note "pointer stored in an unsigned field", which names the storage but not the
+  lifetime contract it drops.
+- **Observable:** `op_pk_copy` of a packet carrying a structure field yields two packets aliasing
+  one heap object where the reference gives each its own, and `op_pk_destroy` leaks it where the
+  reference frees it. For the Ethernet VLAN tag, the TCP segment-fields struct, the RIP update set
+  and the DOCSIS MAC header that is a double-ownership bug on every copy -- and the fragment and
+  multicast replication paths copy. 41 plus 57 sites, plus the structure-valued share of 1535
+  `op_pk_nfd_set` sites.
+
+### K7 — numbered fields outside the format are legal; ours rejects any index past the field count
+
+- **Module:** process
+- **Status:** open, VERIFIED
+- **Reference:** `include/ip_dgram_sup.h:35-38` -- "Numbered fields of zero length used for special purposes" -- `VRF_INDEX 1000`, `ROUTE_RECORD 500`, `6PE 501`; `include/oms_rr.h:51`; users `ip/ip_encap_v4.pr.c:509`, `ip/ip_rte_support.ex.c:1563`, `:12202`, `:12214`, `mpls/mpls_mgr.pr.c:4203-4204`, `utilities/oms/oms_rr.ex.c:348`, `:363`
+- **Ours:** `sim/modules/process/src/kp.cpp:577-588`, `:627-639` and the rest of the `op_pk_fd_*` family
+- **What differs:** The reference's indexed-field API addresses a SPARSE MAP: a setter creates a
+  field at any index with an explicit bit size (0 for a pseudo-field), a strip deletes it, and
+  `is_set` reports presence. Ours is a dense array bounded by the registered format, every entry
+  guarded by `index >= fields().size()`. The reference's setter also carries a bit-size argument
+  our three-argument signature has no slot for -- the same missing concept as K4.
+- **Observable:** The MPLS L3VPN VRF hand-off from `ip_encap` and `mpls_mgr` into the route-table
+  choice, the route-record option and the 6PE flag are unportable: every call returns `NotFound`.
+
+### K8 — a procedure interrupt runs with no current process; the reference runs it as the scheduling process
+
+- **Module:** process
+- **Status:** open, VERIFIED for the contract; PLAUSIBLE for op_pro_self inside one
+- **Reference:** `tcp/tcp_conn_v3.pr.c:2487-2600` (`tcp_timeout_retrans` ignores both arguments and still reads and writes `snd_una`, `dup_ack_cnt`, `syn_rcvd`, all `#define`d onto `op_sv_ptr`), scheduled at `:253`, `:263`, `:273`, `:2413`, `:2438`, `:2463` with a nil argument from a CHILD process; same shape at `:2739`, `:2766`
+- **Ours:** `sim/modules/process/src/module.cpp:545-546`, `:349-351`, `:31`
+- **What differs:** Nothing but "the scheduling process is made current" explains a callback that
+  takes no state pointer and still reaches the right connection's state vector. Ours calls
+  `env->fn(env->arg)` with no dispatch, so `cur_proc_` stays null.
+- **Observable:** Inside such a callback `op_pro_self`, `op_pro_argmem_access`,
+  `op_pro_parmem_access` and `op_dist_outcome` all fail with `NoContext`;
+  `op_intrpt_schedule_self` silently targets the module's ROOT instead of the scheduling child;
+  and `op_intrpt_clear_self()` passes an invalid handle whose `!p.valid()` clause then cancels
+  **every** pending self interrupt of the module -- all sibling connections' timers. Latent today
+  because our `std::function` lets a C++ model capture its state, but `op_intrpt_schedule_call`
+  has 437 model call sites and is how the reference's TCP, OSPF and RSVP timers are built.
+
+### K9 — op_pk_tree_id returns the immediate parent's id, not the root of the copy tree
+
+- **Module:** process
+- **Status:** open, PLAUSIBLE
+- **Reference:** `umts/umts_support.ex.c:4244-4262`, `:4218-4225`, `:4134`; a real two-level chain at `ip/ip_rte_support.ex.c:3197` then `:5057`
+- **Ours:** `sim/modules/packet/src/packet.cpp:65-71`
+- **What differs:** Ours agrees for an original and for one copy, and diverges from the second
+  copy on. The name, the UMTS comments and the always-paired id logging all point one way, but no
+  call site forces it; the coverage table already marks this *adapted*.
+- **Observable:** Duplicate detection by tree id -- UMTS repeaters, wireless pipeline duplicates
+  -- fails to match packets more than one copy from the original. What would settle it: one
+  reference site comparing the tree ids of two packets known to be copies at different depths.
 ### S1 — the reference's ECMP duplicate check never fires for a router next hop
 
 - **Module:** isis

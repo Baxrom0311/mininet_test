@@ -1,5 +1,10 @@
 # tcp module (netlab::tcp) — implementation notes
 
+> **Known disagreements with the reference live in [`reference-findings.md`](reference-findings.md).**
+> That register is the list this document defers to: an entry there is open until a pull request
+> closes it, and a machine-checked test keeps the declared count honest. Anything this document
+> says that the register contradicts, the register wins.
+
 Library `netlab_tcp`. Depends on `core`, `kernel`, `packet`, `netaddr`, `process`, `results`.
 The behaviour this module implements is specified in `sim/docs/spec-tcp.md` (OPNET Modeler 14.5
 `tcp_manager_v3` / `tcp_conn_v3`); that document is the contract and carries the corrections the

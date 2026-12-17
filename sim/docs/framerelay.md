@@ -4,6 +4,12 @@ Library `netlab_framerelay`, namespace `netlab::framerelay`. Everything here is 
 `netlab::process`: a static FSM table, executives bound by name, and the kernel reached only
 through the `op_*` KP layer.
 
+> **The reference's source was read against this module on 2026-12-18** and produced ten
+> recorded disagreements, F1-F10 in [`reference-findings.md`](reference-findings.md). Two are
+> verified by hand; F1 (the FRAD reads its stream number where the reference dispatches on the
+> packet's format) supersedes the lead in `node-models.md` section 4a. That register is
+> machine-checked and can only shrink.
+
 This module was written against the behaviour of the reference simulator's Frame Relay model suite,
 studied read-only on the server and on the Windows VM. No reference code, text, model file, header
 or API symbol is reproduced anywhere in this repository; what is recorded below is behaviour,
@@ -411,7 +417,7 @@ more memory than a hundred idle nodes, so PVC count, not node count, is what siz
 run.
 
 Both columns are measured deliberately, not as defaults: `AccessConfig::pvc_statistic_limit`
-**defaults to 64**, matching the reference's own per-connection statistic limit, so an unmodified
+**defaults to 1024**, matching the reference's own per-connection statistic limit of 1024 (`frms_frad_conn_v2.pr.c:43`, and fact F17 in this document), so an unmodified
 1000-PVC FRAD sits near the cheaper column with only its first 64 PVCs individually instrumented.
 The expensive column is what a model builder gets by raising that limit, and the table says what
 raising it costs. This is the one place in the module where the statistic volume is already
@@ -558,10 +564,17 @@ The module adds no `op_*` or `OPC_*` name of its own: every one it uses is alrea
   times are receptions and its last sample is the final ratio. This module writes a sample
   whenever its own destroyed count changes. The formula and the counters are the same; the sample
   stream is not. Open item 4 covers the other half of this (the accumulator being per module).
-* **FR-D9 — `VC Queue Size` 0 means unbounded here.** The reference applies the configured bound
-  unconditionally, so a size of 0 there refuses every frame. Ours treats 0 as "no bound", which
-  is what the builder's defaults produce; a model that wants the reference's behaviour has to
-  state a bound.
+* **FR-D9 — `VC Queue Size` 0 means unbounded here.** ~~The reference applies the configured bound
+  unconditionally, so a size of 0 there refuses every frame.~~ **Half of this was wrong, corrected
+  2026-12-18 (finding F10).** The reference does *not* apply the bound unconditionally:
+  `frms_higher_layer_frame_enqueue` tests `fr_traffic_shaping == OPC_BOOLINT_ENABLED`
+  (`frms_frad_conn_v2.pr.c:830`) and only then compares against the queue size; the else branch at
+  `:846` inserts without any bound, so a non-shaping PVC's transmit list is unbounded there too.
+  Our gating on `p.cfg.traffic_shaping` (`access.cpp:358-365`) therefore **matches**. What remains
+  true is the rest: ours treats 0 as "no bound", which is what the builder's defaults produce, where
+  the reference's `0 < 0` refuses every frame — so a *shaping* PVC configured with queue size 0 is
+  the only case that still differs. This also settles the open half of open item 14 in our favour:
+  the reference has no FRAD-side transmit buffer bound, so our unbounded port subqueue is faithful.
 
 ## 9. What is not implemented
 
@@ -767,7 +780,7 @@ not a statement the experiment supported. Rebuilding the whole dependency chain 
   (`0.99375000000000013` against `0.99375000000000002`).
 
 The cause is the one place the module divides by a product:
-`load_bits / (drate_for_util * window)` in `fr_access::handle_higher_layer`, which relaxed
+`100.0 * bits / drate_for_util` in `fr_access::handle_higher_layer` (`access.cpp:468`) -- the same expression as the reference's `frms_frad_conn_v2.pr.c:1681` -- which relaxed
 arithmetic is free to reassociate. **Not a defect** — no compiler is required to preserve bit
 patterns under flags whose documented purpose is to change them — but it is the honest boundary of
 the reproducibility claim, and it is worth knowing that it is *only* that boundary: not one counter,

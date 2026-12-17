@@ -127,6 +127,19 @@ A real OPNET Modeler 14.5 installation is on the server. Everything in it may be
 Read the `.ex.c` files first: they are hand-written rather than generated, and they hold the
 arithmetic.
 
+**The format files are readable too (found 2026-12-18).** `strings -n 1 <file>.ic.m`, and the same
+on a `.pk.m`, render one record per attribute or field — an ICI attribute as
+`@@@<name>@<type>@<default>@<flag>@`. That settles two things the C alone only hints at, and both
+turned out to be defects on our side (findings K1 to K4 in `sim/docs/reference-findings.md`): an ICI
+attribute carries a **declared default**, so `op_ici_create` does not hand the model zeroes, and an
+*empty* default is a third state meaning "no value until written"; and a packet field carries a
+**declared initial set/unset state and a declared size**, which may be `0` or `inherited`, so
+`op_pk_nfd_is_set` is a flag rather than a test against zero and `op_pk_bulk_size_set` adds to the
+field sizes instead of replacing them. `sim/docs/process.md` §1 records that the `.pr.m` layout was
+decoded; these two were not read until a defect sent somebody looking, and one of them was already
+sending every TCP datagram in this tree with a TTL of zero out of interface 0. Read the format file
+before porting a model that creates an ICI or writes a packet field.
+
 **Do not assume a library is unreadable.** Two of this project's own open items were recorded as
 unsettleable "because the reference computes them inside a library that ships as a header and a
 binary" (`sim/docs/atm.md`, the queue-delay jitter and the EFCI threshold). That is false:

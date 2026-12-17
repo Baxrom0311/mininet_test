@@ -1,5 +1,10 @@
 # `rip` — RIP (RFC 1058 / RFC 2453) as the process model `rip_v3`
 
+> **Known disagreements with the reference live in [`reference-findings.md`](reference-findings.md).**
+> That register is the list this document defers to: an entry there is open until a pull request
+> closes it, and a machine-checked test keeps the declared count honest. Anything this document
+> says that the register contradicts, the register wins.
+
 Library `netlab_rip`, namespace `netlab::rip`, module `sim/modules/rip`.
 
 The behaviour specification is [`spec-rip.md`](spec-rip.md), written from a clean-room study of the
@@ -146,12 +151,20 @@ Three further divergences are ours, not fixes of a defect:
   a node's update times depend on the order the nodes initialised in, so each node keeps its own.
   The two differ only in a scenario that mixes an update interval above the stop time with other
   nodes.
-* **The convergence duration is written once, when the simulation ends**, over the window the
+* ~~**The convergence duration is written once, when the simulation ends**, over the window the
   node's own activity spanned, and only into the **local** `RIP.Router Convergence Duration`.
   `RIP.Network Convergence Duration (sec)` is the whole network's window, which only the shared
   helper spec 19.6 asks for can produce, so it is registered and left unwritten rather than filled
   with per-node values (spec 18.14.5). The two **activity** statistics are written at each of the
-  four sites of spec 15.3, as the reference does.
+  four sites of spec 15.3, as the reference does.~~
+  **This was wrong on both halves, corrected 2026-12-18 (finding R1).** The shared helper is
+  `utilities/oms/oms_routing_convergence.ex.c`, 40 KB of readable source in the reference
+  installation, and a faithful implementation of its semantics already exists in this tree at
+  `sim/modules/ospf/include/netlab/ospf/convergence.hpp`, with a test. Nothing was ever missing.
+  And the reference writes NO sample at a trigger: `oms_routing_convergence_event_trigger` opens a
+  cycle and arms a call interrupt at `now + tau`; all three `op_stat_write_t` calls live in
+  `_timer_expiry`. So the four sites of spec 15.3 are not "as the reference does" -- the reference
+  has one write site, not four. See R1 in `reference-findings.md`.
 * **The entry blob follows the RFC where the reference has no wire format.** The Next Hop slot
   carries RFC 2453's 0.0.0.0 sentinel instead of `IPC_ADDR_INVALID` (the codec translates both
   ways, so the sentinel is what the model sees and the round trip is exact), and the metric is

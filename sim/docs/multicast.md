@@ -1,5 +1,10 @@
 # multicast — IP multicast (IGMP and PIM sparse mode)
 
+> **Known disagreements with the reference live in [`reference-findings.md`](reference-findings.md).**
+> That register is the list this document defers to: an entry there is open until a pull request
+> closes it, and a machine-checked test keeps the declared count honest. Anything this document
+> says that the register contradicts, the register wins.
+
 Library `netlab_multicast`, namespace `netlab::multicast`, sources in
 `sim/modules/multicast/`. The behaviour contract is `sim/docs/spec-ip-multicast.md`; section 29 of
 that file holds the corrections and clarifications this implementation produced, and this document
