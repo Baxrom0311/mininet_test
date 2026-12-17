@@ -68,9 +68,15 @@ StationNode EthBuilder::add_station(const std::string& name, const StationOption
     // each partition has got through its time-0 interrupts (see shared.hpp).
     shared_->addresses().register_mac(st.mac, opt.address, false, false);
 
-    // MAC stream 0 <-> transceivers.
-    (void)net_->add_stream(st.mac, st.port.tx, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
-    (void)net_->add_stream(st.port.rx, st.mac, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
+    // MAC stream 2 <-> transceiver channel 0, which is what `ethernet_station_adv` wires: its
+    // `hub_rx0` channel 0 enters the MAC on stream 2 and the MAC leaves on stream 2 for
+    // `hub_tx0` channel 0, with stream 0 reserved for the higher layer. (The station's
+    // transceivers declare four channels and wire all four, on MAC streams 2..5; we build one --
+    // see sim/docs/node-models.md section 3.) Nothing behavioural rests on the index: both sides
+    // find the transceiver stream by looking for a module that is one, not by number
+    // (topology.cpp, out_stream_to_transceiver), which is why this was free to be wrong.
+    (void)net_->add_stream(st.mac, st.port.tx, process::StreamAttrs{kMacTransceiverStream, 0, SimTime{}, process::IntrptMethod::Scheduled});
+    (void)net_->add_stream(st.port.rx, st.mac, process::StreamAttrs{0, kMacTransceiverStream, SimTime{}, process::IntrptMethod::Scheduled});
     // Statistic wires: transmitter busy -> instat 0, receiver busy -> instat 1.
     (void)net_->add_statwire(st.port.tx, st.mac,
                              process::StatwireAttrs{std::string(stat_name::kTxBusy), kTransmittingInstat, SimTime{},
@@ -95,15 +101,16 @@ StationNode EthBuilder::add_station(const std::string& name, const StationOption
 
         (void)net_->add_stream(st.source, st.mac_if, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
         (void)net_->add_stream(st.mac_if, st.sink, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
-        (void)net_->add_stream(st.mac_if, st.mac, process::StreamAttrs{1, 1, SimTime{}, process::IntrptMethod::Scheduled});
-        (void)net_->add_stream(st.mac, st.mac_if, process::StreamAttrs{1, 1, SimTime{}, process::IntrptMethod::Scheduled});
+        // `eth_mac_intf` stream 1 <-> MAC stream 0, as `ethernet_station_adv` has it.
+        (void)net_->add_stream(st.mac_if, st.mac, process::StreamAttrs{1, kMacHigherLayerStream, SimTime{}, process::IntrptMethod::Scheduled});
+        (void)net_->add_stream(st.mac, st.mac_if, process::StreamAttrs{kMacHigherLayerStream, 1, SimTime{}, process::IntrptMethod::Scheduled});
     } else if (!opt.higher_model.empty()) {
         process::ModuleAttrs hl;
         hl.process_model = opt.higher_model;
         hl.subqueues = 1;
         st.mac_if = *net_->add_module(st.node, "llc", process::ModuleKind::Queue, hl);
-        (void)net_->add_stream(st.mac_if, st.mac, process::StreamAttrs{0, 1, SimTime{}, process::IntrptMethod::Scheduled});
-        (void)net_->add_stream(st.mac, st.mac_if, process::StreamAttrs{1, 0, SimTime{}, process::IntrptMethod::Scheduled});
+        (void)net_->add_stream(st.mac_if, st.mac, process::StreamAttrs{0, kMacHigherLayerStream, SimTime{}, process::IntrptMethod::Scheduled});
+        (void)net_->add_stream(st.mac, st.mac_if, process::StreamAttrs{kMacHigherLayerStream, 0, SimTime{}, process::IntrptMethod::Scheduled});
     }
     return st;
 }
@@ -148,8 +155,11 @@ SwitchNode EthBuilder::add_switch(const std::string& name, int ports, kernel::Pa
         net_->set_attr(mac, "MAC Parameters.Operational Mode", process::AttrValue{std::int64_t{1}});
         Port p = add_transceivers(sw.node, "hub", i);
         p.mac = mac;
-        (void)net_->add_stream(mac, p.tx, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
-        (void)net_->add_stream(p.rx, mac, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
+        // MAC stream 2 <-> transceiver channel 0, as `ethernet4_switch_adv` and
+        // `ethernet4_bridge_adv` wire it (`hub_rx_to_mac_00` is src 0 / dest 2, `mac_0_to_hub_tx0`
+        // is src 2 / dest 0). Stream 1 goes to the dispatch, below.
+        (void)net_->add_stream(mac, p.tx, process::StreamAttrs{kMacTransceiverStream, 0, SimTime{}, process::IntrptMethod::Scheduled});
+        (void)net_->add_stream(p.rx, mac, process::StreamAttrs{0, kMacTransceiverStream, SimTime{}, process::IntrptMethod::Scheduled});
         (void)net_->add_statwire(p.tx, mac,
                                  process::StatwireAttrs{std::string(stat_name::kTxBusy), kTransmittingInstat,
                                                         SimTime{}, process::IntrptMethod::Scheduled, {}});
@@ -288,6 +298,9 @@ CoaxStation EthBuilder::add_coax_station(const std::string& name, const BusNode&
         st.sink = *net_->add_module(st.node, "sink", process::ModuleKind::Processor, sink_attrs);
         (void)net_->add_stream(st.source, st.mac_if, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
         (void)net_->add_stream(st.mac_if, st.sink, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
+        // The coax MAC's streams are FIXED, not discovered: 0 is the bus transceivers and 1 the
+        // higher layer, which is what `eth_mac_v2` reads (spec-ethernet-arp.md section 16).
+        // The ptp station's renumbering above must not reach here.
         (void)net_->add_stream(st.mac_if, st.mac, process::StreamAttrs{1, 1, SimTime{}, process::IntrptMethod::Scheduled});
         (void)net_->add_stream(st.mac, st.mac_if, process::StreamAttrs{1, 1, SimTime{}, process::IntrptMethod::Scheduled});
     } else if (!opt.higher_model.empty()) {

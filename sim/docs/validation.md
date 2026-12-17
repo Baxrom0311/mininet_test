@@ -4237,3 +4237,83 @@ for models authored in the interface.
   transition names, which are by design). Against `frelay`, `fr_switch`'s list is at lines 84-91
   and no flagged line falls in it; section 7's four 8-grams are gone.
 - Full `ctest`: 39/39, UI on. The two long suites are included.
+
+## 29. Node models: the reference's device structure becomes machine-readable (2026-12-18)
+
+Every validation case so far has been built by a hand-written builder, because the reference's
+node models are binary and no text converter ships with the installation. That made the devices
+the one part of the reference nothing could check mechanically: a process model's states could be
+read out of its `.pr.c`, but which modules a router contains and how they are wired was read by
+eye, once, by whoever wrote the spec.
+
+That is no longer so. The reference's own External Model Access API (`Ema_Model_Code_Gen`) emits a
+C program that recreates any model, and an extractor over that program yields the module list,
+each module's process model, the stream wiring with both indices, the statistic wires with their
+source statistic and destination instat index, and the transceiver channel counts. The tooling is
+outside the repository under `~/netlab-oracles/opnet/ema/`, because the generated program is the
+reference's output; `sim/docs/node-models.md` records what it found.
+
+**What it validated.** Thirty-one devices were read. The ethernet family's structure was already in
+`spec-ethernet-arp.md`, studied by hand, so the ethernet half of those
+thirty-one is first of all a check on that document -- and apart from one line it holds. The hub's wiring (`hub_rx<n>` into stream `n` of the hub, out of stream
+`n` to `hub_tx<n>`, receiver `busy` into instat `n`), the switch's convention (MAC source stream 1
+to switch destination stream `n`, back out of switch stream `n` into MAC stream 1, MAC stream 0 to
+its transceivers), and the workstation's `hub_rx_0_0`/`hub_tx_0_0` naming are each exactly what
+the spec records. `EthBuilder::add_hub` reproduces `ethernet4_hub_adv` in every stream index and
+every statistic wire; `add_station`'s two statistic wires match `ethernet_station_adv`'s, instat 0
+for the transmitter and instat 1 for the receiver.
+
+**What it found wrong.** The spec's switch stream convention said "stream 0 of each MAC is
+towards its transceivers", and the builder followed it. The model's own generated text says
+`hub_rx_to_mac_00` is source stream 0 / destination stream **2** and `mac_0_to_hub_tx0` is source
+stream **2** / destination 0: the transceivers sit on MAC stream 2, stream 1 is the dispatch, and
+on a station stream 0 is the higher layer. `ethernet4_bridge_adv` is identical. `add_station` and
+`add_switch` are corrected, the spec line with them.
+
+Nothing behavioural rested on it, and that is the point: the MAC and the bridge find a transceiver
+stream by asking whether the module at its far end is one, never by index
+(`out_stream_to_transceiver`), so 39/39 passed either way. A structural error that no behavioural
+suite can see is exactly what a structural test is for, so the `[node]` cases of
+`netlab_ethernet_tests` now pin `ethernet4_hub_adv`, `ethernet4_switch_adv` and
+`ethernet_station_adv` module for module, stream for stream and wire for wire, in both
+directions. A fourth case holds the coax MAC apart: `eth_mac_v2` reads its streams by number, 0
+for the bus and 1 for the higher layer, so `add_coax_station` must not be renumbered -- and the
+first attempt at this change did renumber it, which that case would have caught.
+
+**What it opened.** `ethernet_station_adv`'s transceivers declare four channels each and wire all
+four into MAC streams 2..5; ours build one. Nothing read so far says why, or whether traffic can
+reach channels 1 to 3, and `node-models.md` section 3 records it as open rather than resolved.
+
+**What it measured.** The thirty-one devices name 44 process models and we have 19. Thirteen of the
+twenty-five absences are genuine -- `dhcp_mgr` (eleven devices), `server_mgr` (six),
+`oms_resource_manager` (six), `igrp` (five), `ip_system_management` (five), `legacy_protocols`
+(four), `rrp_mgr` (three), plus `fddi_mac_v4`, `tr_mac_op_v2`, `fddi_hub_proc`, `tr_hub_proc` and
+`ip_vpn_config`. The `ams_*` and `frms_*` entries are our own naming of layers we do implement
+(`atm.md` section 15a records that for ATM; `framerelay.md` does not for Frame Relay).
+
+**A second disagreement, found and left for its own change.** `framerelay.md` says `fr_access`
+puts the higher layer on stream 0 and port *p* on stream *p*+1, and `access.cpp` implements it:
+it reads `op_intrpt_strm()` and takes `strm - 1` as the port. `fr4_station_adv` is the reverse --
+port *p* is FRAD stream *p* and the application is stream N, the port count. Unlike the ethernet
+case this index is load-bearing, because `fr_access` reads the number instead of discovering the
+far end, so correcting it means changing the process model and the builder together. Recorded in
+`node-models.md` section 4a; not touched here.
+
+**The coax station confirmed the spec and our constants.** `ethcoax_station_adv` has its MAC
+leave stream 0 for the bus transmitter and stream 1 for `eth_mac_intf` -- the opposite of the
+point-to-point station, which is why `add_coax_station` must not be renumbered with it -- and its
+three input wires arrive on instat 0, 1 and 2 for the deference variable, the receiver's collision
+status and the transmitter's `busy`, exactly as `kBusDeferenceInstat`, `kBusCollisionInstat` and
+`kBusTransmittingInstat` have it. The one structural difference is a recorded design choice: the
+reference drives carrier and collision from the station's own bus receiver, we from one medium
+process per segment, so two of a coax station's wires leave a module of another node and a
+per-node comparison cannot see them. The test states that instead of omitting them.
+
+**Something our bridge already covers.** `fddi16_switch_adv` and `tr16_switch_adv` have the same
+seventeen-module shape as `ethernet16_switch_adv` and run the very same `bridge_dispatch_v2`;
+only the per-port MAC differs. What those devices need from us is a MAC, not a switch.
+
+**What is not claimed.** Thirty-one of 404 node models have been read, and only the four devices
+`EthBuilder` makes are held to them by a test. The other twenty-seven are recorded in
+`node-models.md` and nowhere else, and the promoted attributes -- 84 on the ethernet gateway, 87
+on the layer-3 switch -- are counted but not extracted field by field.

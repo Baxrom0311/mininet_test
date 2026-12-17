@@ -104,6 +104,27 @@ enum class MediumKind : std::uint8_t {
 
 enum class BurstStatus : std::uint8_t { Off = 0, On = 1 };
 
+// ---- stream indices of a point-to-point MAC --------------------------------------------------
+// The node models of the studied library put the higher layer on stream 0 and the transceivers
+// on stream 2: `ethernet_station_adv` wires `eth_mac_intf` stream 1 to MAC stream 0 and
+// `hub_rx0` channel 0 to MAC stream 2, and `ethernet4_switch_adv` and `ethernet4_bridge_adv`
+// wire `hub_rx_to_mac_00` as source 0 / destination 2 with `mac_0_to_hub_tx0` as source 2 /
+// destination 0, the dispatch keeping stream 1. Read mechanically out of the reference's own
+// model-recreation programs on 2026-12-18; `spec-ethernet-arp.md` section 2 had recorded stream
+// 0 for the transceivers, which is what this project built until then.
+//
+// Nothing behavioural rests on these numbers. Both the MAC and the bridge find a transceiver
+// stream by asking whether the module at its far end IS a transceiver
+// (`out_stream_to_transceiver` in topology.cpp), never by index, which is exactly why the wrong
+// numbers cost nothing and went unnoticed. They are corrected because a node model is part of
+// what this project reproduces, and the `[node]` cases of `netlab_ethernet_tests`
+// (tests/test_node_agreement.cpp) now hold the builder to them, device by device.
+//
+// The coax MAC (`eth_mac_v2`) is NOT covered by these: its streams are fixed at 0 for the bus
+// transceivers and 1 for the higher layer, and it reads them by number.
+inline constexpr int kMacHigherLayerStream = 0;
+inline constexpr int kMacTransceiverStream = 2;
+
 // ---- statwire indices of a MAC ---------------------------------------------------------------
 inline constexpr int kTransmittingInstat = 0;
 inline constexpr int kReceivingInstat = 1;

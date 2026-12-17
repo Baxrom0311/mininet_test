@@ -94,10 +94,13 @@ hub_rx_<n> --> mac_<n> --> eth_switch (bridge_dispatch_v2, queue)
 hub_tx_<n> <-- mac_<n> <--
 ```
 
-- Stream convention: `mac_<n>_to_eth_switch` has src stream 1 on the MAC and dest stream `n` on the switch; `eth_switch_to_mac_<n>` has src stream `n` on the switch and dest stream 1 on the MAC. Stream 0 of each MAC is towards its transceivers `[nd:switch]`.
+- Stream convention: `mac_<n>_to_eth_switch` has src stream 1 on the MAC and dest stream `n` on the switch; `eth_switch_to_mac_<n>` has src stream `n` on the switch and dest stream 1 on the MAC. **Stream 2** of each MAC is towards its transceivers, not stream 0 `[nd:switch]`. (Corrected 2026-12-18: this line said stream 0 until the node model was read mechanically. `ethernet4_switch_adv` wires `hub_rx_to_mac_00` as src stream 0 / dest stream 2 and `mac_0_to_hub_tx0` as src stream 2 / dest stream 0; `ethernet4_bridge_adv` is identical. Nothing behavioural rested on it -- the MAC finds a transceiver stream by asking whether the far module is one, never by index, section 5.4 -- which is why the error survived every suite. See sim/docs/node-models.md.)
 - Promoted attributes: `Bridge Parameters` = `<queue>.Bridge Configuration`, `Switch Port Configuration` = `<queue>.Port Configuration`, `Switch Port Group Configuration`, `VLAN Parameters` = `<queue>.VLAN Configuration`, `LACP System Priority`, `Ethernet Parameters (P<n>)` = `mac_<n>.MAC Parameters` `[nd:switch]`.
 - The only difference between the "bridge" and "switch" node models is the name of the queue module and the default MAC-parameter preset (`Default (Switch)`); both run the same three processes `[nd:switch]` `[nd:bridge]`.
 - Statistic groups: `Bridge.*`, `RSM.*`, `Switch Output Port.*` (QoS queues, one set per queue) and `VLAN.*` (per-VLAN, dimensioned `VLAN <id>`); see section 11.6 `[mre.c]` `[disp.c]` `[bpe.c]`.
+
+- Station stream convention `[nd:station]`: the MAC keeps **stream 0** for its higher layer (`eth_mac_intf` src stream 1 to MAC dest stream 0, MAC src stream 0 back to `eth_mac_intf` dest stream 1) and reaches its transceivers on **streams 2..5** -- `hub_rx0` channels 0..3 into MAC streams 2..5, MAC streams 2..5 out to `hub_tx0` channels 0..3. The shipped station's transmitter and receiver each declare four channels; why, and whether traffic can reach channels 1 to 3, is open (sim/docs/node-models.md section 3). Read mechanically 2026-12-18.
+- The coax MAC (`eth_mac_v2`) is the exception: its streams are FIXED and read by number, 0 for the bus transceivers and 1 for the higher layer (section 16).
 
 Hub (`ethernet<N>_hub_adv`, N in {4,8,16,32,64,128,256}) `[nd:hub]`:
 

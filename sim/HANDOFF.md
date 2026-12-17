@@ -401,6 +401,38 @@ Two things this wave is worth remembering for:
   an integer, and all three broke at once. One relay pattern, three copies.
 
 ## Next steps
+0. **The devices (2026-12-18).** The reference's 404 node models can now be read mechanically --
+   `Ema_Model_Code_Gen` emits a program that recreates any model, and the extractor under
+   `~/netlab-oracles/opnet/ema/` turns that into the module list, each module's process model, the
+   stream wiring with both indices, the statistic wires and the transceiver channel counts.
+   Thirty-one devices are read and recorded in `sim/docs/node-models.md`. They confirmed
+   `spec-ethernet-arp.md`'s ethernet node structure except for one line that was wrong -- the
+   MAC's transceiver streams are index 2, not 0, now fixed in the builder and pinned by a test --
+   found a second and bigger disagreement in Frame Relay, and left one question open
+   (`ethernet_station_adv`'s four transceiver channels). Four pieces of work follow, in this order:
+   - **The FRAD's stream layout.** `fr_access` reads `op_intrpt_strm()` with the higher layer on
+     stream 0 and port *p* on stream *p*+1; `fr4_station_adv` has port *p* on stream *p* and the
+     application on stream N, the port count. The index is load-bearing here -- the process model
+     reads the number rather than discovering what is at the far end -- so the model and the
+     builder change together. See `node-models.md` section 4a, and do not trust `framerelay.md`
+     section 2 on this point until it is done.
+   - **The thirteen missing process models**, worst first: `dhcp_mgr` (needed by eleven of the
+     thirty-one), `server_mgr` (six), `oms_resource_manager` (six), `igrp` (five),
+     `ip_system_management` (five), `legacy_protocols` (four), `rrp_mgr` (three), then the four
+     media models `fddi_mac_v4`, `tr_mac_op_v2`, `fddi_hub_proc` and `tr_hub_proc`, and
+     `ip_vpn_config`. Note that `fddi16_switch_adv` and `tr16_switch_adv` run our own
+     `bridge_dispatch_v2` as their switch module and differ only in the per-port MAC, so those two
+     devices want a MAC from us and not a switch. The `ams_*` and `frms_*` names in the census are
+     our own naming of layers we do implement, not absences.
+   - **Extend the node agreement test.** It exists: the `[node]` cases of `netlab_ethernet_tests`
+     (`tests/test_node_agreement.cpp`) pin `ethernet4_hub_adv`, `ethernet4_switch_adv` and
+     `ethernet_station_adv` module for module, stream for stream and wire for wire, in both
+     directions, and a fourth case holds `ethcoax_station_adv`'s fixed numbering apart. Every
+     further device wants the same treatment; `process::Network` already exposes all of it
+     (`objects_of`, `module(id)->attrs().process_model`, `stream(id)->attrs`).
+   - **The remaining 373 node models**, and the promoted attributes field by field: a device's
+     configuration surface is 84 attributes on the ethernet gateway and 87 on the layer-3 switch,
+     and those are counted but not yet extracted.
 1. ~~**The loaded coax operating point.**~~ **DONE 2026-12-10, it disagreed, and the disagreement
    was FIXED on 2026-12-11 - see the E-V6 paragraph above; what follows is why the case was built
    and what it found, which is still the record.**
