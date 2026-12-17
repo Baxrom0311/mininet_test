@@ -31,7 +31,8 @@ add_executable(netlab_ethernet_tests
   tests/test_vlan.cpp
   tests/test_determinism.cpp
   tests/test_deference.cpp
-  tests/test_stat_shape.cpp)
+  tests/test_stat_shape.cpp
+  tests/test_node_agreement.cpp)
 target_include_directories(netlab_ethernet_tests PRIVATE tests)
 target_link_libraries(netlab_ethernet_tests PRIVATE netlab_ethernet Catch2::Catch2WithMain)
 add_test(NAME netlab_ethernet_tests COMMAND netlab_ethernet_tests)
