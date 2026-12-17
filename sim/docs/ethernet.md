@@ -1529,3 +1529,12 @@ on this particular format.
 format has five attributes with `hsrp_info` last and unsigned, that the four integers are
 width-free, and that `arp`'s write round-trips. Checked by removing the attribute again — the
 census case and the new case both failed.
+
+### `state_vars` describes our own state (2026-12-17)
+
+This module's `FsmDef::state_vars` (and `temp_vars`) list the members its own classes declare, in
+our names and our C++ types — not the reference's state-variable block, which is C in the
+reference's header types and identifiers. `sim/CONTRACT.md`'s clean-room rule enumerates what may
+be taken from the installation and a declaration is not on that list. The convention is in
+`sim/docs/model-authoring.md`; the change and what it was measured against are in
+`sim/docs/validation.md` section 28.

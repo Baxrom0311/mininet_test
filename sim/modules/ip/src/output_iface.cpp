@@ -28,7 +28,15 @@ const FsmDef& IpOutputIface::table() {
             {"init2", "idle", "default", "", "tr_init2"},
             {"idle", "idle", "", "", "tr_idle"},
         };
-        d.state_vars = {"OmsT_Qm_Info qm_info", "Boolean processor_busy"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"ModuleData* md_",
+                        "std::int32_t iface_",
+                        "QueueManager qm_",
+                        "bool busy_",
+                        "std::vector<double> delay_mean_",
+                        "std::vector<std::uint64_t> delay_count_"};
         d.doc = "Output interface queuing: classification, enqueue tests, scheduling, departures.";
         return d;
     }();

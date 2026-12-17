@@ -29,7 +29,12 @@ const FsmDef& OspfProcessModel::table() {
             {"Idle", "Idle", "ROUTING_TABLE_CALC", "routing_table_calc", "tr_spf"},
             {"Idle", "Idle", "default", "", "tr_idle_stay"},
         };
-        d.state_vars = {"OspfT_Router* router", "List* ospf_intrpt_info_cache_lptr"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"OspfRouter* router_",
+                        "OspfModuleData* md_",
+                        "std::vector<CachedRedist> cache_"};
         d.doc = "One OSPF process (one AS): the router, its areas and the five message handlers.";
         return d;
     }();

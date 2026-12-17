@@ -79,8 +79,12 @@ const FsmDef& OspfInterfaceProc::table() {
             {"Backup", "Backup", "default", "", "tr_bdr_stay"},
             {"Init", "Down", "default", "", "tr_60"},
         };
-        d.state_vars = {"OspfT_Interface* interface_ptr", "OspfT_Interface_Event current_event",
-                        "OspfT_Dr_Status router_dr_status"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"OspfInterface* intf_",
+                        "InterfaceEvent event_",
+                        "DrStatus dr_status_"};
         d.doc = "OSPFv2 interface state machine, DR/BDR election and the Hello protocol.";
         return d;
     }();

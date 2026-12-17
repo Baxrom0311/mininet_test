@@ -4169,3 +4169,71 @@ orders, the six attributes with their kinds in order, and that the handoff round
 and 4 out, 192.168.0.1 in and out, `next_addr v6` unset. **145 assertions in 6 test cases.** Checked
 by putting `ip`'s `next_addr` back to `int_(..., 64)`: the census case named `ip_arp_req_v4` and the
 new case failed.
+
+---
+
+## 28. `state_vars` and `temp_vars` stop carrying the reference's declarations (2026-12-17)
+
+Opening `ip_arp_v4` in the reference's own process editor and pressing **F4** shows its
+state-variable table: twenty-eight entries, beginning `Objid my_id`, `Objid my_node_id`,
+`char proc_model_name [32]`. Our `FsmDef::state_vars` for the same model held nine, three of which
+(`mac_ici`, `local_intf`, `arp_cache`) were neither the reference's spelling nor ours.
+
+A census of every model compiled into this build measured the gap. Eight of our models name a
+process model the reference also has; **all eight differed**, and twenty-one lists across ten
+modules named types that **do not exist anywhere in this repository**: `IpT_Interface_Info`,
+`OspfT_Interface`, `IsisT_System`, `EigrpT_AS_Params`, `BgpT_Conn_Info`, `RipT_Process_Params`,
+`ArpT_Vlan_Table_Entry`, `MplsT_Label_Space`, `OmsT_Qm_Info`, `TpalT_Port`,
+`EthT_Frame_Bursting_Status`. Each occurred in exactly one place — the string list itself. They
+documented the reference's structures, not ours.
+
+### Which way to close it
+
+The obvious reading is "make them faithful", and it is the wrong one.
+`sim/docs/framerelay.md` section 7 had already raised the question from the other side: four
+overlapping 8-grams in the clean-room self-check fell inside `fr_switch`'s `state_vars` list,
+"the one place in the diff where a reference *declaration* rather than a *fact* is reproduced,
+and whoever owns that convention should decide whether it stays."
+
+`sim/CONTRACT.md` settles it. The facts that may be taken from the installation are enumerated
+there — state names, transitions, attributes, defaults, statistic names, packet field layouts,
+pipeline-stage ordering — and a declaration is not one of them. A state-variable block is C, in
+the reference's own header types and identifiers. Making the lists *more* faithful would have
+moved this repository toward the clean-room line, not away from it.
+
+So the lists now describe what our own classes hold, in our names and types. `ip_arp_v4` went from
+nine entries to the twenty-four members `IpArpV4` declares. **All 38 `state_vars` lists changed, in
+fifteen modules**, and the 8 `temp_vars` lists with them: `rip_v3`'s six per-invocation values moved
+from `state_vars` to `temp_vars` where they belong, and `atm`'s two models gained the `temp_vars`
+list they lacked.
+
+The second half of the census was the one that had not been asked. Twenty-one lists named a
+reference *type*; **fourteen more named nothing at all** — `list app_records`, `double send_time`,
+`int num_rx_busy`, `List tcb_list`, `Stathandle bits, bitssec, pkts, pktssec, delay (local +
+global)` — identifiers no class in this repository declares, in modules (`apps`, `ethernet`'s bus
+and hub, `framerelay`'s access, `process`'s textbook models, `rtesupport`, `udp`) that the first
+pass had passed as clean because they named no reference type either. Forty-seven such entries. A
+field that documents a model has to name the model; both halves are now closed by the same rule.
+
+### What it costs, and what it does not
+
+Our process editor's "State variables..." window no longer shows what OPNET's shows for the same
+model. That is a deliberate deviation, recorded here and in `sim/docs/model-authoring.md`.
+
+It costs nothing in behaviour. For a model compiled into this build these two fields are
+documentation; the state lives in the C++ members either way, and the generator reads them only
+for models authored in the interface.
+
+### Verified
+
+- A re-run of the census finds **zero** lists naming a reference type (`[A-Z]\w*T_\w+`, `OpT_*`,
+  `Boolean`, `Prohandle`, `OmsT_*`), and **zero** entries, across all 46 lists, naming an
+  identifier that is not declared in the owning module's headers or its own translation unit.
+  Both checks are mechanical and were run before and after.
+- `sim/tools/opnet/cleanroom_scan.py` against the reference's `ip` directory: `arp` falls from
+  **31** unaccepted overlapping windows to **26**, and **no** flagged window now lies inside a
+  `state_vars` or `temp_vars` range (the lists are at lines 151-167; the flagged lines are 64, 66,
+  124-127, 204, 207, 214, 273, 327, 440, 500, 501, 554 — all of them KP-layer call sequences and
+  transition names, which are by design). Against `frelay`, `fr_switch`'s list is at lines 84-91
+  and no flagged line falls in it; section 7's four 8-grams are gone.
+- Full `ctest`: 39/39, UI on. The two long suites are included.

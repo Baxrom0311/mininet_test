@@ -498,13 +498,15 @@ with comments and string literals included (44 266 tokens here against 135 476 d
 
 * `stop discarding all frames stop discarding de frames` — two consecutive attribute names in a
   list. Attribute names are facts and are meant to match.
-* four overlapping 8-grams inside `fr_switch`'s `state_vars` list, which names the reference's
-  three per-subqueue status flags with their C declarations. `state_vars` carries the reference's
-  state-variable declarations in every FSM module of this repository (`ip`, `ospf`, `bgp`,
-  `eigrp`, `rip`, `ethernet` all do the same), so this is the house convention rather than
-  something this module introduced — but it is the one place in the diff where a reference
-  *declaration* rather than a *fact* is reproduced, and whoever owns that convention should
-  decide whether it stays.
+* four overlapping 8-grams inside `fr_switch`'s `state_vars` list, which named the reference's
+  three per-subqueue status flags with their C declarations. **ANSWERED 2026-12-17: it does not
+  stay.** The convention was house-wide — `ip`, `ospf`, `bgp`, `eigrp`, `rip`, `ethernet`, `isis`,
+  `mpls`, `atm`, `udp` and `arp` all did the same, twenty-one lists in ten modules — and
+  `sim/CONTRACT.md`'s clean-room rule settles it: the facts that may be taken from the
+  installation are enumerated there and a *declaration* is not one of them. Every list now names
+  what our own class holds, in our names and types; this module's three flags are
+  `std::vector<bool> congestion_`, `discard_de_` and `discard_all_`, which is what the code has
+  always called them. The four 8-grams are gone with them. See sim/docs/model-authoring.md.
 
 The module adds no `op_*` or `OPC_*` name of its own: every one it uses is already defined by
 `netlab::process`'s KP compatibility layer.

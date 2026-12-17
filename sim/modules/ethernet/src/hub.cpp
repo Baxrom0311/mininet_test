@@ -57,8 +57,19 @@ const FsmDef& EthernetHub::table() {
             {"destroy", "hold", "", "", "tr_62"},
         };
         d.attributes = {};
-        d.state_vars = {"int num_rx_busy", "int total_client_count", "int stat_index1, stat_index2",
-                        "double time_busy_start"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"EthShared* shared_",
+                        "ObjId self_, node_",
+                        "std::vector<Client> clients_",
+                        "double bit_rate_",
+                        "SimTime ifs_, slot_time_",
+                        "int num_rx_busy_, stat_index1_",
+                        "SimTime time_busy_start_",
+                        "bool optimization_, init_entered_",
+                        "BurstStatus burst_",
+                        "Stathandle rcv_bitsec_, rcv_pksec_, fwd_bitsec_, fwd_pksec_, util_, coll_"};
         d.intrpts.begsim = true;
         d.doc = "Repeater hub: central deference/collision arbitration and frame repetition.";
         return d;

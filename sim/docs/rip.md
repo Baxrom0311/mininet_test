@@ -426,3 +426,12 @@ administrative distance, redistribution, a topology with equal-cost alternatives
 path per prefix, which is deliberate - it removes tie-breaking as an explanation for any
 disagreement), route aging without a link failure, and the count-to-infinity behaviour a loop
 would produce. Each needs its own case.
+
+### `state_vars` describes our own state (2026-12-17)
+
+This module's `FsmDef::state_vars` (and `temp_vars`) list the members its own classes declare, in
+our names and our C++ types — not the reference's state-variable block, which is C in the
+reference's header types and identifiers. `sim/CONTRACT.md`'s clean-room rule enumerates what may
+be taken from the installation and a declaration is not on that list. The convention is in
+`sim/docs/model-authoring.md`; the change and what it was measured against are in
+`sim/docs/validation.md` section 28.

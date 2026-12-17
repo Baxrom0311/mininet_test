@@ -392,8 +392,17 @@ const FsmDef& DeferProcess::table() {
             {"interframe spacing part1", process::AttrValue{static_cast<std::int64_t>(kIfsPart1Default)},
              "bit times", "802.3 interFrameSpacingPart1: the deferring part of the interframe gap", {}},
         };
-        d.state_vars = {"double def_on_time, def_off_time, total_deference_time",
-                        "int frame_waiting, carrier_sense"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"double rate_",
+                        "SimTime ifs_, ifs_part1_",
+                        "Stathandle deference_",
+                        "SimTime def_on_time_",
+                        "bool frame_waiting_",
+                        "Evhandle gap_ev_",
+                        "SimTime part2_start_",
+                        "bool gap_abandoned_"};
         // No begin-simulation interrupt, and none is needed: INIT and DEF_OFF are both forced and
         // DEF_OFF decides on the two wire LEVELS rather than on the edge that woke it, so the
         // process's first invocation - whichever statistic interrupt it is - initialises the model

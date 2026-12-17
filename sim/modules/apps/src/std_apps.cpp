@@ -46,7 +46,16 @@ FsmDef manager_table(const char* model, bool two_timers) {
                      TransitionDef{"idle", "idle", "default", "", "tr_idle"},
                      TransitionDef{"spawn", "idle", "default", "", "tr_spawn_out"},
                      TransitionDef{"end", "idle", "default", "", "tr_end_out"}};
-    d.state_vars = {two_timers ? "double send_time, recv_time" : "double next_time"};
+    // Our own state, in our own names and types -- the convention is in
+    // sim/docs/model-authoring.md: this field describes what the class actually holds,
+    // never a transliteration of the reference's declarations.
+    d.state_vars = {"const process::FsmDef* table_", "ClientMem* mem_",
+                    "std::int64_t app_id_, session_", "std::optional<packet::Ici> ici_",
+                    "SimTime open_time_",
+                    "bool established_, finished_, closing_, clean_close_",
+                    "SegmentBuffer reassembly_", "TrafficStats traffic_",
+                    two_timers ? "StatPair rt_download_, rt_upload_, size_download_, size_upload_"
+                               : "StatPair rt_download_, size_download_, size_print_"};
     return d;
 }
 

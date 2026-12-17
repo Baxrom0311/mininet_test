@@ -142,11 +142,29 @@ const FsmDef& IpArpV4::table() {
             {"Maximum Queue Size", AttrValue{static_cast<std::int64_t>(kDefaultMaximumQueueSize)}, "",
              "packets held per pending entry", {{"5", 5}, {"10", 10}, {"25", 25}}},
         };
-        d.state_vars = {"Ici mac_ici", "IpT_Interface_Info* local_intf", "int* subintf_index_to_vlan_table",
-                        "ArpT_Vlan_Table_Entry* vlan_to_subintf_index_table", "int supported_vlan_count",
-                        "Boolean arp_sim_eff", "List* arp_cache", "OpT_Int64 hardware_addr",
-                        "int instrm_from_ip_rte, outstrm_to_ip_rte, instrm_from_mac, outstrm_to_mac"};
-        d.temp_vars = {"int intrpt_type", "int intrpt_strm"};
+        // Our own state, in our own names and types: what `IpArpV4` actually holds, not a
+        // transliteration of the reference's declarations. The reference's state-variable block
+        // is C in its header's identifiers and types, and sim/CONTRACT.md's clean-room rule does
+        // not put declarations among the facts that may be taken (state names, transitions,
+        // attributes, defaults, statistic names, field layouts, pipeline order do). This module's
+        // state is the same state; how it is spelt and held is ours. See sim/docs/arp.md.
+        d.state_vars = {"process::ObjId my_id_, my_node_id_",
+                        "packet::Ici mac_ici_, ind_ici_",
+                        "std::int32_t local_intf_index_",
+                        "IpInterfaceTable* ip_table_",
+                        "AddressTable* addr_table_",
+                        "process::ProHandle ipv6_nd_",
+                        "std::vector<VlanEntry> vlan_to_subintf_",
+                        "std::vector<std::int32_t> subintf_to_vlan_",
+                        "std::int32_t supported_vlan_count_",
+                        "bool subinterfaces_configured_",
+                        "bool arp_sim_eff_, cfg_ok_",
+                        "bool warned_no_table_, warned_contested_",
+                        "ArpCache cache_",
+                        "ArpCounters counters_",
+                        "std::int64_t hardware_addr_, hsrp_info_",
+                        "std::int32_t instrm_from_ip_, outstrm_to_ip_, instrm_from_mac_, outstrm_to_mac_"};
+        d.temp_vars = {"process::IntrptType intrpt_type_", "std::int32_t intrpt_strm_"};
         // Verified in the shipped process model: begsim enabled, endsim disabled, no regular
         // interrupts, priority 0.
         d.intrpts.begsim = true;

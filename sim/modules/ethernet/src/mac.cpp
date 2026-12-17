@@ -96,9 +96,33 @@ const FsmDef& EthernetMac::table() {
             {"effective operational mode", process::AttrValue{std::int64_t{-1}}, "",
              "mode after the consistency rules (read-only, published by the model)", {}},
         };
-        d.state_vars = {"Int64 my_address", "int mac_op_mode", "int hub_busy", "double time_def_chng",
-                        "EthT_Frame_Bursting_Status frame_burst_status", "Packet* current_frame",
-                        "int attempts, max_backoff, tx_comp_status, reentry"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"EthShared* shared_",
+                        "MacSvars* svars_, *neighbour_svars_",
+                        "ObjId self_, node_, tx_, rx_, neighbour_mac_",
+                        "int strm_to_lower_, strm_to_higher_",
+                        "std::int64_t my_address_, my_group_address_",
+                        "OpMode mode_",
+                        "MediumKind medium_",
+                        "bool promiscuous_, bridge_port_",
+                        "bool frame_burst_attr_, frame_burst_usable_",
+                        "double bit_rate_",
+                        "SimTime slot_time_, ifg_, prop_delay_",
+                        "std::optional<packet::Packet> current_frame_",
+                        "int attempts_, max_backoff_, tx_comp_status_, reentry_, cached_code_",
+                        "SimTime frame_start_time_, frag_time_, last_free_, end_of_gap_time_",
+                        "Evhandle gap_ev_",
+                        "SimTime next_transmission_, burst_start_time_, burst_end_time_",
+                        "std::uint64_t packets_bursted_",
+                        "bool large_pkt_logged_, endsim_flushed_, init_entered_, start_entered_, start_exit_done_",
+                        "std::optional<packet::Ici> ind_ici_",
+                        "Stathandle load_pk_, load_pksec_, load_bits_, load_bitsec_",
+                        "Stathandle rcv_pk_, rcv_pksec_, rcv_bits_, rcv_bitsec_",
+                        "Stathandle coll_, delay_, gdelay_, attempts_stat_",
+                        "Stathandle burst_onoff_, burst_dur_, burst_size_, frame_waiting_",
+                        "std::int64_t last_tx_src_"};
         d.intrpts.begsim = true;
         // The end-of-run flush of the per-interval statistics (issue E-V8) needs the endsim
         // interrupt; it is handled wherever the MAC can be at rest and is a no-op on coax.

@@ -76,8 +76,19 @@ const FsmDef& FrSwitch::table() {
              "also register the Frame Relay Cloud local statistics",
              {}},
         };
-        d.state_vars = {"Boolean* congestion_status", "Boolean* discard_DE_status", "Boolean* discard_all_status",
-                        "SwitchTable switch_table"};
+        // Our own state, in our own names and types -- see the convention in
+        // sim/docs/model-authoring.md. This list used to carry the reference's three per-subqueue
+        // status flags with its own C declarations, which was the one place in this module where
+        // a reference *declaration* rather than a *fact* was reproduced (section 7 of
+        // sim/docs/framerelay.md raised it); the clean-room rule in sim/CONTRACT.md settles it.
+        d.state_vars = {"SwitchConfig cfg_",
+                        "SwitchTable table_",
+                        "std::vector<bool> congestion_",
+                        "std::vector<bool> discard_de_, discard_all_",
+                        "std::vector<bool> serving_",
+                        "SwitchCounters c_",
+                        "std::uint64_t rer_sent_, rer_destroyed_",
+                        "bool congestion_written_, last_congestion_"};
         // The model must be invoked once before any frame arrives, or the FSM would spend the
         // first stream interrupt entering its initial state and the frame that caused it would
         // never be read out of the stream.

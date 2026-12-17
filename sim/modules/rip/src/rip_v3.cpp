@@ -202,14 +202,30 @@ const FsmDef& RipV3::table() {
             {"idle", "idle", "default", "", "tr_125"},
         };
         d.attributes = attribute_defs();
-        d.state_vars = {"RipT_Process_Params* process_params_array", "RipT_Interface_Table_Elem* rip_intf_table",
-                        "int current_routing_instance", "Objid udp_objid", "int local_port",
-                        "Ici* command_ici_ptr", "int input_strm", "int output_strm",
-                        "Boolean gateway_status", "RipT_Sim_Eff_Mode sim_eff_mode",
-                        "Distribution* triggered_update_dist", "Prohandle ripng_child_prohandle",
-                        "Boolean ripng_child_process_created"};
-        d.temp_vars = {"int intrpt_type = -99", "int intrpt_code = -99", "int command", "int src_port",
-                       "Boolean node_status_change", "Boolean link_status_change"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::unique_ptr<RipState> st_",
+                        "ip::RouteApi ip_",
+                        "std::deque<IntrptState> states_",
+                        "std::vector<std::int64_t> free_states_",
+                        "std::optional<packet::Ici> command_ici_",
+                        "std::optional<rng::Distribution> triggered_update_dist_",
+                        "std::array<std::optional<process::Stathandle>, 4> stats_, conv_stats_",
+                        "std::array<std::optional<process::Stathandle>, 2> global_stats_",
+                        "std::array<process::ProcessorModule::LogHandle, kLogSiteCount> log_handles_",
+                        "std::array<int, 4> log_limits_",
+                        "std::array<int, kLogSiteCount> log_written_",
+                        "RipHooks hooks_",
+                        "process::ProHandle ripng_child_",
+                        "int current_routing_instance_",
+                        "bool initialised_"};
+        d.temp_vars = {"process::IntrptType intrpt_type_",
+                       "int intrpt_code_, command_, src_port_",
+                       "netaddr::Ipv4Address src_addr_",
+                       "std::optional<packet::Packet> pkptr_",
+                       "bool node_status_change_, link_status_change_, fail_event_",
+                       "std::int32_t intf_index_"};
         d.intrpts.begsim = true;
         // The convergence duration is written when the simulation ends (spec 15.3).
         d.intrpts.endsim = true;

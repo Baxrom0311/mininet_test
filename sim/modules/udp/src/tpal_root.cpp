@@ -78,7 +78,20 @@ const FsmDef& TpalRoot::table() {
              "TPAL address of this node; Auto Assigned = the node name",
              {}},
         };
-        d.state_vars = {"char* tpal_addr", "List app_list", "List transport_list", "int ici_fmt"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::string tpal_addr_",
+                        "std::vector<AppRec> apps_",
+                        "std::vector<TransRec> transports_",
+                        "OpenArg cur_open_",
+                        "ObjId own_mod_, own_node_, own_subnet_, xport_source_",
+                        "TpalIpMode ip_mode_",
+                        "IciFmt ici_fmt_",
+                        "bool req_no_trans_",
+                        "std::optional<packet::Ici> ici_",
+                        "process::ProcessorModule::LogHandle log_",
+                        "LogLimiter log_lim_"};
         d.intrpts.begsim = true;
         d.doc = "Transport adaptation layer root: service registry, name resolution, OPEN dispatch.";
         return d;

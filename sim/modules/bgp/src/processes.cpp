@@ -118,8 +118,18 @@ const FsmDef& Bgp::table() {
             {"Disabled", "Disabled", "", "", "tr_22"},
         };
         d.attributes = declare_attributes();
-        d.state_vars = {"LocalSystemInfo local_info", "int num_pkts", "Ici transport_ici",
-                        "BgpT_Intrpt_Info shared_intrpt_info", "double failure_time"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::unique_ptr<SpeakerRuntime> rt_",
+                        "process::ObjId module_, node_",
+                        "int num_pkts_",
+                        "std::optional<packet::Ici> transport_ici_",
+                        "IntrptInfo shared_intrpt_info_",
+                        "packet::Packet cur_pk_",
+                        "std::optional<SimTime> failure_time_",
+                        "std::shared_ptr<bool> alive_",
+                        "process::Evhandle scan_event_, recovery_wait_event_"};
         d.intrpts.begsim = true;
         // 3: `Create_Connection` turns the failure and recovery interrupts on itself, last, so
         // NODE_FAILURE and RECOVERY cannot fire before BGP has started.
@@ -210,9 +220,21 @@ const FsmDef& BgpConn::table() {
             {"ESTABLISHED", "IDLE", "ERROR_OR_TCP_ABORT", "", "tr_20"},
             {"ESTABLISHED", "ESTABLISHED", "default", "", "tr_21"},
         };
-        d.state_vars = {"BgpT_Conn_Info* conn_info_ptr", "int connect_retry_count",
-                        "BgpT_Tcp_Conn_Status transp_conn_status", "Boolean as_number_mismatch",
-                        "Boolean unexpected_signal_received"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"ConnInfo* conn_",
+                        "tcp::TcpApi tcp_",
+                        "int connect_retry_count_",
+                        "TcpConnStatus transp_conn_status_",
+                        "bool as_number_mismatch_, unexpected_signal_received_",
+                        "bool is_connect_retry_timer_set_, is_hold_timer_set_, is_keepalive_timer_set_, is_restart_timer_set_",
+                        "process::Evhandle connect_retry_event_, hold_event_, keepalive_event_, restart_event_",
+                        "std::optional<SimTime> mrai_event_time_",
+                        "std::size_t keepalives_sent_, opens_sent_, notifications_sent_, updates_sent_",
+                        "std::size_t active_opens_, initial_hold_arms_",
+                        "SimTime initial_hold_deadline_",
+                        "std::shared_ptr<bool> alive_"};
         d.doc = "one BGP peer connection (sim/docs/spec-bgp.md 4)";
         return d;
     }();

@@ -32,8 +32,15 @@ const FsmDef& IsisNeighborFsm::table() {
             {"Up", "Down", "KILL_NBR", "", "tr_56"},
             {"Up", "Up", "IIH_TWO_WAY_OR_MESSAGE", "", "tr_58"},
         };
-        d.state_vars = {"IsisT_Neighbor* isis_nbr_ptr", "IsisT_Intf_FSM* isis_intf_fsm_ptr",
-                        "IsisT_Interface* isis_intf_ptr", "IsisT_System* isis_system_ptr"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"Neighbor* nbr_",
+                        "IntfFsm* fsm_",
+                        "Interface* intf_",
+                        "System* sys_",
+                        "int event_code_",
+                        "std::unique_ptr<Pdu> event_pdu_"};
         d.doc = "IS-IS adjacency state machine: Initializing / Up / Down.";
         return d;
     }();
