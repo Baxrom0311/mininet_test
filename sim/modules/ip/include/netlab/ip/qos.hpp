@@ -140,6 +140,11 @@ public:
     double service_rate() const { return service_rate_; }
     std::size_t queue_count() const { return queues_.size(); }
 
+    // The LLQ policer's derived rate and bucket, for the tests that pin the conversion. They are
+    // read-only and derived in configure(); nothing outside the policer uses them.
+    double llq_rate_bytes_for(std::size_t i) const { return queues_.at(i).llq_rate_bytes; }
+    std::uint64_t llq_burst_bytes_for(std::size_t i) const { return queues_.at(i).llq_burst_bytes; }
+
     // The queue a packet is classified into (spec 14.2).
     std::int32_t classify(const PacketInfo& p) const;
 
@@ -198,6 +203,13 @@ private:
         bool was_idle = true;
         std::uint64_t tokens = 0;   // LLQ bucket
         SimTime token_update{};
+        // The LLQ policer's rate is a BYTE RATE and its own quantity, not the scheduling weight:
+        // the reference keeps the two in separate attribute structures (`llq_attribs_ptr` against
+        // `attribs_ptr`, ip_qos_support.ex.c:788) and converts only the former
+        // (ip_qos_llq_parameters_finalize, ip_qos_support.ex.c:3716-3768). Computed in configure()
+        // from the ORIGINAL cfg.weight, because configure() rewrites that for the scheduler.
+        double llq_rate_bytes = 0;
+        std::uint64_t llq_burst_bytes = 0;
         Counters cnt{};
     };
 

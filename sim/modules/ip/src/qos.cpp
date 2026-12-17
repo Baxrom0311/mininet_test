@@ -144,6 +144,51 @@ void QueueManager::configure(QueueProfile profile, double service_rate_bps, std:
     for (const QueueConfig& c : profile_.queues) {
         Queue q;
         q.cfg = c;
+        // The LLQ policer's rate, in bytes per second, from the weight AS CONFIGURED -- before the
+        // scheduler normalisation below rewrites it.
+        //
+        // Adapted from the reference's `ip_qos_llq_parameters_finalize`
+        // (ip/ip_qos_support.ex.c:3716-3768), which is the authority on these three conversions and
+        // on the burst default. Its own comments name the units: "Weight stores the value as a
+        // percentage of interface bandwidth. The parameter total_bandwidth is in bps, and we need
+        // bytes/sec"; "Weight stores the value in bps, and we need bytes/sec"; "No limit-- permit
+        // the LLQ to use all of the interface bandwidth"; "Set 200 ms of data at the line rate as
+        // the default."
+        //
+        // `Remaining` is deliberately absent, and that is not an omission of ours. The reference's
+        // switch has exactly three cases -- Relative, Absolute, Not_Used -- and
+        // `IpC_QoS_Remaining_Bandwidth` (= 2, ip_qos_support.h:196) matches none of them, so a
+        // Remaining LLQ class keeps its configured number and the policer then reads that number as
+        // a byte rate. It looks like a defect there; reproducing it is what 1:1 means, and finding
+        // I1 in docs/reference-findings.md records it.
+        switch (c.bandwidth_type) {
+            case BandwidthType::Relative:
+                q.llq_rate_bytes = c.weight * service_rate_ / 800.0;
+                break;
+            case BandwidthType::Absolute:
+                q.llq_rate_bytes = c.weight / 8.0;
+                break;
+            case BandwidthType::NotUsed:
+                q.llq_rate_bytes = service_rate_ / 8.0;
+                break;
+            case BandwidthType::Remaining:
+                q.llq_rate_bytes = c.weight;  // unconverted, as above
+                break;
+        }
+        // `Burst Size` of 0 means unset, and an unset bucket admits nothing. 200 ms at the rate.
+        // The reference's sentinel is -1 (ip_qos_support.ex.c:1433) and its test is `<= 0`
+        // (ip_qos_support.ex.c:3763), so 0 and -1 are both unset; ours reads the attribute with a
+        // default of 0, which lands in the same branch.
+        q.llq_burst_bytes = c.burst_size > 0 ? c.burst_size
+                                             : static_cast<std::uint64_t>(0.2 * q.llq_rate_bytes);
+        // The bucket starts FULL. The reference fills it when the per-queue scheduler variables are
+        // created -- `pq_vars->num_tokens = <burst size>` with `last_update_time = 0.0`
+        // (utilities/oms/oms_qm.ex.c:1401-1409). Ours started at 0, so a conforming class had its
+        // first packets dropped while the bucket filled, and a class whose packets are larger than
+        // one refill interval was dropped indefinitely. Found by the test that closed finding I1;
+        // it is a second defect in the same policer and is recorded with it.
+        q.tokens = q.llq_burst_bytes;
+
         // "Absolute" weights become a percentage of the interface rate (spec 14.4).
         if (c.bandwidth_type == BandwidthType::Absolute && service_rate_ > 0) {
             q.cfg.weight = c.weight * 100.0 / service_rate_;
@@ -298,11 +343,15 @@ bool QueueManager::red_drop(const Queue& q, const PacketInfo& p, const std::func
 }
 
 bool QueueManager::llq_under_limit(Queue& q, const PacketInfo& p, SimTime now) {
-    // Token bucket at the queue's weight in bytes/s with `Burst Size` bytes of depth.
-    const double rate = q.cfg.weight;
+    // Token bucket at the policer's own byte rate, with its own depth. Until 2026-12-18 this read
+    // `cfg.weight` -- a percentage -- as a byte rate, and `cfg.burst_size`, which defaults to 0. A
+    // depth of 0 admits nothing, so every packet of a low-latency class was dropped from the moment
+    // the interface passed the congestion threshold, which is exactly when the class matters. See
+    // finding I1 in docs/reference-findings.md and the derivation in configure().
+    const double rate = q.llq_rate_bytes;
     const double dt = (now - q.token_update).seconds();
     double tokens = static_cast<double>(q.tokens) + rate * dt;
-    tokens = std::min(tokens, static_cast<double>(q.cfg.burst_size));
+    tokens = std::min(tokens, static_cast<double>(q.llq_burst_bytes));
     q.token_update = now;
     if (tokens > static_cast<double>(p.size_bytes)) {
         q.tokens = static_cast<std::uint64_t>(tokens - static_cast<double>(p.size_bytes));

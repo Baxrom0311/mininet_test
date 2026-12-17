@@ -551,3 +551,155 @@ TEST_CASE("the enqueue tests measure the node's shared buffer pool, not one inte
         CHECK(pool.bytes == 1000);  // unchanged by `alone`
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The low-latency queue's policer (finding I1, closed 2026-12-18).
+//
+// There was no test of this policer at all, and that is why it was broken for as long as it was:
+// `llq_under_limit` read `cfg.weight` -- a percentage of the interface rate -- as a rate in bytes
+// per second, and capped the bucket at `cfg.burst_size`, which defaults to 0. A bucket of 0 admits
+// nothing, so the test below ("the policer must not drop a conforming class") failed in every
+// configuration, and the LLQ dropped everything from the moment the interface passed the
+// congestion threshold.
+//
+// The rates come from the reference's `ip_qos_llq_parameters_finalize`
+// (ip/ip_qos_support.ex.c:3716-3768). They are asserted here as arithmetic so that a later change
+// to the conversion fails rather than silently re-scales the policer.
+namespace {
+
+// One LLQ class on a WFQ profile, with the aggregate and per-queue limits out of the way so that
+// only the policer can drop.
+QueueProfile one_llq(double weight, BandwidthType bt, std::uint64_t burst = 0) {
+    QueueProfile p;
+    p.name = "llq";
+    p.scheme = QueueScheme::Wfq;
+    p.llq_pool = true;
+    p.aggregate_limit = 1000000;
+    QueueConfig q;
+    q.label = 0;
+    q.weight = weight;
+    q.bandwidth_type = bt;
+    q.burst_size = burst;
+    q.low_latency = true;
+    q.queue_limit = 1000000;
+    q.match = {MatchRule{MatchKind::Precedence, 0, {}}};
+    p.queues.push_back(q);
+    return p;
+}
+
+// Fill the shared pool past `kInterfaceCongestionThreshold` of the buffer, because the policer only
+// bites while the interface is congested.
+void congest(BufferPool& pool, std::uint64_t buffer_bytes) {
+    pool.bytes = static_cast<std::uint64_t>(0.9 * static_cast<double>(buffer_bytes));
+}
+
+}  // namespace
+
+TEST_CASE("the LLQ policer converts its weight into a byte rate", "[qos][llq]") {
+    const double rate_bps = 1e6;  // 1 Mbit/s, so 125000 bytes/s
+
+    SECTION("Relative: the weight is a percentage of the interface rate") {
+        QueueManager qm;
+        qm.configure(one_llq(20, BandwidthType::Relative), rate_bps, 100000, 1500);
+        // 20 % of 1e6 bps = 200000 bps = 25000 bytes/s. The reference writes this as
+        // `weight *= total_bandwidth / 800.0`, which is the same thing: 20 * 1e6 / 800 = 25000.
+        CHECK(qm.llq_rate_bytes_for(0) == Approx(25000.0));
+        // and 200 ms of it, because `Burst Size` was left unset
+        CHECK(qm.llq_burst_bytes_for(0) == 5000);
+    }
+
+    SECTION("Absolute: the weight is already a bit rate") {
+        QueueManager qm;
+        qm.configure(one_llq(200000, BandwidthType::Absolute), rate_bps, 100000, 1500);
+        CHECK(qm.llq_rate_bytes_for(0) == Approx(25000.0));
+        CHECK(qm.llq_burst_bytes_for(0) == 5000);
+    }
+
+    SECTION("Not_Used: no limit, the whole interface") {
+        QueueManager qm;
+        qm.configure(one_llq(20, BandwidthType::NotUsed), rate_bps, 100000, 1500);
+        CHECK(qm.llq_rate_bytes_for(0) == Approx(125000.0));
+        CHECK(qm.llq_burst_bytes_for(0) == 25000);
+    }
+
+    SECTION("Remaining falls through the reference's switch and is NOT converted") {
+        // Not our omission: `IpC_QoS_Remaining_Bandwidth` (= 2) matches none of the three cases in
+        // ip_qos_support.ex.c:3738-3760, so the configured number reaches the policer as a byte
+        // rate. Pinned because it looks like a defect and a later reader would otherwise "fix" it.
+        QueueManager qm;
+        qm.configure(one_llq(20, BandwidthType::Remaining), rate_bps, 100000, 1500);
+        CHECK(qm.llq_rate_bytes_for(0) == Approx(20.0));
+        CHECK(qm.llq_burst_bytes_for(0) == 4);
+    }
+
+    SECTION("the bucket starts full") {
+        // utilities/oms/oms_qm.ex.c:1401-1409 fills it when the queue's scheduler variables are
+        // created. Starting empty drops a conforming class's first packets, and drops a class whose
+        // packets exceed one refill interval for good.
+        QueueManager qm;
+        qm.configure(one_llq(20, BandwidthType::Relative), rate_bps, 100000, 1500);
+        BufferPool pool;
+        QueueManager qm2;
+        qm2.configure(one_llq(20, BandwidthType::Relative), rate_bps, 100000, 1500, &pool);
+        congest(pool, 100000);
+        // The very first packet of a congested interface, at t = 0, with no time for any refill.
+        CHECK(qm2.enqueue(pkt(8000), info(1000), SimTime{}, false, never_drop()) ==
+              EnqueueVerdict::Accept);
+    }
+
+    SECTION("an explicit Burst Size is kept") {
+        QueueManager qm;
+        qm.configure(one_llq(20, BandwidthType::Relative, 9999), rate_bps, 100000, 1500);
+        CHECK(qm.llq_burst_bytes_for(0) == 9999);
+    }
+}
+
+TEST_CASE("the LLQ policer passes a conforming class and drops an excessive one", "[qos][llq]") {
+    const std::uint64_t buffer = 100000;
+
+    SECTION("a conforming class is not dropped while the interface is congested") {
+        // This is the assertion that failed before the fix, in every configuration: with a bucket
+        // of 0 the policer admitted nothing at all.
+        BufferPool pool;
+        QueueManager qm;
+        qm.configure(one_llq(20, BandwidthType::Relative), 1e6, buffer, 1500, &pool);
+        congest(pool, buffer);
+        // 25000 bytes/s with a 5000-byte bucket: a 1000-byte packet every 100 ms conforms.
+        for (int k = 0; k < 8; ++k) {
+            const SimTime t = SimTime::from_seconds(0.1 * (k + 1));
+            INFO("packet " << k);
+            CHECK(qm.enqueue(pkt(8000), info(1000), t, false, never_drop()) == EnqueueVerdict::Accept);
+        }
+    }
+
+    SECTION("a class over its rate is dropped once the bucket is empty") {
+        BufferPool pool;
+        QueueManager qm;
+        qm.configure(one_llq(20, BandwidthType::Relative), 1e6, buffer, 1500, &pool);
+        congest(pool, buffer);
+        // The bucket holds 5000 bytes and refills at 25000 bytes/s. Offered 2000 bytes every
+        // millisecond -- 2 MB/s, eighty times the rate -- it empties within a few packets.
+        int accepted = 0;
+        for (int k = 0; k < 20; ++k) {
+            const SimTime t = SimTime::from_seconds(0.001 * (k + 1));
+            if (qm.enqueue(pkt(16000), info(2000), t, false, never_drop()) == EnqueueVerdict::Accept) {
+                ++accepted;
+            }
+        }
+        // The bucket starts full at 5000 bytes, so the first two 2000-byte packets pass and the
+        // rest wait on a 25000 bytes/s refill, which needs 80 ms for one packet.
+        CHECK(accepted == 2);
+    }
+
+    SECTION("an uncongested interface does not police at all") {
+        BufferPool pool;
+        QueueManager qm;
+        qm.configure(one_llq(20, BandwidthType::Relative), 1e6, buffer, 1500, &pool);
+        // pool left empty: far below the congestion threshold
+        for (int k = 0; k < 20; ++k) {
+            const SimTime t = SimTime::from_seconds(0.001 * (k + 1));
+            INFO("packet " << k);
+            CHECK(qm.enqueue(pkt(16000), info(2000), t, false, never_drop()) == EnqueueVerdict::Accept);
+        }
+    }
+}
