@@ -13,6 +13,7 @@
 #include "netlab/apps/tpal.hpp"
 #include "netlab/ip/config.hpp"
 #include "netlab/ip/processes.hpp"
+#include "netlab/process/kp.hpp"
 #include "netlab/process/module.hpp"
 #include "netlab/udp/constants.hpp"
 #include "netlab/udp/formats.hpp"
@@ -436,7 +437,11 @@ Result<RunOutcome> run_udp_app_throughput(const RunRequest& rq) {
     // reconciliation item udp_app_bridge.hpp describes), and the clash would silently run a
     // foreign model on every node.
     (void)net.models().add<udp::UdpProcess>(std::string(udp::kUdpModel));
-    (void)udp::formats::register_all(net.formats());
+    if (auto r = udp::formats::register_all(net.formats()); !r) {
+        (void)process::kp::op_sim_error(process::kp::OPC_SIM_ERROR_ABORT,
+                                        "case_udp_app_throughput: a udp ICI format cannot be shared",
+                                        r.error().message);
+    }
     net.set_sim_attr("duration", process::AttrValue{c.duration_s});
     net.set_sim_attr("Traffic Scaling Factor", process::AttrValue{1.0});
     env->set_sim_duration(c.duration_s);

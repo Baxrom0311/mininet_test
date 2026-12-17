@@ -205,8 +205,8 @@ second writes fields the registered format does not have, `set_*` returns an err
 discards, and the reader reads a field that was never set. Nothing distinguishes a value lost that
 way from one never written. The test pins the list by name so that it can only shrink.
 
-This module's declarations of all four encapsulation ICIs are the reference's, field for field.
-Three TPAL ICIs are declared differently by `apps`:
+This module's declarations of all four encapsulation ICIs are the reference's in names, kinds and
+field order. Three TPAL ICIs are declared differently by `apps`:
 
 | format | this module declares | `apps` declares |
 |---|---|---|
@@ -215,8 +215,20 @@ Three TPAL ICIs are declared differently by `apps`:
 | `tpal_serv_reg` | `Protocol` first, as in the reference | `Protocol` last |
 
 `inet_encap_req` and `inet_encap_ind` were in this list until 2026-12-17, when `tcp` adopted this
-module's (the reference's) declaration of them; see sim/docs/tcp.md. Those two are now registered
-through `FormatRegistry::add_shared`, which refuses a disagreeing declaration outright. The five
-above still use the old silent yield, listed by name in `known_to_disagree` in
-`src/formats.cpp` so that the exception is visible rather than blanket.
+module's (the reference's) declaration of them; see sim/docs/tcp.md. `ip_encap_req_v4` and
+`ip_encap_ind_v4` left it the same day, when `ip` adopted the reference's order and this module
+dropped the bit widths it had put on their address attributes — a signed 32-bit attribute cannot
+hold an IPv4 address written as a positive `uint32`, so with this module registered first the `ip`
+module's indications lost both addresses for anything from 128.0.0.0 up (sim/docs/ip.md and
+sim/docs/validation.md section 24). This module also declares the request's `DF` attribute, which
+is `ip`'s addition rather than the reference's, so that the two declarations agree.
+
+All four are now registered through `FormatRegistry::add_shared`, which refuses a disagreeing
+declaration outright. The three TPAL ICIs still use the old silent yield, listed by name in
+`known_to_disagree` in `src/formats.cpp` so that the exception is visible rather than blanket.
+
+`register_all` returns a status, and a failure means two modules of one node declare an ICI name
+differently. Three callers outside the tests take it: `udp/src/tpal_globals.cpp` propagates it,
+and `rip/src/models.cpp` and `validate/src/case_udp_app_throughput.cpp` — which discarded it until
+2026-12-17 — now abort the run through `op_sim_error`.
 

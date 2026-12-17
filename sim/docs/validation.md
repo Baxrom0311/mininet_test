@@ -3938,3 +3938,51 @@ never bit-packed, so order costs nothing there, and `DF` is a deliberate additio
 "`arp` cannot yet run next to the real `ip`". Each is recorded in its module's document. And
 whether BGP can now ride the real `ip` module was **not** measured: the ICI reason for its stub
 relay is gone, but the wiring was not done or tested.
+
+> **CORRECTED 2026-12-17.** "The two `ip_*_v4` ones are the lower risk" was wrong, and section 24
+> is the measurement that shows it. Ranking them by field *order* missed the field *widths*: `udp`
+> declared the indication's addresses at 32 bits, and an IPv4 address written the way
+> `ip/src/forwarding.cpp` writes it does not fit a signed 32-bit field. Whenever `udp` registered
+> first, both addresses of every indication were dropped. That is the same defect as the `inet_*`
+> one, in the pair I had called the safer of the two.
+
+## 24. The `ip_encap` pair, and the width nobody asked for (measured 2026-12-17)
+
+**The claim.** `ip` and `udp` both declare `ip_encap_req_v4` and `ip_encap_ind_v4`. Section 23
+found them to disagree and ranked them the lower risk of the four. They are now one declaration,
+and the ranking was wrong.
+
+**How it was measured.** The two reference files were read again — `ip/ip_encap_req_v4.ic.m` and
+`ip/ip_encap_ind_v4.ic.m`, thirteen attributes each — and a program on the development build
+(`bmerged`, Debug, ASan/UBSan) registered the two modules' formats in both orders and made the
+exact write `ip/src/forwarding.cpp` makes: an IPv4 address held as a positive `uint32`, widened to
+`int64`.
+
+```
+before, udp first: src_addr declared 32 bits   set_int(3232235521) -> REFUSED  read back 0 -> 0.0.0.0
+before, ip  first: src_addr declared 64 bits   set_int(3232235521) -> ok       read back 192.168.0.1
+after,  either:    src_addr declared no width  set_int(3232235521) -> ok       read back 192.168.0.1
+```
+
+**What it means.** A declared integer width is range-checked on every write
+(`packet/src/record.cpp`), and 192.168.0.1 is 3 232 235 521, which is ≥ 2³¹ and so does not fit a
+*signed* 32-bit field. With `udp` registered first, `forwarding.cpp` lost both the source and the
+destination address of every indication for any address from 128.0.0.0 up, and the `(void)` on the
+call discarded the error. Nothing in the suite saw it, because no suite registers the two modules
+in that order.
+
+**What was fixed.** Both declarations are the reference's thirteen attributes in the reference's
+order — `RSVP Packet Route Info` sixth in the request, `dest_addr` eighth in the indication, after
+`Type of Service` — with `DF` appended to the request and now declared by `udp` too, so the two
+agree. Every integer attribute of the two is declared **width-free**, which is what the reference's
+own files say: an ICI carries a kind and a default and no width, because an ICI is never
+transmitted. `udp` no longer lists the pair among the formats it may not share, so a future drift
+is refused rather than absorbed, and `rip` and `case_udp_app_throughput` — which discarded
+`register_all`'s status — now abort the run on a conflict instead of continuing with half a format.
+
+**What holds it.** A third case in `netlab_format_agreement_tests` asserts, in both registration
+orders, the two field counts (14 and 13), the positions of `RSVP Packet Route Info`,
+`Type of Service` and `dest_addr`, that both addresses of the indication are width-free, and that
+the forwarding write round-trips. **7 disagreements became 5, and 14 agreements became 16.** The
+test was checked by putting `src_addr` back to 64 bits in `ip`: the census case failed and printed
+the set difference, and the new case failed at `register_all`, which now reports the conflict.

@@ -264,15 +264,42 @@ second writes fields the registered format does not have, `set_*` returns an err
 discards, and the reader reads a field that was never set. Nothing distinguishes a value lost that
 way from one never written. The test pins the list by name so that it can only shrink.
 
-| format | this module declares | `udp` declares |
+| format | this module declares | the other module declares |
 |---|---|---|
-| `ip_encap_req_v4` | no `RSVP Packet Route Info`; 64-bit addresses; `DF` appended | the reference's list: `RSVP Packet Route Info` present, 32-bit addresses, no `DF` |
-| `ip_encap_ind_v4` | `dest_addr` second, 64-bit addresses, 32-bit widths throughout | the reference's order (`dest_addr` eighth, after `Type of Service`) and widths |
-| `ip_arp_req_v4` | one 64-bit `next_addr` | — (`arp` declares the address family and an IPv6 address besides) |
+| `ip_arp_req_v4` | one width-free `next_addr` | — (`arp` declares the address family and an IPv6 address besides) |
 
-Read off the reference files, `ip/ip_encap_req_v4.ic.m` and `ip/ip_encap_ind_v4.ic.m`: the
-reference's `ip_encap_req_v4` carries `RSVP Packet Route Info` and this module's does not, so a
-transport that fills it writes into nothing here. `DF` is ours on purpose (spec 20.29) and is
-harmless as an addition; the missing field and the field order are not. None of this is yet fixed
-— the reference's own `inet_*` pair was fixed first, because that one lost a destination address.
+`ip_encap_req_v4` and `ip_encap_ind_v4` were on this list until 2026-12-17 and are fixed; what
+follows is the measurement, because one of the two was losing addresses.
+
+### `ip_encap_req_v4` / `ip_encap_ind_v4`, fixed 2026-12-17
+
+Read off `ip/ip_encap_req_v4.ic.m` and `ip/ip_encap_ind_v4.ic.m`, each is thirteen attributes. The
+request carries `RSVP Packet Route Info` sixth; this module's declaration left it out, so a
+transport that filled it wrote into nothing. The indication carries `dest_addr` eighth, after
+`Type of Service`; this module declared it second. Both are now the reference's list in the
+reference's order, with `DF` appended to the request — that one attribute is ours on purpose
+(spec 20.29), because no standard transport of the reference can ask for "do not fragment", and
+`udp` now declares it too so the two agree.
+
+**An ICI attribute is declared width-free.** The reference's `.ic.m` gives a kind and a default
+and no width, which is the honest shape: an ICI is never transmitted, so a width describes
+nothing. It is not merely redundant. A declared width is range-checked on every write
+(`packet/src/record.cpp`), and an IPv4 address held as a positive `uint32` does not fit a *signed*
+32-bit field — `src_addr` 192.168.0.1 is 3 232 235 521, which is ≥ 2³¹. `udp` declared the
+indication's addresses at 32 bits, so whenever `udp` registered first:
+
+```
+udp first: src_addr declared 32 bits   set_int(3232235521) -> REFUSED  read back 0 -> 0.0.0.0
+ip  first: src_addr declared 64 bits   set_int(3232235521) -> ok       read back 192.168.0.1
+```
+
+— measured on this machine against the development build (`bmerged`, Debug, ASan/UBSan) with the
+exact write `ip/src/forwarding.cpp` makes. Both addresses of every indication were lost for any
+address from 128.0.0.0 up, and `forwarding.cpp` discards the error, so nothing said so. After the
+fix both orders read back 192.168.0.1 and `dest_addr` sits at index 7 in both.
+
+`netlab_format_agreement_tests` holds this: the census pins the remaining disagreements by name
+and fails in both directions, and a third test case asserts the two formats' field counts, the
+positions of `RSVP Packet Route Info`, `Type of Service` and `dest_addr`, that the addresses are
+width-free, and that the forwarding write round-trips — in both registration orders.
 
