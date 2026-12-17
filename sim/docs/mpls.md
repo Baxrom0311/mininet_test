@@ -270,15 +270,31 @@ yet (see `sim/HANDOFF.md`); they are listed as open items below.
   because spec 26.14 could not establish its sampling rule. Two corrections, both found by
   `sim/validation/cases/mpls-rsvp-te-signalling.md` section 2 and re-checked here:
 
-  * **`LSP.Setup Time (seconds)` is not written, and this entry listed it among the written ones.**
-    Its registrar, `LspStatTable::ensure_setup_time`, is called from `tests/test_attributes.cpp`
-    and **from nowhere in `src/`**, so the two write sites in the RSVP and LSP processes are both
-    behind a validity check that is always false. The name is attested in the installation's `rsvp`
-    process model, so this is a defect, not a documented limit — and it is the one number that
-    summarises a whole Path/Resv round trip, which makes it the statistic an MPLS signalling case
-    most wants. Not yet fixed.
-  * **The seven `Flows.*` names are not registered either**, not merely unsampled: no registrar is
-    called for any of them anywhere in `src/` (`grep -rn 'Flows\.' src/` is empty). Not yet fixed.
+  * **`LSP.Setup Time (seconds)` is now written — fixed 2026-12-17.** Until then its registrar,
+    `LspStatTable::ensure_setup_time`, was called from `tests/test_attributes.cpp` and **from
+    nowhere in `src/`**, so the two write sites in the RSVP and LSP processes both sat behind a
+    validity check that could never be true. The RSVP process now registers it where it stamps
+    `estab_start_time` — on the node that begins the setup, which is the node that will later time
+    it. That placement is the reference's: spec-mpls.md 19.1 records that `[rsvp.c]` is the only
+    file that registers this name, so a CR-LDP-only run produces no sample, and the write site in
+    the LSP process stays correctly unreachable unless RSVP registered the handle for that LSP on
+    that node. Verified by `netlab_mpls_tests`: a three-hop RSVP-TE LSP yields exactly one sample
+    at the head end, between 0 and the run length, with the LSP active; the transit hop has no
+    registration against the LSP at all. Checked by removing the call again — the test failed at
+    the registration.
+  * **The seven `Flows.*` names are not registered**, not merely unsampled: no registrar is called
+    for any of them anywhere in `src/` (`grep -rn 'Flows\.' src/` is empty). This one is a feature,
+    not a missing call, and the earlier entry understated it by pairing it with the setup-time fix.
+    Spec-mpls.md 19.1 records what the reference does: the flow statistics are **per flow**, held in
+    two per-NHLFE string hash tables (`nhlfe_in_flows_hash_table_ptr`,
+    `nhlfe_out_flows_hash_table_ptr`, 20 buckets / 100 items each) keyed by the flow name and
+    annotated with `op_stat_annotate`. There is no flow table in this module, so there is nothing to
+    key the seven handles by; registering them as module statistics would be the wrong shape and
+    would produce seven empty series that read as implemented. The work is the per-NHLFE flow table
+    and its naming, after which three of the seven still have no sampling rule (`Flows.Flow
+    Utilization` and `Flows.Throughput (bits/sec)` fall under spec item 26.14, as does
+    `LSP.Utilization`). Not fixed, and the names remain constants in `include/netlab/mpls/stats.hpp`
+    with nothing behind them.
 
   `RSVP.Resv Conf Messages Received (packets/sec)` is the same shape of defect with a smaller
   consequence: registered, and no writer anywhere.

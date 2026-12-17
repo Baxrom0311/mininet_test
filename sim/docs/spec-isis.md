@@ -2685,8 +2685,13 @@ identifiers). A declared interface that nothing registers writes no sample, so t
 produces none of these statistics in any run — which is why an IS-IS case can compare forwarding
 tables and nothing else.
 
-**Our gap, from this correction:** we register `ISIS.Traffic Sent (bits/sec)` local-only. To match
-the declared interface it must also be registered `OPC_STAT_GLOBAL`. Not yet done.
+**Our gap, from this correction: closed 2026-12-17.** We registered `ISIS.Traffic Sent (bits/sec)`
+local-only; it is now registered `OPC_STAT_GLOBAL` as well, as two handles of one name, which is how
+`eigrp` already carries `EIGRP.Traffic Sent (bits/sec)`. Every router writes the same sample to both,
+and the global series is their sum. Verified by `netlab_isis_tests`: with the traffic statistics
+switched on, the global series equals the local one on a single writer and equals the sum of the two
+local series on a two-router run; checked by removing the registration again, when both assertions
+failed.
 
 So IS-IS has exactly two sources of *written* statistics, and neither is the process model's own
 interface — which is declared but never registered:

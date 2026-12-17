@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "netlab/process/kp.hpp"
+
 namespace netlab::mpls {
 
 LspStatHandles& LspStatTable::ensure(process::ObjId lsp_objid, const Registrar& reg) {
@@ -47,5 +49,13 @@ LspStatHandles* LspStatTable::find(process::ObjId lsp_objid) {
 }
 
 std::vector<std::string> LspStatTable::registered_names() const { return names_; }
+
+LspStatTable::Registrar LspStatTable::kp_object_registrar() {
+    return [](process::ObjId obj, std::string_view name) {
+        auto h = process::kp::op_stat_obj_reg(obj, name, process::kp::OPC_STAT_INDEX_NONE,
+                                              process::kp::OPC_STAT_LOCAL);
+        return h ? *h : process::Stathandle{};
+    };
+}
 
 }  // namespace netlab::mpls

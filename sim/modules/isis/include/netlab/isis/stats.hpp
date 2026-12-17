@@ -47,6 +47,10 @@ inline constexpr double kConvergenceQuietDefault = 1.0;
 struct Stats {
     // Registered once, so that a statistic with no sample still appears in the results.
     process::Stathandle traffic_sent{};
+    // The process model declares `ISIS.Traffic Sent (bits/sec)` twice: once per router and once
+    // network-wide (sim/docs/spec-isis.md 18.1). Two scopes of one name are two handles, as in
+    // `eigrp`, which declares `EIGRP.Traffic Sent (bits/sec)` the same way.
+    process::Stathandle global_traffic_sent{};
     process::Stathandle traffic_received{};
     process::Stathandle proc_traffic_sent{};
     process::Stathandle proc_traffic_received{};

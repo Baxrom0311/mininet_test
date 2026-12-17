@@ -360,6 +360,10 @@ void Rsvp::send_label_request(process::ObjId lsp_objid, r::IntrptCode code) {
     }
     rt.estab_start_time = module().now();
     rt.establishing = true;
+    // `LSP.Setup Time (seconds)` is registered only by the RSVP process (spec-mpls.md 19.1), and
+    // here, where this node begins the setup it will later time. Registering it with the other six
+    // would put it on every node including a CR-LDP-only one, which the reference never does.
+    nd_->lsp_stats.ensure_setup_time(lsp_objid, LspStatTable::kp_object_registrar());
     const bool have_route = path_state_build(ps, *lsp);
     // While the LSP is being set up the state's expiry is ONE refresh interval, not
     // refresh * lifetime_multiplier (spec 15.2).
