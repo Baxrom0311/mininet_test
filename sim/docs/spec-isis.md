@@ -2659,15 +2659,37 @@ triggers; nothing uses a stat wire or an interrupt port. **VERIFIED** throughout
 
 ### 18.1 Where the statistic names come from — **VERIFIED** `[attr]`, `[root.c]`, node model
 
-The `isis` process model declares **no statistics of its own**. Its statistic interface in
-`isis.pr.m` is empty: a `strings` pass over the whole 395 KB file finds no statistic name anywhere
-outside the embedded C code block — no `Traffic Sent (bits/sec)`, no `Traffic Received (bits/sec)`,
-no `Convergence`. And the code registers none: there is no `op_stat_reg`, `op_stat_write` or
-`Stathandle` in any of the fourteen `.ex.c` files or three `.pr.c` files of the IS-IS directory.
-**VERIFIED** `[attr]` (`strings -n 2` over the whole file) and a grep over
-`~/opnet_std/std/isis/*.c` (zero hits for all three identifiers).
+> **CORRECTED 2026-12-17.** This section said twice that the `isis` process model declares **no
+> statistics of its own** and that there is no global `ISIS.Traffic Sent (bits/sec)`, the latter
+> with a note that an earlier draft had listed one in error. **Both claims were wrong.** The
+> earlier conclusion came from searching only the embedded C block. Re-measured twice,
+> independently: `strings -n 6 isis.pr.m` prints **nine** statistic names outside the C block, at
+> file offsets in the 392–394 kB range, and the declaration table's count words are **6 then 3** —
+> cross-validated by decoding the installation's `rsvp` model the same way, whose fifteen
+> registration calls are countable in its C body and split 13 local / 2 global, and whose table
+> carries exactly 13 then 2 in the same positions. See
+> `sim/validation/cases/isis-l1-l2-convergence.md` section 2, which found it.
 
-So IS-IS has exactly two sources of statistics, and neither is the process model's own interface:
+The `isis` process model **does** declare a statistic interface: **six local and three global**.
+
+| | names |
+|---|---|
+| local (6) | `Router Convergence Activity`, `Router Convergence Duration` in group `ISIS`; `Traffic Sent (bits/sec)` and `Traffic Received (bits/sec)` in **each** of the groups `ISIS` and `ISIS Process` |
+| global (3) | `Network Convergence Activity`, `Network Convergence Duration (sec)` in group `ISIS`; and **a global `Traffic Sent (bits/sec)` in group `ISIS`**, described in the file as the network-wide total |
+
+What survives of the original conclusion, and it is the half that matters for behaviour: **none of
+the nine is ever registered by code under the installation's `isis/` tree.** There is no
+`op_stat_reg`, `op_stat_write` or `Stathandle` in any of the fourteen `.ex.c` files or three
+`.pr.c` files. **VERIFIED** by a grep over `~/opnet_std/std/isis/*.c` (zero hits for all three
+identifiers). A declared interface that nothing registers writes no sample, so the reference
+produces none of these statistics in any run — which is why an IS-IS case can compare forwarding
+tables and nothing else.
+
+**Our gap, from this correction:** we register `ISIS.Traffic Sent (bits/sec)` local-only. To match
+the declared interface it must also be registered `OPC_STAT_GLOBAL`. Not yet done.
+
+So IS-IS has exactly two sources of *written* statistics, and neither is the process model's own
+interface — which is declared but never registered:
 
 1. **The OMS convergence package**, which IS-IS hands four statistic names to when it registers
    (§18.2). The package owns the registration and the writing; the names are
@@ -2689,9 +2711,9 @@ So IS-IS has exactly two sources of statistics, and neither is the process model
 | `isis.Traffic Sent (bits/sec)` | `Traffic Sent (bits/sec)` | `ISIS` | bucket/default total/sum_time | linear | **no** |
 
 The **four traffic statistics are promoted but never written** — the module they are promoted from
-registers no statistic handle at all, so they produce zero samples in every run. There is no global
-`ISIS.Traffic Sent (bits/sec)`: I found no declaration of one anywhere, and an earlier draft of this
-section listed one in error.
+registers no statistic handle at all, so they produce zero samples in every run. (A global
+`ISIS.Traffic Sent (bits/sec)` *is* declared by the process model; this section denied it until
+2026-12-17, see the correction above. It is declared and never registered, like the other eight.)
 
 The mode and draw-style columns are properties of the **node model's** promotion, not of the process
 model, which is where a port has to put them too: in our tree the equivalent properties belong to the

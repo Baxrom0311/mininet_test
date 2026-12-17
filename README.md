@@ -30,10 +30,10 @@ Qoidalar [`sim/CONTRACT.md`](sim/CONTRACT.md) da yozilgan va buzilmaydi.
 | | |
 |---|---|
 | Modullar | **28** — `core`, `kernel`, `rng`, `results`, `model`, `packet`, `netaddr`, `netmodel`, `process`, `ethernet`, `arp`, `ip`, `udp`, `tcp`, `apps`, `cli`, `validate`, `rtesupport`, `rip`, `ospf`, `bgp`, `eigrp`, `isis`, `mpls`, `multicast`, `atm`, `framerelay`, `wireless` |
-| Interfeys | **4** kutubxona — `sim/ui/core` (tahrirlash qoidalari, Qt'siz), `sim/ui/app/frame` (Qt 6 oynasi), `sim/ui/app/canvas` (loyiha kanvasi) va `sim/ui/app/run` (yugurish dialogi + natijalar ko'rinishi) |
-| Kod | **261 173** qator C++23, 977 faylda |
-| Testlar | **2918** test holati, **36** `ctest` to'plami — hammasi GCC 15 + ASan/UBSan ostida o'tadi |
-| Hujjatlar | [`sim/docs/`](sim/docs/) da **46** spetsifikatsiya |
+| Interfeys | **6** kutubxona — `sim/ui/core` (tahrirlash qoidalari, Qt'siz), `sim/ui/app/frame` (Qt 6 oynasi), `sim/ui/app/canvas` (loyiha kanvasi), `sim/ui/app/run` (yugurish dialogi + natijalar ko'rinishi), `sim/ui/app/node` (tugun modeli muharriri) va `sim/ui/app/process` (jarayon modeli muharriri + kod oynasi) |
+| Kod | **290 625** qator C++23, 1051 faylda |
+| Testlar | **3296** test holati, **39** `ctest` to'plami — hammasi GCC 15 + ASan/UBSan ostida o'tadi |
+| Hujjatlar | [`sim/docs/`](sim/docs/) da **50** spetsifikatsiya |
 | Validatsiya | **11** holat, **hammasi** haqiqiy reference simulyator yugurishlariga qarshi solishtiriladi |
 
 Interfeys endi uchdan-uchiga ishlaydi: tarmoqni tahrirlash, yugurtirish, natijaga qarash. Poydevor

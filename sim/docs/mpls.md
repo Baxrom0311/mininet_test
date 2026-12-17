@@ -264,10 +264,24 @@ yet (see `sim/HANDOFF.md`); they are listed as open items below.
   DiffServ-TE class types are out of scope**, as spec 26 items 15 to 20 say. The VPN hooks on the
   forwarding path (`vpn_packet_process`, `egress_pe_lookup`) are host callbacks that default to
   "not a VPN packet".
-* **The flow statistics are names, not writers.** Of the sixteen object statistics, the four
-  `LSP.Traffic *` rates, `LSP.Delay (seconds)`, the setup, recovery and reroute times are
-  written; `LSP.Utilization`, the six `Flows.*` and `Flows.Throughput (bits/sec)` are registered
-  but never sampled, because spec 26.14 could not establish their sampling rules.
+* **The flow statistics are names, not writers — and this entry understated it until 2026-12-17.**
+  Of the sixteen object statistics, the four `LSP.Traffic *` rates, `LSP.Delay (seconds)` and the
+  recovery and reroute times are written. `LSP.Utilization` is registered but never sampled,
+  because spec 26.14 could not establish its sampling rule. Two corrections, both found by
+  `sim/validation/cases/mpls-rsvp-te-signalling.md` section 2 and re-checked here:
+
+  * **`LSP.Setup Time (seconds)` is not written, and this entry listed it among the written ones.**
+    Its registrar, `LspStatTable::ensure_setup_time`, is called from `tests/test_attributes.cpp`
+    and **from nowhere in `src/`**, so the two write sites in the RSVP and LSP processes are both
+    behind a validity check that is always false. The name is attested in the installation's `rsvp`
+    process model, so this is a defect, not a documented limit — and it is the one number that
+    summarises a whole Path/Resv round trip, which makes it the statistic an MPLS signalling case
+    most wants. Not yet fixed.
+  * **The seven `Flows.*` names are not registered either**, not merely unsampled: no registrar is
+    called for any of them anywhere in `src/` (`grep -rn 'Flows\.' src/` is empty). Not yet fixed.
+
+  `RSVP.Resv Conf Messages Received (packets/sec)` is the same shape of defect with a smaller
+  consequence: registered, and no writer anywhere.
 * **Acceptance tests 38 to 40 need a reference capture.** They compare aggregates against a
   captured `opnet.ref`, and the validate module has none yet.
 * **A reservation state knows whether it owns its label.** `ResvState::owns_label` is true only
