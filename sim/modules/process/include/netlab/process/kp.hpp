@@ -499,7 +499,9 @@ KpResult<std::vector<ProHandle>> op_pro_registry_discover(
 
 // ---- op_dist_* -------------------------------------------------------------------------------
 // OPNET distribution names with OPNET argument order: constant(v), uniform(min,max),
-// uniform_int(min,max), exponential(mean), normal(mean,variance), lognormal(mean,variance),
+// uniform_int(min,max), exponential(mean), normal(mean,variance),
+// lognormal(mean,variance) -- both OF THE OUTCOME, converted here to the underlying
+// normal's parameters the way oms_dist_support.ex.c:1087-1103 does (finding N1) --
 // gamma(scale,shape), erlang(scale,shape), weibull(shape,scale), pareto(location,shape),
 // triangular(min,max), poisson(mean), binomial(n,p), bernoulli(p), geometric(p),
 // fast_normal(mean,variance). Others -> InvalidArgument.

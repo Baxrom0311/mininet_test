@@ -39,6 +39,48 @@ TEST_CASE("op_dist_load maps OPNET names and argument order onto rng distributio
     CHECK(n.spec().params == std::vector<double>{3.0, 2.0});
     CHECK(n.mean() == Approx(3.0));
     CHECK(n.variance() == Approx(4.0));
+    // OPNET's lognormal arguments are the mean and variance OF THE OUTCOME, and
+    // oms_dist_support.ex.c:1087-1103 converts them into the underlying normal's parameters. These
+    // assertions are on mean() and variance(), which `rng` computes for the outcome -- so they
+    // check the thing the reference's arguments name, not an arithmetic restatement of the
+    // conversion. Until 2026-12-18 the pair was passed through unconverted (finding N1) and
+    // lognormal(1, 1) had an outcome mean of 4.48169.
+    auto ln = *op_dist_load("lognormal", 1.0, 1.0);
+    CHECK(ln.spec().name == "lognormal");
+    CHECK(ln.mean() == Approx(1.0));
+    CHECK(ln.variance() == Approx(1.0));
+    auto ln2 = *op_dist_load("lognormal", 0.01, 0.0001);  // the 101x case
+    CHECK(ln2.mean() == Approx(0.01));
+    CHECK(ln2.variance() == Approx(0.0001));
+    auto ln3 = *op_dist_load("lognormal", 2.0, 0.5);
+    CHECK(ln3.mean() == Approx(2.0));
+    CHECK(ln3.variance() == Approx(0.5));
+    // A variance of zero is a degenerate lognormal: sigma 0, mu log(mean), every outcome the mean.
+    auto ln4 = *op_dist_load("lognormal", 5.0, 0.0);
+    CHECK(ln4.mean() == Approx(5.0));
+    CHECK(ln4.variance() == Approx(0.0));
+    // A mean of exactly zero takes the reference's own special case
+    // (oms_dist_support.ex.c:1088-1092): both parameters are 0, so every outcome is exp(0) = 1.
+    // Reproduced rather than corrected.
+    auto ln5 = *op_dist_load("lognormal", 0.0, 4.0);
+    CHECK(ln5.spec().params == std::vector<double>{0.0, 0.0});
+    CHECK(ln5.mean() == Approx(1.0));
+    // A negative mean would make log(mean) a NaN. The reference does not guard it; we refuse,
+    // consistently with the negative-variance test the reference also lacks.
+    CHECK_FALSE(op_dist_load("lognormal", -1.0, 1.0));
+    CHECK_FALSE(op_dist_load("lognormal", 1.0, -1.0));
+    // And the same thing measured rather than computed, so the whole path is covered and not only
+    // the analytic moment. 50k draws is far more than enough to tell 1.0 from the 4.48169 the
+    // unconverted pair produced: that is a 348 % error against a 5 % tolerance. Measured at 4M
+    // draws in an optimised build the mean is 1.00041.
+    {
+        netlab::rng::Rng r(12345);
+        double sum = 0;
+        constexpr int kDraws = 50000;
+        for (int i = 0; i < kDraws; ++i) sum += ln.sample(r);
+        CHECK(sum / kDraws == Approx(1.0).epsilon(0.05));
+    }
+
     auto e = *op_dist_load("erlang", 0.5, 3.0);  // scale 0.5, shape 3 -> mean 1.5
     CHECK(e.mean() == Approx(1.5));
     auto g = *op_dist_load("gamma", 2.0, 5.0);  // scale 2, shape 5 -> mean 10

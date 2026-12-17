@@ -1653,9 +1653,34 @@ KpResult<rng::Distribution> op_dist_load(std::string_view name, double a, double
         spec.name = "normal";
         spec.params = {a, std::sqrt(b)};
     } else if (n == "lognormal") {
+        // OPNET's two arguments are the mean and variance OF THE OUTCOME, not of the underlying
+        // normal. `base/dist_source.pr.m:9` names the distribution `lognormal (mean, variance)`,
+        // `oms_dist_support.ex.c:1087-1103` converts the pair, and `oms_bkg_util.ex.c:447-449`
+        // passes `(est_job_work_mean, stddev * stddev)` of the outcome, which settles it.
+        //
+        // `netlab::rng`'s own `lognormal(mu, sigma)` is parameterised by the underlying normal
+        // (sim/docs/rng.md), so this is where the conversion belongs. Until 2026-12-18 the pair
+        // was passed through as `{a, sqrt(b)}` -- finding N1 -- and `lognormal(1, 1)` had an
+        // outcome mean of 4.48169 instead of 1, `lognormal(0.01, 0.0001)` one of 1.0101 instead
+        // of 0.01. A factor of 101 on anything configured as a lognormal.
         if (b < 0) return kp_fail(KpError::InvalidArgument);
+        // `log(a)` of a negative mean is NaN. The reference does not guard it and would produce
+        // one; we refuse the load, consistently with the `b < 0` test above, which the reference
+        // does not have either (its `sqrt` of a negative variance is equally a NaN). A NaN that
+        // reaches a packet size or a schedule time is worse than a refused load.
+        if (a < 0) return kp_fail(KpError::InvalidArgument);
+        double mu = 0.0;
+        double sigma = 0.0;
+        if (a != 0.0) {
+            const double normal_variance = std::log(1.0 + b / (a * a));
+            sigma = std::sqrt(normal_variance);
+            mu = std::log(a) - normal_variance / 2.0;
+        }
+        // A mean of exactly zero takes the reference's own special case
+        // (oms_dist_support.ex.c:1088-1092): both parameters become 0, so every outcome is
+        // exp(0) = 1, not 0. Reproduced rather than corrected -- it is what the reference does.
         spec.name = "lognormal";
-        spec.params = {a, std::sqrt(b)};
+        spec.params = {mu, sigma};
     } else if (n == "gamma") {
         spec.name = "gamma";
         spec.params = {b, a};  // OPNET (scale, shape) -> ours (shape, scale)

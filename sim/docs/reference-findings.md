@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 173
+    open findings: 172
 
 ## Settled by a reading, and NOT a finding
 
@@ -1364,7 +1364,15 @@ should not spend it again.
 ### N1 — the lognormal conversion is the wrong transform entirely
 
 - **Module:** rng
-- **Status:** open, VERIFIED -- highest impact in this register
+- **Status:** closed 2026-12-18, VERIFIED -- `op_dist_load` converts the outcome's moments into the
+  underlying normal's parameters, as `oms_dist_support.ex.c:1087-1103` does, including the
+  zero-mean special case. The regression test is in `sim/modules/process/tests/test_kp.cpp`, and it
+  asserts on `mean()` and `variance()`, which `rng` computes for the OUTCOME, so it checks the
+  thing the reference's arguments name rather than restating the conversion; it also draws 50k
+  samples and checks the sample mean, which covers the whole path. Measured at 4M draws in an
+  optimised build: `lognormal(1, 1)` samples a mean of 1.00041 and a variance of 1.0014.
+  `cli.md`'s wrong restatement of the convention, which is what the KP had implemented, is
+  corrected in place.
 - **Reference:** `utilities/oms/oms_dist_support.ex.c:1094-1104`; use site `oms_bkg_util.ex.c:447-449`; `base/dist_source.pr.m:9` names it `lognormal (mean, variance)`
 - **Ours:** `sim/modules/process/src/kp.cpp:1655-1658`
 - **What differs:** OPNET's two arguments are the mean and variance OF THE OUTCOME. The reference

@@ -229,8 +229,19 @@ is visible instead of silently losing a model.
 
 The distribution table is `netlab::rng`'s own (documented in `sim/docs/rng.md`), and its
 parameterisation deliberately differs from the reference tool's `op_dist_load` table in six
-places: `normal(mean,stddev)` and `lognormal(mu,sigma)` take a standard deviation where OPNET's
-second argument is the **variance**; `gamma(shape,scale)`, `erlang(k,scale)` and
+places: `normal(mean,stddev)` takes a standard deviation where OPNET's second argument is the
+**variance**; `lognormal(mu,sigma)` takes the **underlying normal's** mean and standard deviation,
+where OPNET's two arguments are the mean and variance **of the outcome**
+`[corrected 2026-12-18, finding N1: this said lognormal differed from OPNET only by
+standard-deviation-against-variance, like normal. It does not. The conversion is
+normal_variance = log(1 + v / m^2), sigma = sqrt(normal_variance),
+mu = log(m) - normal_variance / 2 (oms_dist_support.ex.c:1087-1103), and
+oms_bkg_util.ex.c:447-449 passing (mean, stddev * stddev) of the outcome is what settles the
+convention. The KP implemented THIS DOCUMENT's version rather than the reference's, so
+lognormal(1, 1) had an outcome mean of 4.48169 instead of 1 and lognormal(0.01, 0.0001) was off by
+a factor of 101. sim/modules/cli/src/builtins.cpp:122-123 had it right all along --
+"op_dist_load takes (mean outcome, outcome variance)".]`; `gamma(shape,scale)`,
+`erlang(k,scale)` and
 `pareto(shape,scale)` have their two arguments in the opposite order (OPNET: `(scale, shape)`,
 `(scale, shape)`, `(location, shape)`); and `triangular(lo,mode,hi)` takes three arguments where
 OPNET's triangular is the symmetrical two-argument `(min, max)`. `weibull(shape,scale)`,
