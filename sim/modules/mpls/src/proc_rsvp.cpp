@@ -331,13 +331,70 @@ bool Rsvp::path_state_build(PathState& ps, const PathObject& lsp) {
     } else {
         hops = &lsp.hops;
     }
+    // The reference's own loop (rsvp.pr.c:3900-4050), hop by hop. A STRICT hop is taken as given
+    // and never run through CSPF -- it is directly connected by definition. A LOOSE hop is the
+    // destination of a constrained shortest-path computation from the hop reached so far, and
+    // every node that computation returns becomes an ERO entry. The source of the next
+    // computation is the hop just reached, so the route is chained.
+    //
+    // Until 2026-12-18 this emitted one entry per configured hop and never called CSPF at all
+    // (finding M1), so an LSP with a loose hop that was not a direct neighbour produced a
+    // one-entry ERO, found no link for it and switched over -- and the bandwidth, delay and
+    // resource-class constraints influenced nothing.
+    std::string chain_src = nd_ != nullptr ? nd_->node_name : std::string{};
     for (const StaticHopInfo& h : *hops) {
         if (nd_ != nullptr && h.node_name == nd_->node_name) continue;  // our own address
-        r::RouteHop hop;
-        hop.L = h.hop_type == MPLSC_Node_Specification_Loose ? r::LOOSE_HOP : r::STRICT_HOP;
-        hop.hop_address = h.hop_ip_address;
-        hop.node_name = h.node_name;
-        ps.explicit_route.hops.push_back(hop);
+
+        if (h.hop_type != MPLSC_Node_Specification_Loose) {
+            r::RouteHop hop;
+            // The L bit is LOOSE on every entry the reference builds, including one derived from
+            // a strict configured hop, "so that subsequent hops look up the routing table in
+            // order to determine the outgoing interface" (rsvp.pr.c:4030-4033). That is finding
+            // M18 and is not changed here: this keeps writing the configured hop type.
+            hop.L = r::STRICT_HOP;
+            hop.hop_address = h.hop_ip_address;
+            hop.node_name = h.node_name;
+            ps.explicit_route.hops.push_back(hop);
+            chain_src = h.node_name;
+            continue;
+        }
+
+        // A node with no TE graph cannot compute a constrained route: that is the reference's
+        // `cspf_graph_ptr == OPC_NIL` arm, which leaves num_hops at 0 and breaks out below. Here
+        // the hop is taken as configured instead, which is what this module did for every hop
+        // before CSPF was wired in and is what every existing scenario relies on.
+        if (nd_ == nullptr || nd_->cspf_graph.empty()) {
+            r::RouteHop hop;
+            hop.L = r::LOOSE_HOP;
+            hop.hop_address = h.hop_ip_address;
+            hop.node_name = h.node_name;
+            ps.explicit_route.hops.push_back(hop);
+            chain_src = h.node_name;
+            continue;
+        }
+
+        const std::vector<std::string> via =
+            nd_->cspf_graph.compute(chain_src, h.node_name, lsp.attrs.constraints);
+        // `if (num_hops <= 0) break;` -- a hop that cannot be reached under the constraints ends
+        // the walk, and the caller then treats a partial route as no route.
+        if (via.empty()) {
+            ps.explicit_route.hops.clear();
+            return false;
+        }
+        for (const std::string& name : via) {
+            r::RouteHop hop;
+            hop.L = r::LOOSE_HOP;
+            hop.node_name = name;
+            if (auto addr = nd_->cspf_graph.address_of(name)) hop.hop_address = *addr;
+            // The configured hop's own address wins for the configured hop itself: it is what the
+            // user asked for, and the reference likewise prefers "the hop address specified in the
+            // path, instead of the loopback" (rsvp.pr.c:4011-4013).
+            if (name == h.node_name && h.hop_ip_address != netaddr::Ipv4Address{}) {
+                hop.hop_address = h.hop_ip_address;
+            }
+            ps.explicit_route.hops.push_back(hop);
+        }
+        chain_src = h.node_name;
     }
     return !ps.explicit_route.hops.empty();
 }

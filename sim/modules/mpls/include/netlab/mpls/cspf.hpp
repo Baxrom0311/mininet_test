@@ -80,6 +80,11 @@ public:
                                      CspfMetric metric = CspfMetric::CspfC_Metric_Cost) const;
     // The cost the computation found, or infinity.
     double last_cost() const { return last_cost_; }
+    // The address of a node, as the TE link database knows it: `compute` returns node names and
+    // the explicit route carries addresses, which is the join the reference does with
+    // `tpal_ip_addr_to_name` in the other direction (rsvp.pr.c:4001). The first link that ends at
+    // the node decides, and the link list is append-ordered, so this is deterministic.
+    std::optional<netaddr::Ipv4Address> address_of(std::string_view node) const;
 
 private:
     bool admits(const TeLink& l, const ConstraintInfo& c) const;

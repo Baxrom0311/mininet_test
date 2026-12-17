@@ -119,4 +119,16 @@ std::vector<std::string> CspfGraph::compute(std::string_view src, std::string_vi
     return path;
 }
 
+
+
+std::optional<netaddr::Ipv4Address> CspfGraph::address_of(std::string_view node) const {
+    for (const TeLink& l : links_) {
+        if (l.to_node == node) return l.to_addr;
+    }
+    for (const TeLink& l : links_) {
+        if (l.from_node == node) return l.from_addr;
+    }
+    return std::nullopt;
+}
+
 }  // namespace netlab::mpls

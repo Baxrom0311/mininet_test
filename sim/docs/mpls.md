@@ -1,5 +1,15 @@
 # `mpls` — MPLS with LDP, CR-LDP and RSVP-TE
 
+> **Known disagreements with the reference live in [`reference-findings.md`](reference-findings.md).**
+> An entry there is open until a pull request closes it, and a machine-checked test keeps the
+> declared count honest. Anything this document says that the register contradicts, the register
+> wins.
+
+> **CSPF path selection is a permanent, deliberate deviation.** The reference picks at random among
+> candidate paths (`cspf_support.ex.c:355`, a biased uniform draw); ours is a deterministic Dijkstra.
+> Reproducing the draw would make a result depend on the partitioning, which `sim/CONTRACT.md`
+> forbids. See M25.
+
 Library `netlab_mpls`, namespace `netlab::mpls`, module `sim/modules/mpls`.
 
 The MPLS forwarding plane (the label information base, the label stack and the push/pop/swap
