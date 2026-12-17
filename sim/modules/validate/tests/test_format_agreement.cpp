@@ -119,8 +119,6 @@ const std::set<std::string>& known_disagreements() {
         // single 64-bit `next_addr`. This is why the arp module cannot yet run next to the real
         // ip module (sim/docs/arp.md).
         "ip_arp_req_v4",
-        // `arp` adds `hsrp_info`, which `ethernet` does not declare (sim/docs/arp.md).
-        "ip_mac_req",
         // `udp` declares the reference's widths and, for `tpal_req`, `RSVP Parameters` and
         // `Want Indication`; `apps` declares neither, and orders `tpal_serv_reg` differently
         // (sim/docs/udp.md).
@@ -247,5 +245,33 @@ TEST_CASE("ip_encap_req_v4 / ip_encap_ind_v4 are the reference's, in either orde
         REQUIRE(ici.rec_mut().set_int("dest_addr", addr).has_value());
         CHECK(ici.get_int("src_addr") == addr);
         CHECK(ici.get_int("dest_addr") == addr);
+    }
+}
+
+TEST_CASE("ip_mac_req carries hsrp_info whichever of arp and ethernet registers first", "[formats]") {
+    // ip/ip_mac_req.ic.m declares five attributes: dest_addr, protocol_type, vlan_id, src_mac_addr
+    // and the structure hsrp_info. `ethernet` declared only the first four until 2026-12-17, and
+    // being the lower layer it registers first in an ordinary node, so arp's write of hsrp_info
+    // (arp/src/ip_arp_v4.cpp) was refused and the error discarded.
+    for (const bool eth_first : {true, false}) {
+        packet::FormatRegistry reg;
+        if (eth_first) {
+            ethernet::register_formats(reg);
+            arp::register_arp_formats(reg);
+        } else {
+            arp::register_arp_formats(reg);
+            ethernet::register_formats(reg);
+        }
+        auto f = reg.find("ip_mac_req");
+        REQUIRE(f);
+        REQUIRE(f->fields().size() == 5);
+        CHECK(f->fields()[4].name == "hsrp_info");
+        CHECK(f->fields()[4].kind == packet::FieldKind::UInt);
+        // The four plain integers are width-free, so no range check can refuse a legitimate value.
+        for (std::size_t i = 0; i < 4; ++i) CHECK(f->fields()[i].bits == 0u);
+
+        packet::Ici ici{f};
+        REQUIRE(ici.rec_mut().set_uint("hsrp_info", 0u).has_value());   // arp/src/ip_arp_v4.cpp
+        CHECK(ici.get_uint("hsrp_info") == 0u);
     }
 }

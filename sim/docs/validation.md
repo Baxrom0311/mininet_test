@@ -3986,3 +3986,55 @@ orders, the two field counts (14 and 13), the positions of `RSVP Packet Route In
 the forwarding write round-trips. **7 disagreements became 5, and 14 agreements became 16.** The
 test was checked by putting `src_addr` back to 64 bits in `ip`: the census case failed and printed
 the set difference, and the new case failed at `register_all`, which now reports the conflict.
+
+## 25. `ip_mac_req`: the open item that blamed the wrong module (measured 2026-12-17)
+
+**The claim.** `arp` and `ethernet` both declare `ip_mac_req` and disagree. The open item recorded
+it as "`arp` adds `hsrp_info`, which `ethernet` does not declare" — which reads as though `arp` had
+added a field of its own. It had not.
+
+**How it was measured.** `strings -n 2 ip/ip_mac_req.ic.m` prints five attributes:
+
+```
+dest_addr@integer@-1@
+protocol_type@integer@0@
+vlan_id@integer@0@
+src_mac_addr@integer@-1@
+hsrp_info@structure@OPC_NIL@
+```
+
+`hsrp_info` is the reference's, so `arp`'s five-attribute declaration is the faithful one and
+`ethernet`'s four-attribute declaration was the defect. The open item named the right pair and the
+wrong culprit. This is the fourth open item in three waves to be mis-stated about its own defect
+(after `atm.md` item 35, `bgp.md`'s third, and section 23's ranking of the `ip_encap` pair). An open
+item is a hypothesis, not a finding; the reference file settled all four.
+
+**Why it mattered.** `ethernet` is the lower layer and registers first in an ordinary node, so the
+losing order was the usual one, not the rare one. `arp/src/ip_arp_v4.cpp` writes `hsrp_info` on
+every `ip_mac_req` it builds. On the development build (`bmerged`, Debug, ASan/UBSan), with the
+exact write that file makes:
+
+```
+before, ethernet first: fields=4  hsrp_info declared=NO   set_uint -> REFUSED
+before, arp      first: fields=5  hsrp_info declared=yes  set_uint -> ok
+after,  either:         fields=5  hsrp_info declared=yes  set_uint -> ok
+```
+
+**What was fixed.** `ethernet` declares `hsrp_info`, as the same opaque handle `arp` uses. Both
+declarations dropped the bit widths from their four plain integer attributes, for the reason
+section 24 measured — no loss was measured from the widths on this format, so that part is for the
+rule rather than for a bug. **5 disagreements became 4, and 16 agreements became 17.**
+
+**What holds it.** A fourth case in `netlab_format_agreement_tests` asserts, in both registration
+orders, that the format has five attributes with `hsrp_info` last and unsigned, that the four
+integers are width-free, and that `arp`'s write round-trips. Checked by removing the attribute from
+`ethernet` again: the census case failed and named `ip_mac_req`, and the new case failed at the
+write. **81 assertions in 4 test cases** after the fix.
+
+**Still open: `ip_arp_req_v4`.** Here `ip` is the faithful one. `ip/ip_arp_req_v4.ic.m` declares
+four attributes and `next_addr` is a `structure`, so `ip`'s single handle is the right shape and
+`arp`'s three flat attributes (`next_addr_family`, `next_addr_v4`, `next_addr_v6`) are a
+decomposition of it. Collapsing them is a design change, not a declaration change — fourteen uses
+across five files of `arp`, which would need a handle into an address pool. This is the last of the
+four encapsulation/resolution ICIs and the real content of "`arp` cannot yet run next to the real
+`ip`". The remaining three pins are the TPAL trio, `udp` versus `apps`.

@@ -147,11 +147,42 @@ way from one never written. The test pins the list by name so that it can only s
 
 | format | this module declares | the other module declares |
 |---|---|---|
-| `ip_arp_req_v4` | `next_addr family`, a 32-bit `next_addr`, a 128-bit `next_addr v6`, then `minor_port`, `src_mac_addr`, `destroy_after_arping` | `ip` and `multicast`: one 64-bit `next_addr` and the last three fields |
-| `ip_mac_req` | `dest_addr`, `protocol_type`, `vlan_id`, `src_mac_addr`, `hsrp_info` | `ethernet`: the same without `hsrp_info` |
+| `ip_arp_req_v4` | `next_addr family`, a 32-bit `next_addr`, a 128-bit `next_addr v6`, then `minor_port`, `src_mac_addr`, `destroy_after_arping` | `ip` and `multicast`: one `next_addr` handle and the last three fields |
 
 This is the concrete form of "cannot yet run next to the real `ip` module": whichever of the two
 registers first decides what `ip_arp_req_v4` is, and the other's writes to the fields only its own
-declaration has are discarded. `hsrp_info` is lost the same way whenever `ethernet` registers
-before this module. Neither is fixed yet.
+declaration has are discarded. Not fixed.
+
+Here `ip` is the faithful one and this module is not. `ip/ip_arp_req_v4.ic.m` declares **four**
+attributes and `next_addr` is a `structure` — an address of the reference's own address type, which
+carries the family and the address together — so `ip`'s single handle is the right shape and this
+module's three flat attributes are a decomposition of it. Collapsing them is a design change, not a
+declaration change: `next_addr_family`, `next_addr_v4` and `next_addr_v6` have fourteen uses across
+five files of this module, and the module would need a handle into an address pool to carry the
+structure instead.
+
+### `ip_mac_req`, fixed 2026-12-17
+
+This one was recorded the wrong way round. `ip/ip_mac_req.ic.m` declares five attributes —
+`dest_addr`, `protocol_type`, `vlan_id`, `src_mac_addr` and the structure `hsrp_info` — so
+**`hsrp_info` is the reference's and this module was right to declare it**; `ethernet` was the one
+missing a field, and the open item above read as though this module had added one.
+
+It was a live loss, not a latent one. This module is the upper layer, so `ethernet` registers first
+in an ordinary node, and then `src/ip_arp_v4.cpp`'s write of `hsrp_info` went into a format that
+had no such attribute. Measured on the development build (`bmerged`, Debug, ASan/UBSan) with the
+exact write that file makes:
+
+```
+before, ethernet first: fields=4  hsrp_info declared=NO   set_uint -> REFUSED
+before, arp      first: fields=5  hsrp_info declared=yes  set_uint -> ok
+after,  either:         fields=5  hsrp_info declared=yes  set_uint -> ok
+```
+
+`ethernet` now declares the attribute, as the same opaque handle this module uses — never a pointer
+value (`sim/CONTRACT.md`). Both declarations also dropped the bit widths from their four plain
+integer attributes, for the reason section 24 of `sim/docs/validation.md` measured: an ICI of the
+reference declares no width, and a width there only adds a range check that can refuse a legitimate
+value. No loss was measured from the widths on *this* format — unlike the `ip_encap` pair — so that
+part is for the rule, not for a bug.
 
