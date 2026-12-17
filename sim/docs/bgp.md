@@ -2,6 +2,12 @@
 
 Library `netlab_bgp`, namespace `netlab::bgp`, module `sim/modules/bgp`.
 
+> **The reference's source was read against this module on 2026-12-18**, the day the
+> clean-room rule was lifted, and it produced four recorded disagreements: B1-B4 in
+> [`reference-findings.md`](reference-findings.md). That register is machine-checked and can
+> only shrink. Anything there not marked VERIFIED is one reading's claim -- read both cited
+> sides before acting on it.
+
 The behaviour specification is [`spec-bgp.md`](spec-bgp.md), written from a clean-room study of
 the real OPNET 14.5 standard model library and independently fact-checked. Every section number
 quoted below is a section of that spec. Nothing here is copied from OPNET sources, headers, model

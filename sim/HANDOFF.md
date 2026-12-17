@@ -401,6 +401,22 @@ Two things this wave is worth remembering for:
   an integer, and all three broke at once. One relay pattern, three copies.
 
 ## Next steps
+
+**0a. The disagreement register (2026-12-18).** `sim/docs/reference-findings.md` holds 42 open
+disagreements with the reference, found by five readings of its C the day the clean-room rule was
+lifted, and `netlab_reference_findings_tests` holds the file to its own count so the list can only
+shrink. Three entries are verified by hand; the rest are one reading's claim, and two claims made
+the same day with equal confidence were wrong -- so **verify before acting**. Worst first: I1 (LLQ
+drops everything past the congestion threshold), A2 (the CLP thresholds are nested percentages and
+our defaults invert the ordering), A1 (strict priority where the reference's default is round
+robin), I2 (recursive next hops rejected outright), B3 (a withdrawn redistributed route is never
+withdrawn from peers). Closing one means deleting its entry, lowering the count and landing the
+behaviour test, in one change.
+
+**0b. The rest of the modules.** Five of twenty-eight were read. `tcp`, `rip`, `eigrp`, `mpls`,
+`arp`, `apps`, `framerelay`, `multicast`, `wireless`, `udp`, `rtesupport` and the `process`/`kernel`
+KP layer have not been. Five modules produced 43 findings; the register is not the measure of how
+far this project is from 1:1, only of how far the part that has been read is.
 0. **The devices (2026-12-18).** The reference's 404 node models can now be read mechanically --
    `Ema_Model_Code_Gen` emits a program that recreates any model, and the extractor under
    `~/netlab-oracles/opnet/ema/` turns that into the module list, each module's process model, the

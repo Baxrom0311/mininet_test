@@ -6,6 +6,12 @@ Library `netlab_ip`, namespace `netlab::ip`. The behaviour contract is
 describes the code: what is where, how a node is configured, and how the wave-4 routing protocols
 plug in.
 
+> **The reference's source was read against this module on 2026-12-18**, the day the
+> clean-room rule was lifted, and it produced twenty recorded disagreements: I1-I20 and V2 in
+> [`reference-findings.md`](reference-findings.md). That register is machine-checked and can
+> only shrink. Anything there not marked VERIFIED is one reading's claim -- read both cited
+> sides before acting on it.
+
 Everything here is a process model on `netlab::process`: a static FSM table, executives bound by
 name, and the kernel reached only through the `op_*` KP layer — never a C++ class calling the
 kernel directly.

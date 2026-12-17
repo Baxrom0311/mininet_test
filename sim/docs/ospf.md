@@ -2,6 +2,12 @@
 
 Library `netlab_ospf`, namespace `netlab::ospf`, tests `netlab_ospf_tests`.
 
+> **The reference's source was read against this module on 2026-12-18**, the day the
+> clean-room rule was lifted, and it produced seven recorded disagreements: O2-O7 and V1 in
+> [`reference-findings.md`](reference-findings.md). That register is machine-checked and can
+> only shrink. Anything there not marked VERIFIED is one reading's claim -- read both cited
+> sides before acting on it.
+
 The behaviour contract is `sim/docs/spec-ospf.md`, including its §20 (the corrections this
 implementation found and verified). This file describes the **code**: what lives where, which
 choices differ from the specification and why, and what is not implemented.

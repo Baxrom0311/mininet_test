@@ -76,6 +76,16 @@ target_link_libraries(netlab_format_agreement_tests PRIVATE
   Catch2::Catch2WithMain)
 add_test(NAME netlab_format_agreement_tests COMMAND netlab_format_agreement_tests)
 
+# The reference disagreement register, machine-checked so that it can only shrink. No module is
+# linked: the test reads sim/docs/reference-findings.md and holds it to its own declared count and
+# to the citation rule sim/CONTRACT.md asks for. It lives here because the register spans every
+# module and belongs to no one of them.
+add_executable(netlab_reference_findings_tests tests/test_reference_findings.cpp)
+target_compile_definitions(netlab_reference_findings_tests PRIVATE
+  NETLAB_DOCS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../docs")
+target_link_libraries(netlab_reference_findings_tests PRIVATE Catch2::Catch2WithMain)
+add_test(NAME netlab_reference_findings_tests COMMAND netlab_reference_findings_tests)
+
 # The validation suite itself, as a test: every ready case over its full seed list against the
 # checked-in reference numbers. This is the one that would notice a protocol regression, so it runs
 # in ctest and not only by hand. Exit status 0 = every compared statistic passed.

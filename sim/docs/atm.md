@@ -2,6 +2,12 @@
 
 Library `netlab_atm`, namespace `netlab::atm`, module `sim/modules/atm`.
 
+> **The reference's source was read against this module on 2026-12-18**, the day the
+> clean-room rule was lifted, and it produced eleven recorded disagreements: A1-A11 and V3 in
+> [`reference-findings.md`](reference-findings.md). That register is machine-checked and can
+> only shrink. Anything there not marked VERIFIED is one reading's claim -- read both cited
+> sides before acting on it.
+
 The ATM layer and the pieces around it: the 53-octet cell, AAL5 segmentation and reassembly,
 VPI/VCI translation through a switch fabric, per-VC queueing with the five service categories,
 GCRA policing against a traffic contract, the two process models that make all of it run on
