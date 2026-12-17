@@ -51,9 +51,18 @@ const FsmDef& UdpProcess::table() {
             {"SEND", "idle", "default", "", "tr_7"},
             {"ARRIVE", "idle", "default", "", "tr_17"},
         };
-        d.state_vars = {"List tcb_list", "int port_id_new", "int input_strm, output_strm",
-                        "Ici net_ici, app_ici_v3, app_ici_inet",
-                        "Stathandle sent_pk_sec, sent_byte_sec, recv_pk_sec, recv_byte_sec"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::vector<Tcb> tcbs_",
+                        "int port_id_new_",
+                        "int input_strm_, output_strm_",
+                        "ObjId own_mod_, own_node_",
+                        "std::optional<packet::Ici> net_ici_, app_ici_v3_, app_ici_inet_",
+                        "Stathandle sent_pk_sec_, sent_byte_sec_, recv_pk_sec_, recv_byte_sec_",
+                        "process::ProcessorModule::LogHandle log_",
+                        "LogLimiter log_lim_",
+                        "std::uint64_t dropped_oversize_, dropped_unknown_port_"};
         d.temp_vars = {"Packet dgram, payload", "Tcb* tcb", "double pk_size"};
         // `init` runs on a begsim interrupt; it then schedules a self interrupt at the same time
         // so that the ip_encap process of the node has registered before it is looked up.

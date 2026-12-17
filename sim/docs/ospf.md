@@ -394,3 +394,12 @@ agree. The
 bring-up is deliberately outside the case's window, which is why the case passes while this
 stands, and leaving the window where it is was a decision taken before these numbers were read:
 the case exists to compare one convergence cycle whose cause is known.
+
+### `state_vars` describes our own state (2026-12-17)
+
+This module's `FsmDef::state_vars` (and `temp_vars`) list the members its own classes declare, in
+our names and our C++ types — not the reference's state-variable block, which is C in the
+reference's header types and identifiers. `sim/CONTRACT.md`'s clean-room rule enumerates what may
+be taken from the installation and a declaration is not on that list. The convention is in
+`sim/docs/model-authoring.md`; the change and what it was measured against are in
+`sim/docs/validation.md` section 28.

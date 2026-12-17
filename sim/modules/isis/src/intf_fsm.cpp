@@ -46,9 +46,14 @@ const FsmDef& IsisInterfaceFsm::table() {
             {"DIS-Other", "Down", "INTERFACE_DOWN", "fsm_down", "tr_39"},
             {"DIS-Other", "DIS-Other", "ISIS_MESSAGE_RCVD", "", "tr_64"},
         };
-        d.state_vars = {"IsisT_Interface* isis_intf_ptr", "IsisT_Intf_FSM* isis_intf_fsm_ptr",
-                        "IsisT_System* isis_system_ptr", "double lan_iih_interval",
-                        "double lan_dis_iih_interval", "IsisT_Id* isis_prev_dis_sysid_ptr"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"IntfFsm* fsm_",
+                        "Interface* intf_",
+                        "System* sys_",
+                        "int event_code_",
+                        "std::unique_ptr<Pdu> event_pdu_"};
         d.doc = "IS-IS circuit state machine: Down / Waiting / Calc DIS / Point-to-Point / DIS / DIS-Other.";
         return d;
     }();

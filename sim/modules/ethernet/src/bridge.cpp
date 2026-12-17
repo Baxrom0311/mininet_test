@@ -218,7 +218,13 @@ const FsmDef& BridgeDispatch::table() {
             {"VLAN Configuration.Spanning Tree Creation Mode", process::AttrValue{std::int64_t{1}}, "",
              "0 = Multiple, 1 = Shared, 2 = Per-VLAN", {}},
         };
-        d.state_vars = {"BridgeShared shared", "Prohandle relay, bpe"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::shared_ptr<BridgeShared> shared_",
+                        "ObjId self_, node_",
+                        "ProHandle relay_, bpe_",
+                        "Stathandle dropped_, gdropped_, rcv_bitsec_, rcv_pksec_"};
         d.intrpts.begsim = true;
         // Network wide, so that the bridge also hears about the node at the far end of a port.
         d.intrpts.failure = process::FailMode::NetworkWide;

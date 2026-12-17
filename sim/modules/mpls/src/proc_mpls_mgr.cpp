@@ -44,7 +44,14 @@ const process::FsmDef& MplsMgr::fsm() const {
         d.intrpts.begsim = true;
         d.intrpts.failure = process::FailMode::NetworkWide;
         d.intrpts.recovery = process::FailMode::NetworkWide;
-        d.state_vars = {"MplsT_Label_Space label spaces", "Boolean cr_ldp_invoked", "Boolean ingress_ler"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"MplsSetup* setup_",
+                        "NodeData* nd_",
+                        "bool cr_ldp_invoked_, ingress_ler_",
+                        "std::size_t static_lsps_parsed_",
+                        "std::vector<std::string> config_errors_"};
         d.doc = "The node's MPLS forwarding plane and label information base.";
         return d;
     }();

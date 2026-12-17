@@ -181,7 +181,20 @@ const FsmDef& tpal_table() {
             TransitionDef{"error_trap", "wait", "default", "", "tr_err_out"},
         };
         d.attributes = {process::AttrDef{"Address", AttrValue{std::string("Auto Assigned")}, "", "TPAL address", {}}};
-        d.state_vars = {"char address[]", "list sessions", "int ephemeral_port"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"EnvPtr env_",
+                        "std::string address_",
+                        "Ev event_",
+                        "std::map<std::int64_t, Session> sessions_",
+                        "std::map<std::int32_t, int> port_use_",
+                        "std::int64_t session_counter_",
+                        "std::int32_t ephemeral_",
+                        "std::vector<std::unique_ptr<TpalTransport>> transports_",
+                        "std::map<ObjId, int> app_streams_",
+                        "std::map<ObjId, int> peer_by_module_",
+                        "std::vector<int> peer_in_streams_"};
         d.intrpts.begsim = true;
         d.doc = "Transport Protocol Adaptation Layer (spec 5)";
         return d;

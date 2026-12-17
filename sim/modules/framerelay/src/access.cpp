@@ -69,7 +69,15 @@ const FsmDef& FrAccess::table() {
              "per-PVC statistics are registered for PVC indices below this",
              {}},
         };
-        d.state_vars = {"PvcState* pvcs", "int bit_usage_counter", "int available_credit"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"AccessConfig cfg_",
+                        "std::vector<PvcState> pvcs_",
+                        "std::vector<bool> serving_",
+                        "std::uint64_t no_pvc_, rer_sent_, global_delay_n_",
+                        "double global_delay_mean_",
+                        "process::Stathandle g_delay_, g_load_bits_, g_tput_bits_, g_rer_"};
         // The model must be invoked once before any frame arrives, or the FSM would spend the
         // first stream interrupt entering its initial state and the frame that caused it would
         // never be read out of the stream.

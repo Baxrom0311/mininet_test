@@ -70,7 +70,10 @@ understanding, never for copying:
   Standard model library extracted at `~/opnet_std/std/<protocol>/` (.pr.m process models, .nd.m node
   models, .lk.m link models, .pk.m packet formats, .ps.c pipeline stages, .ex.c external code, include/*.h).
   Use `strings`, `grep`, `xxd` to learn state names, transitions, attributes, defaults, statistic names,
-  packet field layouts and pipeline-stage ordering.
+  packet field layouts and pipeline-stage ordering. That list is exhaustive on purpose. A
+  **declaration** is not on it: a state-variable block is C in the reference's own header types and
+  identifiers, so `FsmDef::state_vars` and `temp_vars` describe what OUR class holds, in our names
+  and our types (decided 2026-12-17; see sim/docs/model-authoring.md).
 - Windows VM with OPNET GUI/CLI: `~/bin/winrun '<cmd.exe command>' [timeout_s]` on the server, e.g.
   `winrun 'dir "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin"'`.
 - Study notes: /Users/baxrom/ish_full/mininet_test/docs/opnet-study/*.md (local, untracked).

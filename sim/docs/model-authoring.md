@@ -100,6 +100,47 @@ the diagram's labels — and gain the **bodies**:
   life of one process), temporary variables (the ones that do not), a function block (the helpers
   the states call), a diagnostic block and a termination block.
 
+### `state_vars` and `temp_vars` carry OUR declarations, never the reference's
+
+Decided 2026-12-17, and it applies to every model compiled into this build.
+
+These two fields describe **what the class actually holds**, in our own identifiers and our own
+C++ types. They are never a transliteration of the reference's state-variable block.
+
+The reason is `sim/CONTRACT.md`'s clean-room rule, which is not negotiable. That rule lists what
+may be taken from the installation -- state names, transitions, attributes, defaults, statistic
+names, packet field layouts, pipeline-stage ordering -- and a **declaration** is not among them. A
+state-variable block is C, in the reference's own header types and identifiers; reproducing it is
+reproducing expression, not a fact. `sim/docs/framerelay.md` section 7 had raised exactly this
+("the one place in the diff where a reference *declaration* rather than a *fact* is reproduced,
+and whoever owns that convention should decide whether it stays"); this is that decision.
+
+Two things were wrong, and only the first was the one we went looking for.
+
+Before: twenty-one lists across ten modules named types that **do not exist in this repository** --
+`IpT_Interface_Info`, `OspfT_Interface`, `IsisT_System`, `EigrpT_AS_Params`, `BgpT_Conn_Info`,
+`RipT_Process_Params`, `ArpT_Vlan_Table_Entry`, `MplsT_Label_Space`, `OmsT_Qm_Info`, `TpalT_Port`,
+`EthT_Frame_Bursting_Status`. Each appeared in exactly one place: the string list itself. They
+documented the reference's structures, not ours.
+
+And fourteen more lists named nothing at all -- `list app_records`, `double send_time`,
+`int num_rx_busy`, `List tcb_list` -- identifiers no class here declares. Those modules had passed
+the first check because they named no reference type either, which is not the same as naming ours.
+
+After: every list names a member the class really declares, checked mechanically across all 46
+lists. `ip_arp_v4` went from nine entries, three of which (`mac_ici`, `local_intf`, `arp_cache`)
+were neither the reference's spelling nor ours, to the twenty-four members `IpArpV4` holds.
+
+What this costs: our process editor's "State variables..." window no longer shows what OPNET's
+shows for the same model. That is a deliberate, recorded deviation, and it costs nothing in
+behaviour -- these fields are documentation for a compiled-in model; the state lives in the C++
+members either way, and the generator only reads them for models authored in the interface.
+
+What to write when adding a model: list the members in declaration order, grouping onto one entry
+where the header groups them (`"int intrpt_code_, command_, src_port_"`). Put a value the model
+recomputes on every invocation in `temp_vars`, even when the class holds it as a member, because
+that is what the field means.
+
   The last two are the ones the first draft of this design left out, and they are in deliberately.
   They are entry points the **kernel** calls rather than the state machine, and that is exactly why
   no state is a natural home for them: a protocol a user writes has an end-of-run obligation — a

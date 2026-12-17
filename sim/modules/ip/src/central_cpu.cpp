@@ -32,7 +32,13 @@ const FsmDef& IpRteCentralCpu::table() {
             {"check_next", "start_proc", "QUEUE_NOT_EMPTY", "", "tr_next"},
             {"check_next", "ip_central_cpu_wait", "", "", "tr_no_next"},
         };
-        d.state_vars = {"List routing_buffer", "Boolean cpu_busy"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"ModuleData* md_",
+                        "std::deque<packet::Packet> buffer_",
+                        "std::uint64_t buffer_bytes_",
+                        "bool cpu_busy_"};
         d.doc = "Central forwarding CPU: one FIFO memory buffer, one packet in service.";
         return d;
     }();

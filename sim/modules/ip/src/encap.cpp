@@ -72,7 +72,12 @@ const FsmDef& IpEncap::table() {
             {"ENCAP", "WAIT", "default", "", "tr_encap_done"},
             {"DECAP", "WAIT", "default", "", "tr_decap_done"},
         };
-        d.state_vars = {"IpT_Encap_Neighbour* neighbours", "int instrm_from_network, outstrm_to_network"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::vector<Neighbour> neighbours_",
+                        "std::int32_t instrm_from_network_, outstrm_to_network_",
+                        "bool gateway_, discovered_"};
         d.intrpts.begsim = true;
         d.doc = "Protocol multiplexer between IP and the transports and routing protocols.";
         return d;

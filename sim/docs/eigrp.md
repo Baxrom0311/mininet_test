@@ -282,3 +282,12 @@ summarisation has its own tests.
   enumerators** relative to OPNET's meaning (`InvokeMode::Direct` is "another process invoked me",
   which is OPNET's *indirect*). Nothing uses those two constants, so this module uses the
   enumerators with locally named aliases and the inversion is reported rather than changed.
+
+### `state_vars` describes our own state (2026-12-17)
+
+This module's `FsmDef::state_vars` (and `temp_vars`) list the members its own classes declare, in
+our names and our C++ types — not the reference's state-variable block, which is C in the
+reference's header types and identifiers. `sim/CONTRACT.md`'s clean-room rule enumerates what may
+be taken from the installation and a declaration is not on that list. The convention is in
+`sim/docs/model-authoring.md`; the change and what it was measured against are in
+`sim/docs/validation.md` section 28.

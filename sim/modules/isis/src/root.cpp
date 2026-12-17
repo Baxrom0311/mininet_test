@@ -56,9 +56,17 @@ const FsmDef& Isis::table() {
         // the readers, and every declared default is the value they fall back to.
         d.attributes = attribute_defs();
         d.intrpts.begsim = true;
-        d.state_vars = {"IsisT_System* isis_system_ptr", "double isis_start_time",
-                        "List* isis_intrpt_info_lptr", "Evhandle isis_lsp_gen_evh1/2",
-                        "Evhandle isis_rt_calc_evh", "Boolean isis_status"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::unique_ptr<System> sys_",
+                        "process::ObjId module_, node_",
+                        "bool config_error_",
+                        "process::IntrptType ev_type_",
+                        "int ev_code_, ev_strm_",
+                        "std::int32_t ev_iface_",
+                        "std::vector<Parked> parked_",
+                        "bool replaying_"};
         d.doc = "IS-IS root process: attribute intake, PDU dispatch, LSP generation and SPF scheduling.";
         return d;
     }();

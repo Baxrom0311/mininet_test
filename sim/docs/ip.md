@@ -264,12 +264,19 @@ second writes fields the registered format does not have, `set_*` returns an err
 discards, and the reader reads a field that was never set. Nothing distinguishes a value lost that
 way from one never written. The test pins the list by name so that it can only shrink.
 
-| format | this module declares | the other module declares |
-|---|---|---|
-| `ip_arp_req_v4` | one width-free `next_addr` | — (`arp` declares the address family and an IPv6 address besides) |
+**The list is empty. All 21 names declared by more than one module agree, field for field.**
 
-`ip_encap_req_v4` and `ip_encap_ind_v4` were on this list until 2026-12-17 and are fixed; what
-follows is the measurement, because one of the two was losing addresses.
+Three of this module's formats were on it and all three are closed: `ip_encap_req_v4` and
+`ip_encap_ind_v4` on 2026-12-17 (below -- one of the two was losing addresses), and
+`ip_arp_req_v4` later the same day, which was the last of the nine the census found anywhere.
+`known_disagreements()` in `netlab_format_agreement_tests` is now `{}`, and the test fails in both
+directions: a new disagreement fails the census, and a pin that no longer holds fails too.
+
+For `ip_arp_req_v4` the recorded direction was backwards -- this module's single integer was the
+lossy one, not `arp`'s three value attributes -- and reading the reference's *code* rather than its
+ICI file is what settled it. `sim/docs/arp.md` and `sim/docs/validation.md` section 27 carry the
+measurement; this module now declares the same six attributes and writes the family and the
+address at both of its `ip_arp_req_v4` sites.
 
 ### `ip_encap_req_v4` / `ip_encap_ind_v4`, fixed 2026-12-17
 
@@ -303,3 +310,11 @@ and fails in both directions, and a third test case asserts the two formats' fie
 positions of `RSVP Packet Route Info`, `Type of Service` and `dest_addr`, that the addresses are
 width-free, and that the forwarding write round-trips — in both registration orders.
 
+### `state_vars` describes our own state (2026-12-17)
+
+This module's `FsmDef::state_vars` (and `temp_vars`) list the members its own classes declare, in
+our names and our C++ types — not the reference's state-variable block, which is C in the
+reference's header types and identifiers. `sim/CONTRACT.md`'s clean-room rule enumerates what may
+be taken from the installation and a declaration is not on that list. The convention is in
+`sim/docs/model-authoring.md`; the change and what it was measured against are in
+`sim/docs/validation.md` section 28.

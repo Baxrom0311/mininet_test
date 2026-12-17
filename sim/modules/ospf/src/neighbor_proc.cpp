@@ -207,7 +207,11 @@ const FsmDef& OspfNeighborProc::table() {
             {"Full", "Full", "default", "", "tr_full_stay"},
             {"Bootstrap", "Down", "default", "", "tr_140"},
         };
-        d.state_vars = {"OspfT_Neighbor* neighbor_ptr", "OspfT_Neighbor_Event current_event"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"OspfNeighbor* nbr_",
+                        "NeighborEvent event_"};
         d.doc = "OSPFv2 neighbour state machine and database exchange.";
         return d;
     }();

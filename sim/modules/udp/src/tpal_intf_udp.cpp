@@ -78,8 +78,28 @@ const FsmDef& TpalIntfUdp::table() {
             {"data_snd", "wait", "default", "", "tr_1"},
             {"req", "wait", "default", "", "tr_14"},
         };
-        d.state_vars = {"List session_list", "TpalT_Port cur_assigned_port", "int num_udp_sessions",
-                        "Stathandle x10"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::vector<Session> sessions_",
+                        "int cur_assigned_port_",
+                        "std::uint64_t next_session_seq_",
+                        "std::int64_t num_udp_sessions_",
+                        "bool passive_session_, multicast_mode_enabled_, ip_addr_found_",
+                        "InetAddress local_ipv4_",
+                        "std::string tpal_addr_, primary_address_",
+                        "ObjId trans_mod_, own_mod_, own_node_",
+                        "int trans_out_strm_, trans_in_strm_",
+                        "int ev_code_",
+                        "std::size_t cur_session_",
+                        "std::optional<packet::Packet> wrapper_, inner_",
+                        "std::optional<packet::Ici> ici_",
+                        "std::int32_t rcvd_iface_v4_",
+                        "std::uint64_t no_session_, unregistered_source_",
+                        "Stathandle st_sessions_, st_snd_pk_, st_snd_byte_, st_snd_pk_sec_, st_snd_byte_sec_",
+                        "Stathandle st_rcv_pk_, st_rcv_byte_, st_rcv_pk_sec_, st_rcv_byte_sec_, st_delay_",
+                        "process::ProcessorModule::LogHandle log_",
+                        "LogLimiter log_lim_"};
         d.doc =
             "UDP session emulation: ephemeral ports, passive binding, session matching and the "
             "ten per-session UDP statistics. An active UDP session is established instantly.";

@@ -51,7 +51,19 @@ const FsmDef& profile_mgr_table() {
             TransitionDef{"close", "idle", "default", "", "tr_close_out"},
             TransitionDef{"end", "idle", "default", "", "tr_end_out"},
         };
-        d.state_vars = {"list app_records", "double death_time", "int instances_per_spawn"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"EnvPtr env_",
+                        "ProfileMem* mem_",
+                        "Action action_",
+                        "std::size_t ev_row_",
+                        "SimTime death_",
+                        "bool ends_with_apps_",
+                        "int instances_per_spawn_",
+                        "double first_scaling_",
+                        "std::vector<Row> rows_",
+                        "Evhandle end_ev_"};
         d.doc = "one running profile instance (spec 8)";
         return d;
     }();

@@ -111,7 +111,19 @@ const FsmDef& clsvr_table() {
                              "Application: Segment Size", {{"32,000", 32000}, {"64,000", 64000}}},
             process::AttrDef{"Cache Hit Rate", AttrValue{-1.0}, "%", "", {{"None", -1.0}}},
         };
-        d.state_vars = {"list services", "list sessions", "list profiles", "list jobs"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"EnvPtr env_",
+                        "NodeInfo info_",
+                        "Ev event_",
+                        "std::vector<ServerService> services_",
+                        "std::vector<ServerSession> sessions_",
+                        "std::map<int, Job> jobs_",
+                        "int next_job_",
+                        "std::int64_t session_counter_",
+                        "SegmentBuffer reassembly_",
+                        "std::uint64_t open_server_sessions_"};
         d.intrpts.begsim = true;
         d.doc = "application client manager and generic server (spec 7)";
         return d;

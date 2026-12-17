@@ -46,8 +46,17 @@ const FsmDef& SimpleSource::table() {
             {"Stop Time", AttrValue{std::string("Infinity")}, "secs", "Infinity = until the end of the run",
              {{"Infinity", kInfiniteTime}}},
         };
-        d.state_vars = {"Distribution interarrival", "Distribution size", "Evhandle next",
-                        "Stathandle bitssec, pktssec, pksize, interarr"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::optional<rng::Distribution> interarrival_, size_",
+                        "std::string format_",
+                        "SimTime start_",
+                        "bool stop_at_infinity_",
+                        "double next_gap_",
+                        "Evhandle next_",
+                        "Stathandle bitssec_, pktssec_, pksize_, interarr_",
+                        "std::uint64_t sent_"};
         d.temp_vars = {"Packet pk", "double size"};
         d.intrpts.begsim = true;
         d.doc = "Ideal packet source: packets of a random size at random intervals on output stream 0.";
@@ -156,8 +165,14 @@ const FsmDef& AcbFifo::table() {
             {"svc_compl", "idle", "default", "", "tr_9"},
         };
         d.attributes = {{"service_rate", AttrValue{9600.0}, "bits/sec", "bits completing service per second", {}}};
-        d.state_vars = {"int server_busy", "double service_rate", "Objid own_id"};
-        d.temp_vars = {"Packet pk", "uint64 pk_len", "double pk_svc_time", "int insert_ok"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"bool server_busy_",
+                        "double service_rate_",
+                        "ObjId own_id_"};
+        d.temp_vars = {"auto pk", "const double len", "const double svc",
+                       "bool insert_ok_"};
         d.intrpts.begsim = true;
         d.intrpts.endsim = false;
         d.subqueue_count = 1;
@@ -232,8 +247,13 @@ const FsmDef& Sink::table() {
             {"INIT", "DISCARD", "default", "", "tr_12"},
             {"DISCARD", "DISCARD", "", "", ""},
         };
-        d.state_vars = {"Stathandle bits, bitssec, pkts, pktssec, delay (local + global)"};
-        d.temp_vars = {"Packet pk", "double pk_size", "double ete_delay"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"Stathandle bits_, bitssec_, pkts_, pktssec_, delay_",
+                        "Stathandle gbits_, gbitssec_, gpkts_, gpktssec_, gdelay_",
+                        "std::uint64_t received_"};
+        d.temp_vars = {"auto pk", "const double size", "const double delay"};
         d.intrpts.begsim = true;
         d.doc = "Terminal module: takes every arriving packet, records received traffic and end-to-end delay, then frees it.";
         return d;

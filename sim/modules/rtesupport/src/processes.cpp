@@ -108,7 +108,13 @@ const FsmDef& RteSupport::table() {
              "0 = Packet-Based, 1 = Destination-Based",
              {{"Packet-Based", 0}, {"Destination-Based", 1}}},
         };
-        d.state_vars = {"RoutingCore* core", "int phase"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::unique_ptr<RoutingCore> core_",
+                        "process::ObjId node_, module_",
+                        "std::vector<double> export_times_",
+                        "bool export_open_"};
         d.intrpts.begsim = true;
         d.intrpts.endsim = true;
         d.doc = "the IP routing core's control-plane process (sim/docs/spec-ip-routing-core.md 4, 12, 16.2)";

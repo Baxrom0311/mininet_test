@@ -59,7 +59,12 @@ const FsmDef& Eigrp::table() {
             {"SHUTDOWN", "SHUTDOWN", "", "", "tr_shutdown_loop"},
             {"IMPORT", "IMPORT", "", "", "tr_import_loop"},
         };
-        d.state_vars = {"EigrpT_Module_Sv module_memory", "EigrpT_AS_Params* as_params_array"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::unique_ptr<ModuleMemory> mm_",
+                        "process::IntrptType type_",
+                        "int code_"};
         // Spec 16.1 and 16.3: the whole `EIGRP Parameters` tree plus the simulation attributes.
         // `read_config` (src/attributes.cpp) is the reader, and every default declared there is
         // the value it falls back to, so publishing the interface changes no run.
@@ -486,7 +491,23 @@ const FsmDef& EigrpAs::table() {
             {"WAIT", "WAIT", "RTP_TIMEOUT", "rtp_timeout", "tr_rtp"},
             {"WAIT", "WAIT", "default", "", "tr_default"},
         };
-        d.state_vars = {"EigrpT_AS_Params* my_as_params", "EigrpT_Module_Sv* module_memory"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"ModuleMemory* mm_",
+                        "AsParams* as_",
+                        "std::unique_ptr<AsEngine> eng_",
+                        "bool perform_init_",
+                        "process::InvokeMode mode_",
+                        "process::IntrptType type_",
+                        "int code_",
+                        "EventType ev_type_",
+                        "std::int32_t ev_intf_",
+                        "bool have_event_",
+                        "RxPrepared rx_",
+                        "std::optional<packet::Ici> req_ici_",
+                        "std::map<std::uint64_t, process::Evhandle> timers_",
+                        "std::uint64_t next_timer_id_"};
         d.doc = "One EIGRP autonomous system: the interface table, the topology table and DUAL.";
         return d;
     }();

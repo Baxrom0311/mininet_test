@@ -45,7 +45,22 @@ const process::FsmDef& AtmSwitchProcess::fsm() const {
             {"transmit", "idle", "default", "", "tr_7"},
         };
         d.intrpts.begsim = true;
-        d.state_vars = {"AtmSwitch fabric", "Boolean port_busy [port count]"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::shared_ptr<const SwitchSetup> setup_",
+                        "AtmSwitch sw_",
+                        "std::vector<bool> port_busy_",
+                        "std::vector<std::optional<packet::Packet>> in_flight_",
+                        "std::vector<process::Stathandle> st_sent_pkts_, st_sent_bits_, st_rcvd_pkts_, st_rcvd_bits_",
+                        "std::vector<process::Stathandle> st_drop_pkts_, st_drop_bits_, st_buf_pkts_, st_buf_bytes_",
+                        "std::vector<process::Stathandle> st_qdelay_, st_qdev_, st_latency_",
+                        "std::array<process::Stathandle, kServiceCategoryCount> st_clr_",
+                        "PortId transmit_port_",
+                        "std::map<packet::PacketId, SimTime> arrival_time_",
+                        "std::vector<PendingLookup> pending_"};
+        d.temp_vars = {"int intrpt_strm_, intrpt_code_",
+                       "bool is_transmit_, is_lookup_"};
         d.doc = "ATM switch: VPI/VCI translation, usage parameter control and per-VC queueing.";
         return d;
     }();

@@ -43,7 +43,24 @@ const process::FsmDef& AtmUniProcess::fsm() const {
             {"transmit", "idle", "default", "", "tr_7"},
         };
         d.intrpts.begsim = true;
-        d.state_vars = {"PortQueues port", "Aal5Reassembler reassembly [VC]", "Boolean busy"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::shared_ptr<const HostSetup> setup_",
+                        "PortQueues q_",
+                        "std::map<std::int32_t, Policer> policers_",
+                        "std::map<std::pair<std::uint32_t, std::uint32_t>, Aal5Reassembler> rsm_",
+                        "std::shared_ptr<const packet::Format> cell_fmt_, pdu_fmt_",
+                        "std::optional<packet::Packet> in_flight_",
+                        "bool busy_",
+                        "std::uint64_t sdus_sent_, reassembly_errors_",
+                        "DelayAccumulator cell_delay_, aal5_delay_",
+                        "std::array<DelayAccumulator, kServiceCategoryCount> class_delay_",
+                        "process::Stathandle st_cell_delay_, gst_cell_delay_",
+                        "std::array<process::Stathandle, kServiceCategoryCount> st_class_delay_, gst_class_delay_",
+                        "std::map<std::pair<std::uint32_t, std::uint32_t>, ServiceCategory> in_class_"};
+        d.temp_vars = {"int intrpt_strm_, intrpt_code_",
+                       "bool is_transmit_"};
         d.doc = "AAL5 segmentation and reassembly over one ATM port.";
         return d;
     }();

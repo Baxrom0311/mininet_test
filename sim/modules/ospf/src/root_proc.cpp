@@ -51,8 +51,12 @@ const FsmDef& OspfRoot::table() {
             {"Idle", "Idle", "default", "", "tr_idle_stay"},
             {"Import_rte_table", "Import_rte_table", "default", "", "tr_import_stay"},
         };
-        d.state_vars = {"OspfT_Module_Data module_data", "OspfT_Process_Data process_data_array[]",
-                        "int as_count", "int ospf_router_ip_outstrm"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::unique_ptr<OspfModuleData> data_",
+                        "process::ObjId module_, node_",
+                        "bool initialised_"};
         // Spec 12: the whole `OSPF Parameters` tree and the nine simulation attributes.
         // `apply_attribute_overrides` (src/config.cpp) reads them over `OspfSetup` in `Init`.
         d.attributes = attribute_defs();

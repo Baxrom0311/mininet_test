@@ -1162,3 +1162,12 @@ were found by both reviews and are recorded there once.
     per PDU in each direction rather than O(1), which for a 1500-octet SDU is 1500 bytes copied
     and CRC'd twice. This is a consequence of open item 13 (we check a CRC the reference does
     not) and would disappear with it.
+
+### `state_vars` describes our own state (2026-12-17)
+
+This module's `FsmDef::state_vars` (and `temp_vars`) list the members its own classes declare, in
+our names and our C++ types — not the reference's state-variable block, which is C in the
+reference's header types and identifiers. `sim/CONTRACT.md`'s clean-room rule enumerates what may
+be taken from the installation and a declaration is not on that list. The convention is in
+`sim/docs/model-authoring.md`; the change and what it was measured against are in
+`sim/docs/validation.md` section 28.

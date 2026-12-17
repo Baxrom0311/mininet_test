@@ -81,7 +81,13 @@ const FsmDef& IpDispatch::table() {
             {"rfc icmp errors", AttrValue{std::int64_t{0}}, "",
              "generate the ICMP errors the RFCs require; OPNET generates none (spec 20.1)", {}},
         };
-        d.state_vars = {"IpT_Rte_Module_Data module_data", "IfaceTable ifaces", "Fib route_table"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"std::unique_ptr<ModuleData> md_",
+                        "NodeIpConfig cfg_",
+                        "std::vector<std::pair<std::int32_t, std::int32_t>> iface_streams_",
+                        "int phase_"};
         d.intrpts.begsim = true;
         d.intrpts.failure = FailMode::LocalOnly;
         d.intrpts.recovery = FailMode::LocalOnly;

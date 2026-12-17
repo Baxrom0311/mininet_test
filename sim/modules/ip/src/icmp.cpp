@@ -37,7 +37,15 @@ const FsmDef& IpIcmp::table() {
             {"reply_received", "wait", "default", "", "tr_reply_done"},
             {"reply_handover", "wait", "default", "", "tr_handover_done"},
         };
-        d.state_vars = {"IpT_Icmp_Ping_Specs* ping_specs", "int num_ping_specs"};
+        // Our own state, in our own names and types -- the convention is in
+        // sim/docs/model-authoring.md: this field describes what the class actually holds,
+        // never a transliteration of the reference's declarations.
+        d.state_vars = {"ModuleData* md_",
+                        "std::vector<Spec> specs_",
+                        "std::int32_t current_",
+                        "std::optional<packet::Packet> pending_",
+                        "std::deque<packet::Packet> replies_",
+                        "std::optional<IcmpEcho> echo_"};
         d.doc = "ICMP: echo request generation per ping specification, echo reply, ping statistics.";
         return d;
     }();
