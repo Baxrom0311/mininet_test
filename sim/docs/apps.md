@@ -33,6 +33,28 @@ observable behaviour.
 `AppsEnv` is shared by every model of a network (the simulation-wide registries of the real model's
 `oms_data_def` package); there is no global state.
 
+### The three TPAL ICIs this module shares with `udp` (fixed 2026-12-17)
+
+`tpal_req`, `tpal_ind` and `tpal_serv_reg` are declared by this module and by `udp`. A format is
+found by name, so the module that registers second loses every write to an attribute the registered
+definition does not have, and `set_*` returns an error its call site discards. The two declarations
+disagreed until 2026-12-17, and this module's was the divergent one:
+
+- **`tpal_req`** was thirteen attributes. `tpal/tpal_req.ic.m` declares fourteen; the missing one
+  was `RSVP Parameters`, thirteenth in the file. `udp` also appends one attribute of its own,
+  `Want Indication`, which is attested nowhere in the installation — the reference passes the same
+  thing as a C argument of its open_process function. That absence changed a decision rather than
+  losing a value: `udp/src/api.cpp` writes 0 for an application that asked not to be told when its
+  session opens, and `udp/src/tpal_intf_udp.cpp` reads the attribute with a default of 1, so the
+  refused write turned the "no" into a "yes". See `sim/docs/udp.md` for the measurement.
+- **`tpal_ind`** had the right eight names in the right order and differed only in widths.
+- **`tpal_serv_reg`** put `Protocol` last. `tpal/tpal_serv_reg.ic.m` puts it **first**.
+
+All three are now declared here exactly as `udp` declares them, with width-free integer attributes —
+an ICI of the reference declares no width, and a width there only adds a range check that can refuse
+a legitimate value (`sim/docs/validation.md` section 24). `netlab_format_agreement_tests` holds the
+two declarations in step, in both registration orders.
+
 ## Building a scenario
 
 ```cpp

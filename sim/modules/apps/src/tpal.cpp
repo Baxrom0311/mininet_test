@@ -21,28 +21,50 @@ using process::TransitionDef;
 
 void register_formats(packet::FormatRegistry& reg) {
     using packet::FieldDef;
+    // The three TPAL ICIs are declared by this module and by `udp`, and the two declarations must
+    // be identical: a format is found by name, so the module that registers second loses every
+    // write to an attribute the registered definition does not have, and `set_*` returns an error
+    // its call site discards. `netlab_format_agreement_tests` is the gate.
+    //
+    // Names, kinds and order are the reference's, read off tpal/tpal_req.ic.m, tpal/tpal_ind.ic.m
+    // and tpal/tpal_serv_reg.ic.m. Integer attributes carry no declared width, as the reference's
+    // own files declare none and a width on an ICI only adds a range check that can refuse a
+    // legitimate value (sim/docs/validation.md section 24). A `structure` attribute is carried as
+    // an opaque handle, never a pointer value (sim/CONTRACT.md); `Protocol`, `Service`,
+    // `Remote Address` and `Service Name` are carried as text instead, which is this project's
+    // choice and is the same on both sides.
+    auto num = [](std::string n) { return FieldDef::int_(std::move(n), 0); };
+    auto handle = [](std::string n) { return FieldDef::int_(std::move(n), 64); };
     if (!reg.find(kFmtReq)) {
         (void)reg.add({std::string(kFmtReq),
-                       {FieldDef::int_("Transport ID", 64), FieldDef::int_("Session ID", 64),
-                        FieldDef::int_("flags", 32), FieldDef::int_("Application ID", 64),
-                        FieldDef::string("Remote Address"), FieldDef::string("Service"),
-                        FieldDef::int_("Remote Port", 32), FieldDef::int_("Local Port", 32),
-                        FieldDef::string("Protocol"), FieldDef::int_("Type of Service", 32),
-                        FieldDef::int_("Sess Type", 32), FieldDef::int_("AAL Type", 32),
-                        FieldDef::int_("Application Type", 32)}});
+                       {handle("Transport ID"), handle("Session ID"), num("flags"),
+                        handle("Application ID"), FieldDef::string("Remote Address"),
+                        FieldDef::string("Service"), num("Remote Port"), num("Local Port"),
+                        FieldDef::string("Protocol"), num("Type of Service"), num("Sess Type"),
+                        num("AAL Type"),
+                        // The reference's thirteenth attribute, which this module left out until
+                        // 2026-12-17. Only `udp` writes it, and only ever as nil.
+                        handle("RSVP Parameters"), num("Application Type"),
+                        // `udp`'s own addition, not one of the reference's fourteen: the reference
+                        // passes "tell me when the session is open" as a C argument of its
+                        // open_process function. Declared here too so the two declarations agree.
+                        // Its absence was not a lost field but a changed decision: `udp` writes 0
+                        // for an application that asked not to be told, and the transport reads
+                        // the attribute with a default of 1, so the write being refused turned a
+                        // "no" into a "yes" (sim/docs/validation.md section 26).
+                        num("Want Indication")}});
     }
     if (!reg.find(kFmtInd)) {
         (void)reg.add({std::string(kFmtInd),
-                       {FieldDef::int_("Session ID", 64), FieldDef::int_("Application ID", 64),
-                        FieldDef::int_("flags", 32), FieldDef::string("Remote Address"),
-                        FieldDef::int_("Remote Port", 32), FieldDef::int_("Sess Type", 32),
-                        FieldDef::int_("Application Type", 32), FieldDef::int_("interface received", 32)}});
+                       {handle("Session ID"), handle("Application ID"), num("flags"),
+                        FieldDef::string("Remote Address"), num("Remote Port"), num("Sess Type"),
+                        num("Application Type"), num("interface received")}});
     }
     if (!reg.find(kFmtServReg)) {
+        // `Protocol` is the file's FIRST attribute, not its last.
         (void)reg.add({std::string(kFmtServReg),
-                       {FieldDef::string("Service Name"), FieldDef::int_("Port", 32),
-                        FieldDef::real("Popularity"), FieldDef::int_("Server Type", 32),
-                        FieldDef::string("Protocol")}});
+                       {FieldDef::string("Protocol"), FieldDef::string("Service Name"), num("Port"),
+                        FieldDef::real("Popularity"), num("Server Type")}});
     }
     if (!reg.find(kFmtDdpCmd)) {
         // Our Direct Delivery command ICI, the analogue of `udp_command_inet` (spec 4.7): it
