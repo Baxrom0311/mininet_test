@@ -3,11 +3,17 @@
 // that is easy to get wrong because it is a value tree and not a list of records.
 #include <catch2/catch_test_macros.hpp>
 
+#include <limits>
+#include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "netlab/model/io.hpp"
+#include "netlab/ui/document.hpp"
 #include "netlab/ui/fsm_codec.hpp"
 #include "netlab/ui/fsm_commands.hpp"
+#include "netlab/ui/fsm_layout.hpp"
 #include "sample.hpp"
 
 using namespace netlab;
@@ -296,4 +302,146 @@ TEST_CASE("an edited machine is still a model the loader accepts") {
     REQUIRE(def.has_value());
     CHECK(def->states.size() == 4);
     CHECK(def->transitions.size() == 5);
+}
+
+// --- moving a state, and arranging a whole machine ------------------------------------------
+//
+// `sim/docs/model-authoring.md` 4a, the process editor's half. The shape is `ui::MoveModule`'s;
+// what differs is that an `FsmCommand` reverts by restoring the whole previous state table, so a
+// drag's coalescing is also what keeps the history from growing by one table per mouse event.
+
+namespace {
+
+std::optional<process::StateDef> state_named(const model::Model& m, const std::string& name) {
+    for (const process::StateDef& s : machine(m).states) {
+        if (s.name == name) return s;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("a state is moved and the move is taken back") {
+    model::Model m = with_fsm();
+    ui::MoveState move("src_proc", "idle", 150.0, -75.0);
+    apply_revert_equal(m, move);
+    REQUIRE(move.apply(m) == EditError::Ok);
+    const std::optional<process::StateDef> idle = state_named(m, "idle");
+    REQUIRE(idle.has_value());
+    CHECK(idle->has_position);
+    CHECK(idle->x == 150.0);
+    CHECK(idle->y == -75.0);
+    // The undo gives the layering its state back rather than pinning it where the drag began.
+    move.revert(m);
+    CHECK_FALSE(state_named(m, "idle")->has_position);
+    // And nothing else about the machine moved: the table came back verbatim.
+    CHECK(m == with_fsm());
+}
+
+TEST_CASE("moving a state that is not there, or to where it already is") {
+    model::Model m = with_fsm();
+    ui::MoveState gone("src_proc", "nope", 1.0, 1.0);
+    refused(m, gone, EditError::NoSuchObject);
+    ui::MoveState wrong_pm("nope", "idle", 1.0, 1.0);
+    refused(m, wrong_pm, EditError::NoSuchObject);
+
+    ui::MoveState first("src_proc", "idle", 20.0, 20.0);
+    REQUIRE(first.apply(m) == EditError::Ok);
+    ui::MoveState again("src_proc", "idle", 20.0, 20.0);
+    refused(m, again, EditError::NothingToDo);
+
+    // Placing an UNPLACED state at the coordinates it happened to carry is a real edit.
+    ui::MoveState origin("src_proc", "send", 0.0, 0.0);
+    REQUIRE(origin.apply(m) == EditError::Ok);
+    CHECK(state_named(m, "send")->has_position);
+}
+
+TEST_CASE("a state move refuses a coordinate that is not a position, and clamps an absurd one") {
+    model::Model m = with_fsm();
+    ui::MoveState nan("src_proc", "idle", std::numeric_limits<double>::quiet_NaN(), 0.0);
+    refused(m, nan, EditError::ValueInvalid);
+    ui::MoveState inf("src_proc", "idle", 1.0, std::numeric_limits<double>::infinity());
+    refused(m, inf, EditError::ValueInvalid);
+    // Which matters more here than for a module: `model::validate` refuses a non-finite double
+    // inside a `Value`, so a machine carrying one could not be saved at all.
+    ui::MoveState far("src_proc", "idle", -1e300, 1e300);
+    REQUIRE(far.apply(m) == EditError::Ok);
+    CHECK(far.x() == -ui::kLayoutCoordLimit);
+    CHECK(far.y() == ui::kLayoutCoordLimit);
+    CHECK(model::validate(m).has_value());
+}
+
+TEST_CASE("one drag of a state is one undo entry and one stored table") {
+    ui::Document doc(with_fsm());
+    REQUIRE(doc.run(std::make_unique<ui::MoveState>("src_proc", "idle", 10.0, 0.0)) ==
+            EditError::Ok);
+    const std::size_t one_entry = doc.history_bytes();
+    for (int i = 2; i <= 30; ++i) {
+        REQUIRE(doc.run_coalescing(std::make_unique<ui::MoveState>(
+                    "src_proc", "idle", 10.0 * i, 0.0)) == EditError::Ok);
+    }
+    CHECK(state_named(doc.model(), "idle")->x == 300.0);
+    // Thirty moves, one entry - and the history is still one state table, not thirty. That is
+    // what `absorb` is worth in this editor in particular.
+    CHECK(doc.history_bytes() == one_entry);
+    REQUIRE(doc.undo());
+    CHECK_FALSE(doc.can_undo());
+    CHECK(doc.model() == with_fsm());
+    REQUIRE(doc.redo());
+    CHECK(state_named(doc.model(), "idle")->x == 300.0);
+}
+
+TEST_CASE("a drag of another state, or of another machine, is another undo entry") {
+    ui::Document doc(with_fsm());
+    REQUIRE(doc.run(std::make_unique<ui::MoveState>("src_proc", "idle", 10.0, 0.0)) ==
+            EditError::Ok);
+    REQUIRE(doc.run_coalescing(std::make_unique<ui::MoveState>("src_proc", "send", 10.0, 0.0)) ==
+            EditError::Ok);
+    REQUIRE(doc.undo());
+    CHECK(doc.can_undo());
+}
+
+TEST_CASE("arrange replaces every state's position, and one undo brings them back") {
+    model::Model m = with_fsm();
+    REQUIRE(ui::MoveState("src_proc", "idle", 1.0, 2.0).apply(m) == EditError::Ok);
+    REQUIRE(ui::MoveState("src_proc", "send", 3.0, 4.0).apply(m) == EditError::Ok);
+    const model::Model before = m;
+
+    ui::ArrangeFsm arrange("src_proc");
+    REQUIRE(arrange.apply(m) == EditError::Ok);
+    CHECK(arrange.states_arranged() == 3);
+    const process::FsmDef def = machine(m);
+    const std::vector<ui::Point> want = ui::computed_state_positions(def);
+    REQUIRE(want.size() == def.states.size());
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        CHECK(def.states[i].has_position);
+        CHECK(def.states[i].x == want[i].x);
+        CHECK(def.states[i].y == want[i].y);
+    }
+    CHECK(ui::layout_fsm(def).placed == 3);
+
+    arrange.revert(m);
+    CHECK(m == before);
+
+    ui::ArrangeFsm again("src_proc");
+    REQUIRE(again.apply(m) == EditError::Ok);
+    ui::ArrangeFsm third("src_proc");
+    refused(m, third, EditError::NothingToDo);
+    ui::ArrangeFsm nowhere("nope");
+    refused(m, nowhere, EditError::NoSuchObject);
+}
+
+TEST_CASE("an arranged machine is valid and its bytes are canonical") {
+    model::Model m = with_fsm();
+    REQUIRE(ui::ArrangeFsm("src_proc").apply(m) == EditError::Ok);
+    REQUIRE(model::validate(m).has_value());
+    const auto a = model::write(m);
+    REQUIRE(a.has_value());
+    model::Model other = with_fsm();
+    REQUIRE(ui::ArrangeFsm("src_proc").apply(other) == EditError::Ok);
+    CHECK(*model::write(other) == *a);
+    // And a save and a reload gives the same machine back, positions included.
+    const auto back = model::load(*a);
+    REQUIRE(back.has_value());
+    CHECK(*back == m);
 }

@@ -7,7 +7,9 @@
 // a test rather than with nobody.
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -552,4 +554,150 @@ TEST_CASE("what a big machine costs to lay out") {
         hit_ms / static_cast<double>(l.states.size()), warn_ms, warnings);
     CHECK(found == kStates);
     CHECK(l.transitions.size() == def.transitions.size());
+}
+
+// --- stored positions -----------------------------------------------------------------------
+//
+// `sim/docs/model-authoring.md` 4a: a state carries the position it is drawn at, and this layering
+// is the STARTING arrangement rather than the only answer.
+
+namespace {
+
+process::FsmDef with_placed(const char* name, double x, double y) {
+    process::FsmDef def = machine();
+    for (process::StateDef& s : def.states) {
+        if (s.name == name) {
+            s.x = x;
+            s.y = y;
+            s.has_position = true;
+        }
+    }
+    return def;
+}
+
+}  // namespace
+
+TEST_CASE("a machine nobody has placed lays out exactly as it always did") {
+    const process::FsmDef def = machine();
+    const ui::FsmLayout stored = ui::layout_fsm(def);
+    const ui::FsmLayout computed = ui::layout_fsm(def, {}, ui::LayoutMode::Computed);
+    CHECK(stored == computed);
+    CHECK(stored.placed == 0);
+    CHECK(stored.unplaced == 3);
+    for (const ui::FsmStateItem& s : stored.states) CHECK_FALSE(s.placed);
+    // Which is every model compiled into this build, and every state table at version 1 or 2.
+}
+
+TEST_CASE("a placed state is drawn where the machine says, and its arrows follow") {
+    const process::FsmDef def = with_placed("send", -400.0, 250.0);
+    const ui::FsmLayout l = ui::layout_fsm(def);
+    const ui::FsmStateItem* send = l.state("send");
+    REQUIRE(send != nullptr);
+    CHECK(send->placed);
+    CHECK(send->at.x == -400.0);
+    CHECK(send->at.y == 250.0);
+    CHECK(l.placed == 1);
+    CHECK(l.unplaced == 2);
+    // The transition into it ends on its rim, wherever that rim now is: geometry has one source.
+    const ui::FsmTransitionItem& into_send = transition(l, 1);
+    const double dx = into_send.head.x - send->at.x;
+    const double dy = into_send.head.y - send->at.y;
+    CHECK(std::sqrt(dx * dx + dy * dy) > 0.0);
+    // And a click lands on it where it is now.
+    const FsmHit hit = ui::hit_test_fsm(l, send->at);
+    CHECK(hit.kind == FsmHit::Kind::State);
+    CHECK(hit.state == "send");
+}
+
+TEST_CASE("unplaced states keep their layering, below the placed ones") {
+    process::FsmDef def = with_placed("init", 0.0, 0.0);
+    for (process::StateDef& s : def.states) {
+        if (s.name == "idle") {
+            s.x = 300.0;
+            s.y = 40.0;
+            s.has_position = true;
+        }
+    }
+    const ui::FsmLayout l = ui::layout_fsm(def);
+    CHECK(l.placed == 2);
+    CHECK(l.unplaced == 1);
+    const double lowest = std::max(l.state("init")->at.y, l.state("idle")->at.y);
+    const ui::FsmStateItem* send = l.state("send");
+    REQUIRE(send != nullptr);
+    CHECK_FALSE(send->placed);
+    CHECK(send->at.y > lowest);
+    // Still addressable, which is the point of putting it anywhere at all.
+    CHECK(ui::hit_test_fsm(l, send->at).state == "send");
+}
+
+TEST_CASE("a state added to an arranged machine is laid out by the engine") {
+    process::FsmDef def = machine();
+    for (std::size_t i = 0; i < def.states.size(); ++i) {
+        def.states[i].x = static_cast<double>(i) * 70.0;
+        def.states[i].y = 0.0;
+        def.states[i].has_position = true;
+    }
+    process::StateDef fresh;
+    fresh.name = "drain";
+    def.states.push_back(fresh);  // what `ui::AddState` leaves behind
+    const ui::FsmLayout l = ui::layout_fsm(def);
+    CHECK(l.placed == 3);
+    CHECK(l.unplaced == 1);
+    const ui::FsmStateItem* drain = l.state("drain");
+    REQUIRE(drain != nullptr);
+    CHECK_FALSE(drain->placed);
+    for (const ui::FsmStateItem& s : l.states) {
+        if (s.placed) CHECK(drain->at.y > s.at.y);
+    }
+    // There is never a state being drawn whose geometry is unknown.
+    for (const ui::FsmStateItem& s : l.states) {
+        CHECK(std::isfinite(s.at.x));
+        CHECK(std::isfinite(s.at.y));
+    }
+}
+
+TEST_CASE("a non-finite stored position leaves the state to the layering") {
+    const process::FsmDef def =
+        with_placed("idle", std::numeric_limits<double>::quiet_NaN(), 3.0);
+    const ui::FsmLayout l = ui::layout_fsm(def);
+    const ui::FsmStateItem* idle = l.state("idle");
+    REQUIRE(idle != nullptr);
+    CHECK_FALSE(idle->placed);
+    CHECK(std::isfinite(idle->at.x));
+    CHECK(std::isfinite(l.bounds.x0));
+    CHECK(ui::hit_test_fsm(l, idle->at).state == "idle");
+}
+
+TEST_CASE("a state at 1e300 is clamped so the rest of the machine stays reachable") {
+    const process::FsmDef def = with_placed("idle", 1e300, -1e300);
+    const ui::FsmLayout l = ui::layout_fsm(def);
+    const ui::FsmStateItem* idle = l.state("idle");
+    REQUIRE(idle != nullptr);
+    CHECK(idle->placed);
+    CHECK(idle->at.x == ui::kLayoutCoordLimit);
+    CHECK(idle->at.y == -ui::kLayoutCoordLimit);
+    CHECK(std::abs(l.bounds.x1) < ui::kLayoutCoordLimit * 1.1);
+    CHECK(std::abs(l.bounds.y0) < ui::kLayoutCoordLimit * 1.1);
+    // Every state is still somewhere a pointer can go, the far one included: it can be dragged
+    // back, which is the whole reason it is clamped rather than dropped.
+    for (const ui::FsmStateItem& s : l.states) {
+        CHECK(ui::hit_test_fsm(l, s.at).state == s.name);
+    }
+}
+
+TEST_CASE("the computed layering is what Arrange would store") {
+    const process::FsmDef def = machine();
+    const std::vector<ui::Point> want = ui::computed_state_positions(def);
+    const ui::FsmLayout l = ui::layout_fsm(def, {}, ui::LayoutMode::Computed);
+    REQUIRE(want.size() == l.states.size());
+    for (std::size_t i = 0; i < want.size(); ++i) CHECK(want[i] == l.states[i].at);
+    // Asked of a machine whose states are all placed elsewhere it still answers with the
+    // layering, which is what makes it an Arrange rather than a rearrange.
+    process::FsmDef arranged = def;
+    for (process::StateDef& s : arranged.states) {
+        s.x = 9.0;
+        s.y = 9.0;
+        s.has_position = true;
+    }
+    CHECK(ui::computed_state_positions(arranged) == want);
 }

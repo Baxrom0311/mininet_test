@@ -213,6 +213,8 @@ NodeEditor::NodeEditor(DocumentHost& host, QWidget* parent) : Editor(host, paren
     connect_->setObjectName(QStringLiteral("node.connect"));
     disconnect_ = new QAction(QStringLiteral("Disconnect"), this);
     disconnect_->setObjectName(QStringLiteral("node.disconnect"));
+    arrange_ = new QAction(QStringLiteral("Arrange automatically"), this);
+    arrange_->setObjectName(QStringLiteral("node.arrange"));
     zoom_in_ = new QAction(QStringLiteral("Zoom in"), this);
     zoom_in_->setObjectName(QStringLiteral("node.zoom_in"));
     zoom_out_ = new QAction(QStringLiteral("Zoom out"), this);
@@ -397,6 +399,7 @@ NodeEditor::NodeEditor(DocumentHost& host, QWidget* parent) : Editor(host, paren
     connect(attrs_, &QTableWidget::itemSelectionChanged, this, [this] {
         if (!updating_) refresh_actions();  // Clear attribute needs a row to clear
     });
+    connect(arrange_, &QAction::triggered, this, &NodeEditor::on_arrange);
     connect(add_attr_, &QAction::triggered, this, &NodeEditor::on_add_attribute);
     connect(clear_attr_, &QAction::triggered, this, &NodeEditor::on_clear_attribute);
     connect(connect_, &QAction::triggered, this, &NodeEditor::on_connect);
@@ -423,8 +426,9 @@ NodeEditor::NodeEditor(DocumentHost& host, QWidget* parent) : Editor(host, paren
 NodeEditor::~NodeEditor() = default;
 
 QList<QAction*> NodeEditor::menu_actions() const {
-    return {add_module_,  rename_module_, delete_module_, connect_, disconnect_,
-            add_attr_,    clear_attr_,    zoom_in_,       zoom_out_, zoom_fit_};
+    return {add_module_, rename_module_, delete_module_, connect_,  disconnect_,
+            add_attr_,   clear_attr_,    arrange_,       zoom_in_,  zoom_out_,
+            zoom_fit_};
 }
 
 QString NodeEditor::status_text() const { return status_->text(); }
@@ -690,6 +694,7 @@ void NodeEditor::refresh_actions() {
     clear_attr_->setEnabled(mod != nullptr && attrs_->currentRow() >= 0);
     connect_->setEnabled(nm != nullptr && nm->modules.size() >= 1);
     disconnect_->setEnabled(selected_wire() != nullptr);
+    arrange_->setEnabled(nm != nullptr && !nm->modules.empty());
     // A statistic wire has no indices and a stream has no statistic names: the command refuses
     // the other combination outright, so the fields that cannot apply are switched off rather
     // than quietly ignored.
@@ -1057,6 +1062,32 @@ void NodeEditor::on_connect_dragged(const QString& src, const QString& dst) {
                     .arg(QString::fromLatin1(ui::describe(e))));
             break;
     }
+}
+
+void NodeEditor::on_arrange() {
+    const model::NodeModel* nm = current();
+    if (nm == nullptr || nm->modules.empty()) {
+        say(QStringLiteral("There is nothing to arrange."));
+        return;
+    }
+    const std::size_t count = nm->modules.size();
+    auto command = std::make_unique<ui::ArrangeNodeModel>(diagram_->node_model());
+    const EditError e = submit(std::move(command));
+    if (e == EditError::NothingToDo) {
+        say(QStringLiteral("Every module is already where the layout would put it."));
+        return;
+    }
+    if (e != EditError::Ok) {
+        say(QStringLiteral("Could not arrange %1: %2.")
+                .arg(QString::fromStdString(diagram_->node_model()),
+                     QString::fromLatin1(ui::describe(e))));
+        return;
+    }
+    // It throws away work, so it says so, and it says what takes it back. One undo restores
+    // every position exactly, including the modules that had none.
+    say(QStringLiteral("Arranged %1 modules by kind, replacing the positions they had. Undo "
+                       "brings those back.")
+            .arg(count));
 }
 
 void NodeEditor::on_disconnect() {

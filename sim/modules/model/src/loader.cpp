@@ -173,6 +173,22 @@ Model convert(Ctx& c, const fb::Model* root) {
                     mo.kind = en<ModuleKind>(c, "kind", y->kind(), fb::ModuleKind::Other);
                     mo.process_model = cvt_str(c, y->process_model());
                     mo.attrs = cvt_named(c, "attrs", y->attrs(), 0);
+                    mo.x = y->x();
+                    mo.y = y->y();
+                    mo.has_position = y->has_position();
+                    // The version and the fields have to agree. A document that says it predates
+                    // module positions and carries one was not written by any build of this
+                    // product, so it is refused rather than quietly believed - the rule
+                    // `kFsmEncodingVersion` lives by, transposed: FlatBuffers cannot tell an
+                    // absent scalar from its default, so what is checkable is the other
+                    // direction, a field that is SET where the version says it cannot be.
+                    if (mo.has_position && m.format_minor < kModulePositionMinor) {
+                        P pf(c, "has_position");
+                        c.fail(ErrorCode::UnsupportedVersion,
+                               "a module carries a position in a document that declares format "
+                               "minor " + std::to_string(m.format_minor) +
+                               ", which predates module positions");
+                    }
                     n.modules.push_back(std::move(mo));
                 }
             }

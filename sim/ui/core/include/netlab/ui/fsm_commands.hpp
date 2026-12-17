@@ -176,6 +176,69 @@ private:
     std::string state_, code_;
 };
 
+// Where a state is DRAWN, which since 2026-12-17 is a fact the machine carries
+// (`process::StateDef::x`, `::y`, `::has_position`, encoded at `fsm_version` 3) rather than
+// something the layering decides on its own. `sim/docs/model-authoring.md` 4a is the decision;
+// `sim/docs/ui-process.md` 3 is the argument it reversed, and its own first open item was this.
+//
+// The position is the CENTRE of the state's circle, in the process editor's layout units.
+//
+// WHAT IT REFUSES. A non-finite coordinate is `ValueInvalid`: `model::validate` refuses a
+// non-finite double inside a `Value`, so such a machine could not be saved at all. A finite one
+// is CLAMPED to `ui::kLayoutCoordLimit` rather than refused - a drag cannot reach that far.
+//
+// ONE DRAG IS ONE UNDO ENTRY, through `absorb`, exactly as `ui::MoveModule` and `ui::MoveNode`
+// do it. Note what that costs here and nowhere else: an `FsmCommand` keeps the whole previous
+// state table to revert itself, so the entry a drag leaves behind is the size of the machine.
+// The drag's later moves are absorbed and thrown away, so a drag costs ONE table however many
+// mouse events it took - the difference between a history that grows by the size of the machine
+// per drag and one that grows by it per mouse event. `sim/docs/ui-core.md` 9.2 measured that
+// table at 334 KiB on a 200-state machine. `test_fsm_commands.cpp` asserts the property rather
+// than the figure: thirty coalesced moves leave `Document::history_bytes()` at exactly what one
+// move left it.
+class MoveState final : public FsmCommand {
+public:
+    MoveState(std::string process_model, std::string state, double x, double y);
+    std::string describe() const override;
+
+    bool merge(const MoveState& next);
+    bool absorb(const Command& next) override;
+
+    // What was actually stored, after the clamp. Valid after a successful apply.
+    double x() const { return x_; }
+    double y() const { return y_; }
+
+protected:
+    EditError edit(process::FsmDef& def) override;
+
+private:
+    std::string state_;
+    double x_ = 0.0, y_ = 0.0;
+};
+
+// Throws away the stored positions of a machine and gives it the computed layering instead - the
+// process editor's half of the "arrange automatically" of `sim/docs/model-authoring.md` open
+// item 6. `ui::ArrangeNodeModel` is the other half and the reasoning is the same: a machine can
+// be left in a state no gesture gets out of, the layout engine has to stay reachable by a user,
+// and the command is only acceptable because ONE undo brings the arrangement back exactly -
+// which, here, it does by restoring the previous state table verbatim.
+//
+// `NothingToDo` when every state already sits exactly where the layering would put it.
+class ArrangeFsm final : public FsmCommand {
+public:
+    explicit ArrangeFsm(std::string process_model);
+    std::string describe() const override;
+
+    // How many states the arrangement moved. Valid after a successful apply.
+    std::size_t states_arranged() const { return arranged_; }
+
+protected:
+    EditError edit(process::FsmDef& def) override;
+
+private:
+    std::size_t arranged_ = 0;
+};
+
 // --- transitions -------------------------------------------------------------------------
 
 // Appended, so it is evaluated last out of its source state. A second transition out of the

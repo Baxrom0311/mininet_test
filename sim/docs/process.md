@@ -487,6 +487,12 @@ than the lookahead being refused deterministically while the event still fires.
   indices) are what a heap would lose.
 * Event ordering within one time is the kernel key `(time, priority, source, seq)`, i.e. FIFO per
   source rather than globally; accepted per `CONTRACT.md`.
+* `StateDef::x`, `::y` and `::has_position` (added 2026-12-17, `sim/docs/model-authoring.md` 4a)
+  are **where the process editor draws the state**, and nothing in this module reads them. They
+  live on `StateDef` rather than beside it because the editor's commands, the state-table encoding
+  and `FsmEngine::compile` all address a state the same way and a side-car keyed by name would be
+  the only one of the three that a rename could get wrong. `FsmEngine` ignores them, and a machine
+  that differs from another only in them compiles to the same program.
 
 ## 14. Open items from the validation captures
 

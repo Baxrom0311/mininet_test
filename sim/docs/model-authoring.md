@@ -674,14 +674,76 @@ The costs are exactly the ones the two geometry sections already priced. They ar
   they are the template for what the node and process views now need. The work is not of an unknown
   shape.
 - **Two documents must be corrected rather than left to contradict this one.** `ui-node.md`
-  section 3 and `ui-process.md` section 3 state that a module cannot be dragged and that the layout
-  is a pure function of the model. Both now carry a note at the head of that section saying they
-  are superseded here. What they say about *how* the computed layout works stays accurate and still
-  applies, because that layout still runs.
+  section 3 and `ui-process.md` section 3 stated that a module cannot be dragged and that the
+  layout is a pure function of the model. They carried a note at the head of that section saying
+  they were superseded here; **since 2026-12-17 both sections instead describe what the editors
+  do**, and each keeps its original argument underneath — `ui-node.md` 3.0 and 3.3,
+  `ui-process.md` 3.0 and 3.2 — with every item the argument priced marked as fixed, still true,
+  or answered. What they say about *how* the computed layout works stays accurate and still
+  applies, because that layout still runs. (And the layout *is* still a pure function of the
+  model: a position is part of the model.)
 
 This is recorded in the authoring design rather than in the UI documents because authoring is its
 cause. It is not a change of taste about editors; it is the consequence of letting a user build
 models large enough that no automatic arrangement can serve them.
+
+### 4a.1 What was built — BOTH HALVES, 2026-12-17
+
+Node-model geometry and FSM geometry are both done: stored, commanded, coalesced, versioned,
+guarded, tested and documented. What each piece is:
+
+| | where |
+|---|---|
+| a module's position | `model::Module::x`, `::y`, `::has_position` — the **centre** of its box, `.nlm` schema `Module`, **format minor 1** |
+| a state's position | `process::StateDef::x`, `::y`, `::has_position` — the **centre** of its circle, state table **`fsm_version` 3** |
+| moving one | `ui::MoveModule`, `ui::MoveState` in `sim/ui/core`, each with `absorb` so `Document::run_coalescing` makes one drag one undo entry |
+| throwing an arrangement away | `ui::ArrangeNodeModel`, `ui::ArrangeFsm`, one undo entry that restores every previous position exactly |
+| the starting arrangement | `ui::layout_of_node_model` and `ui::layout_fsm`, both now taking a `ui::LayoutMode`; `ui::computed_module_positions` / `ui::computed_state_positions` are what an `Arrange` stores and what a model is given |
+| given to a document that has none | `ui::Document::open`, once, on the way in; `Document::arranged_on_open()` says how many |
+| the gesture | a plain left-drag of a box or a circle **moves** it; **Shift** held draws a connection or a transition, which is the gesture that used to be plain |
+
+**The gesture split, and why that way round.** In both editors a plain drag out of an object used
+to be the only thing it could be — a connection — *because* there was no position for a drag to
+change. There is one now, and moving is the commoner gesture by a wide margin, so moving is what a
+plain drag does. The connect gesture keeps the same drag with Shift held, and loses nothing by it:
+a wire can also be made from the node editor's `Connect` form and a transition from the process
+editor's own panel, while a position can only be reached by dragging. The modifier is read **at
+the press**, not on the first move, so letting go of the key halfway through a drag does not
+change what the drag means — the project canvas reads Shift the same way for an additive
+selection.
+
+**What the views regained.** The three guards `ui-canvas.md` 3.9 records, in the two places they
+belong:
+
+1. a **non-finite** stored coordinate leaves the object to the layout engine — it is drawn,
+   selectable and draggable, rather than culled. Culling is the canvas's answer for a node and is
+   not available here: these diagrams are the only handle a module or a state has, so an object
+   that cannot be clicked cannot be renamed, deleted or placed properly either. In
+   `layout_of_node_model` and `layout_fsm`;
+2. a **finite coordinate a very long way out** is clamped to `ui::kLayoutCoordLimit` (1e7, the
+   canvas's `kPixelLimit`) for drawing. This is the worse of the two because such a document is
+   **valid** — the validator asks a coordinate to be finite and nothing else — and one object at
+   1e300 would put the diagram's bounds, and so the view's scroll range and its origin, out where
+   nothing else on the sheet can be reached. Clamping is not correction: the model still holds
+   what it held, and the object sits at the far edge of what a pointer can reach so that it can be
+   dragged back. Also in the two layouts;
+3. every **pixel is clamped before it is cast to an `int`**, in the views. The process diagram
+   already had this; the node diagram gained it, along with the project canvas's
+   `recompute_content(keep_view)` trick — the box the scroll bars span comes from the objects' own
+   coordinates, so dragging the leftmost box to the right shrinks the box on the left, which moves
+   the origin, which moves where the pointer points *while the pointer is holding something*, and
+   the box then runs away from it.
+
+**What a 200-module model now looks like**, measured by `netlab_ui_core_tests` rather than
+asserted: a 64-port switch of 193 modules lays out as a band **10 000+ units wide** computed, and
+as **under 1000 units wide** when its ports are placed down two columns with the fabric in the
+middle — a factor of more than ten, and every one of the 193 boxes still answers `module_at` at
+its own centre. That is the case section 4a exists for.
+
+**The band guides go when the diagram is arranged.** `NodeLayout::placed` is how a view knows: the
+node diagram draws its five band separators and captions only while `placed == 0`. Five horizontal
+bands drawn across a hand-arranged diagram would be furniture describing a layout that is not on
+screen, and a box dragged two bands up would sit under the wrong caption.
 
 ## 5. Clean room
 
@@ -738,11 +800,74 @@ stay outside the repository under `~/netlab-oracles/`.
    because it is free; and out-of-process execution of the author's code is refused because a
    process boundary measures twelve times the cost of a whole invocation in the optimised build —
    a margin the development build's own numbers would have got backwards.
-6. Inside the geometry decision of 4a, which settles *that* positions are stored but not these:
-   what a coordinate's unit is, and whether it is clamped on read or on write; whether a position
-   is optional per module — so that a module added to an arranged model is placed by the layout
-   engine while its neighbours keep theirs — or required for all or for none; and whether the
-   editors keep an explicit "arrange automatically" command that throws the stored positions away.
+6. ~~Inside the geometry decision of 4a: the unit and the clamp, optional or required, and
+   whether an explicit "arrange automatically" survives.~~ **Closed 2026-12-17.** All three
+   decided and built; 4a.1 is what was built and this is why.
+
+   **The unit is the layout unit, which is a pixel at 1:1 zoom, and it is the centre of the
+   object.** There was one other candidate — a unit of the model's own, say millimetres or a
+   dimensionless grid step, converted on the way to a view — and it was refused for two reasons.
+   The first is that the layout engines already emit these units, and 4a requires their output to
+   be *stored as it stands* when a model is given a starting arrangement; a conversion there would
+   mean the arrangement a model is given is not the arrangement it was drawn with. The second is
+   that `Node::x`/`Node::y` on the project canvas are already in exactly this unit, so a second
+   convention would mean this product measures position two ways. The centre rather than a corner,
+   again because `Node::x` is a centre, and because a box whose size a view chooses cannot store a
+   corner without storing the size too.
+
+   **It is clamped on WRITE, and guarded — never silently corrected — on READ.** The two halves
+   are deliberately asymmetric:
+   - on write, `MoveModule` and `MoveState` **refuse** a non-finite coordinate with `ValueInvalid`
+     (which is what `model::validate` says of such a coordinate too: a command refuses what the
+     validator refuses) and **clamp** a finite one to `ui::kLayoutCoordLimit`. So nothing this
+     product stores is ever outside the range a pointer can reach;
+   - on read, nothing is rewritten. Clamping on read would make the writer's canonical-bytes rule
+     lie in the one way that matters: read-then-write of a document nobody edited would change its
+     bytes, and "same model, same bytes" would stop being a property of the model and start being a
+     property of how many times it had been opened. Instead the **views** carry the three guards,
+     which is where `ui-canvas.md` 3.9 put them and what 4a predicted. A coordinate out of a
+     document is input, and input is guarded at the point of use, not laundered at the door.
+
+   **A position is OPTIONAL PER OBJECT**, carried by a `has_position` flag beside the two
+   coordinates. Four reasons, in the order they decided it:
+   - it is the only way to answer the question `ui-node.md` 3 said option (b1) had no good answer
+     to: "a module at (0, 0) and a module whose position has never been set are the same bytes and
+     must mean different things". A sentinel coordinate cannot do it, because the validator refuses
+     a non-finite double and (0, 0) is a position an author can choose. A flag can, and it costs
+     one bool — and it is not even a new idiom in this format, which already spells `AttrDef`'s
+     range `has_range` + `min` + `max` for the same reason;
+   - it buys the behaviour 4a names as wanted: a module added to a hand-arranged 64-port switch is
+     placed by the layout engine while its 192 neighbours keep what the author gave them.
+     "Required for all" would mean `AddModule` has to invent a position, and the only one it could
+     invent without consulting the layout engine is (0, 0) — on top of something;
+   - it makes "there is never a model being drawn whose geometry is unknown" true **per object**
+     rather than merely per model, which is strictly the stronger statement;
+   - "all or none" cannot represent a half-arranged model, and a half-arranged model is exactly
+     what a document is between two edits.
+
+     What fills the gaps is fixed and testable rather than clever: the layout engine runs over the
+     whole model as it always did, the placed objects take their stored positions, and **the block
+     of unplaced ones is translated to sit below the placed ones**, keeping its own internal
+     arrangement. A model with nothing placed therefore lays out byte-identically to the way it did
+     before positions existed — which is what an older document and every model compiled into this
+     build get — and a newly added object appears in a block of its own under the arrangement:
+     visible, never on top of a neighbour, and in a place a test can name. The alternative, letting
+     a new module keep its computed column index in a 200-module list, puts it at the right-hand
+     end of a band over ten thousand units wide - off screen, and useless.
+
+   **The editors KEEP an explicit "arrange automatically"** — `ui::ArrangeNodeModel` and
+   `ui::ArrangeFsm`, in both editors' menus. Three reasons:
+   - storing positions makes it possible to reach a state no gesture can get out of: a diagram
+     arranged by somebody else at a scale this user cannot work in, or two hundred modules a script
+     placed on top of each other. Without this the only cure is two hundred drags;
+   - it is what keeps the layout engines **reachable by a user** rather than only by the path that
+     reads an old document. 4a forbids them becoming dead code, and a code path whose only caller
+     is a migration is on its way to being exactly that;
+   - and it is only an acceptable thing to offer because it is **one undo entry that restores every
+     previous position exactly**, including which objects had none. A command that destroys an
+     author's work and cannot be taken back would not have been added whatever it bought. The node
+     editor's form of it says so in words — "replacing the positions they had. Undo brings those
+     back." — because a user should not have to discover that by trying it.
 7. ~~Inside the editor of 3.6: which gesture commits a block.~~ **Closed 2026-12-17: all three —
    an explicit Apply, losing the focus, and closing the window — and a refused commit never
    completes the gesture that asked for it.** The rule is one sentence: *the buffer is never

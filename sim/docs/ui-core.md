@@ -230,11 +230,13 @@ Node editor (`node_model_commands.hpp`):
 | `SetModuleAttr` | — the module form of `SetAttr` (a module needs the node model's name as well as its own, which is why it is not another `SetAttr::Target`) |
 | `Connect` | see 2.1; plus statwire rules (both statistic names required, indices must be 0) and stream rules (no statistic names, indices 0..65535) |
 | `Disconnect` | — restores the connection at its position |
+| `MoveModule` | a non-finite coordinate (`ValueInvalid`, which is what the validator says of one too); a finite one is clamped to `kLayoutCoordLimit`. `NothingToDo` only when the module is already *placed* at that point: placing an unplaced module where it happened to be drawn is a real edit. `absorb` makes one drag one undo entry, keeping the position the drag started from |
+| `ArrangeNodeModel` | — stores `computed_module_positions` for every module, and records each previous position *and whether there was one*, so the revert restores "unplaced" as faithfully as a coordinate |
 
 Process editor (`fsm_commands.hpp`): `AddState`, `DeleteState`, `RenameState`, `SetStateForced`,
 `SetInitialState`, `AddTransition`, `DeleteTransition`, `SetTransitionCondition`,
-`SetTransitionExecutive`, `ReorderTransition`, and the three the code editor commits through —
-`SetStateCode`, `SetTransitionCode`, `SetModelBlock`.
+`SetTransitionExecutive`, `ReorderTransition`, `MoveState`, `ArrangeFsm`, and the three the code
+editor commits through — `SetStateCode`, `SetTransitionCode`, `SetModelBlock`.
 
 * **Declaration order is evaluation order.** `FsmEngine` takes the first transition out of a
   state whose condition is true and counts the ties it saw (`ambiguous_transitions`) without
@@ -252,6 +254,13 @@ Process editor (`fsm_commands.hpp`): `AddState`, `DeleteState`, `RenameState`, `
   held, which the test checks entry by entry rather than by count.
 * A second `default` transition out of one state is `DuplicateDefault`, which is what
   `FsmEngine::compile` reports for it.
+* `MoveState` and `ArrangeFsm` (2026-12-17, `sim/docs/model-authoring.md` 4a) are `MoveModule`'s
+  and `ArrangeNodeModel`'s shape for a state. One difference matters, and it is the same one the
+  code commands below are built around: an `FsmCommand` reverts by restoring the **whole previous
+  state table**, measured at 334 KiB on a 200-state machine (9.2), so `MoveState::absorb` is not
+  only about the undo menu — without it a drag would keep one state table per *mouse event* in the
+  history. `test_fsm_commands.cpp` asserts that thirty coalesced moves leave the history exactly
+  the size one move left it.
 * **The author's own code is three commands, and each of them is a whole block as ONE undo entry.**
   `SetStateCode` (a state's enter or exit body), `SetTransitionCode` (a transition's condition or
   executive body) and `SetModelBlock` (one of the six model-wide blocks) exist because a code
@@ -309,13 +318,13 @@ The state table is a compound with these fields:
 
 | field | kind | from |
 |---|---|---|
-| `fsm_version` | Int | `kFsmEncodingVersion` = 1 |
+| `fsm_version` | Int | `kFsmEncodingVersion` = **3**; `kFsmEncodingVersionMin` = 1 |
 | `model` | String | `FsmDef::model` |
 | `initial` | String | `FsmDef::initial` (empty = the first state) |
 | `doc` | String | `FsmDef::doc` |
 | `subqueue_count` | Int | `FsmDef::subqueue_count` |
-| `states` | List of compound | `{name, forced, enter_exec, exit_exec, doc}` |
-| `transitions` | List of compound | `{from, to, condition, executive, name}` |
+| `states` | List of compound | `{name, forced, enter_exec, exit_exec, doc}`, `{enter_code, exit_code}` from version 2, `{x, y, has_position}` from version 3 |
+| `transitions` | List of compound | `{from, to, condition, executive, name}`, `{condition_code, executive_code}` from version 2 |
 | `attributes` | List of compound | `{name, kind, int, double, string, units, doc, symbols}`, `symbols` a list of `{name, value}` |
 | `state_vars` | List of String | `FsmDef::state_vars` |
 | `temp_vars` | List of String | `FsmDef::temp_vars` |
@@ -339,6 +348,14 @@ Decisions, each with its reason:
 * **An empty compound decodes to an empty machine.** That is exactly what a newly created
   `ProcessModel` holds (`state_table = Value::compound({})`): a process model with no machine
   drawn yet is not a corrupt one.
+* **A version that should carry a field and does not is refused, not patched.** The encoding
+  reads every version in `[kFsmEncodingVersionMin, kFsmEncodingVersion]`, and the fields a later
+  version added come out **empty** in an older table — which is their meaning there: a version-1
+  machine has no code written for it, and a version-2 machine is one nobody has arranged. What is
+  *not* tolerated is a table that claims version 3 and is missing `has_position`, because that is
+  not an old document, it is a damaged one. The same rule for version 2 and the code fields.
+  `sim/docs/model-authoring.md` 4a is where the geometry half of this was decided; the headers
+  in `fsm_codec.hpp` say which version added what, per field.
 * **The decoder never throws and never partially fills.** It returns `FsmCodecError{path,
   message}` with the path in the same dotted form `model::Error::path` uses
   (`states[1].forced`, `intrpts.failure`), so a view can point at the field it refused. A table
@@ -364,7 +381,12 @@ is true wins when it is not.
 ## 4. Selection and hit-testing
 
 Geometry over the model, not over a scene graph. `Subnet`, `Node` and `Link` already carry `x`
-and `y`, so a position is a model fact and there is nothing for a view to own.
+and `y`, so a position is a model fact and there is nothing for a view to own. Since 2026-12-17 a
+`model::Module` and a `process::StateDef` carry one too (`sim/docs/model-authoring.md` 4a), in the
+**same unit and the same centre convention** — `selection.hpp` holds `kLayoutCoordLimit`, the
+limit a layout clamps a stored coordinate to for drawing and a move command clamps the coordinate
+it writes, and `ui::LayoutMode`, which is how a caller asks `layout_of_node_model` or `layout_fsm`
+for the computed arrangement rather than the stored one.
 
 `ObjectRef` is `(kind, name)` — unique per kind in a `.nlm`, so it is a stable identity that
 survives an edit to another part of a list, which a pointer or an index would not. `Selection` is

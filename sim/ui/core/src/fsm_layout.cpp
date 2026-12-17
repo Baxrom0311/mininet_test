@@ -5,6 +5,7 @@
 #include <deque>
 #include <map>
 #include <utility>
+#include <vector>
 
 namespace netlab::ui {
 namespace {
@@ -114,7 +115,7 @@ std::optional<std::size_t> reorder_within_state(const process::FsmDef& def, std:
     return order[static_cast<std::size_t>(target)];
 }
 
-FsmLayout layout_fsm(const process::FsmDef& def, const FsmLayoutParams& p) {
+FsmLayout layout_fsm(const process::FsmDef& def, const FsmLayoutParams& p, LayoutMode mode) {
     FsmLayout out;
     const std::size_t n = def.states.size();
 
@@ -132,6 +133,18 @@ FsmLayout layout_fsm(const process::FsmDef& def, const FsmLayoutParams& p) {
         item.index = i;
         item.forced = s.forced;
         item.duplicate_name = !names.emplace(s.name, i).second;
+        // GUARD ONE of the three `sim/docs/ui-canvas.md` 3.9 names: a coordinate that is not
+        // finite leaves the state to the layering, so it is still drawn, still selectable and
+        // still something the user can place properly. (`model::validate` refuses a non-finite
+        // double inside a `Value`, so this cannot come out of a `.nlm` that loaded at all; it
+        // can come out of a table another tool built, and the cost of being sure is one call.)
+        item.placed = mode == LayoutMode::Stored && s.has_position && std::isfinite(s.x) &&
+                      std::isfinite(s.y);
+        if (item.placed) {
+            ++out.placed;
+        } else {
+            ++out.unplaced;
+        }
     }
 
     // --- the state the machine starts in --------------------------------------------------
@@ -201,6 +214,56 @@ FsmLayout layout_fsm(const process::FsmDef& def, const FsmLayoutParams& p) {
                             p.row_pitch;
             }
             ++column;
+        }
+    }
+
+    // --- what the author placed, over the top of the layering --------------------------------
+    //
+    // Only when something IS placed, so a machine nobody has arranged - which is every model
+    // compiled into this build and every state table at version 1 or 2 - comes out of here
+    // exactly as it did before positions existed. The transitions below are computed from
+    // `states[i].at`, so this has to happen before them and does.
+    if (out.placed > 0) {
+        Rect placed_bounds{0.0, 0.0, 0.0, 0.0};
+        Rect block{0.0, 0.0, 0.0, 0.0};
+        bool have_placed = false, have_block = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            FsmStateItem& item = out.states[i];
+            if (item.placed) {
+                // GUARD TWO. A finite coordinate a very long way out is the worse of the two,
+                // because such a document is VALID. It is clamped rather than dropped, so the
+                // state stays at the far edge of what a pointer can reach and can be dragged
+                // back - the diagram is the only handle a state has.
+                item.at = Point{std::clamp(def.states[i].x, -kLayoutCoordLimit, kLayoutCoordLimit),
+                                std::clamp(def.states[i].y, -kLayoutCoordLimit, kLayoutCoordLimit)};
+                if (!have_placed) {
+                    placed_bounds = Rect{item.at.x, item.at.y, item.at.x, item.at.y};
+                    have_placed = true;
+                } else {
+                    placed_bounds.x0 = std::min(placed_bounds.x0, item.at.x);
+                    placed_bounds.y0 = std::min(placed_bounds.y0, item.at.y);
+                    placed_bounds.x1 = std::max(placed_bounds.x1, item.at.x);
+                    placed_bounds.y1 = std::max(placed_bounds.y1, item.at.y);
+                }
+            } else if (!have_block) {
+                block = Rect{item.at.x, item.at.y, item.at.x, item.at.y};
+                have_block = true;
+            } else {
+                block.x0 = std::min(block.x0, item.at.x);
+                block.y0 = std::min(block.y0, item.at.y);
+                block.x1 = std::max(block.x1, item.at.x);
+                block.y1 = std::max(block.y1, item.at.y);
+            }
+        }
+        if (have_block && have_placed) {
+            const double gap = 2.0 * (p.state_radius + p.loop_reach);
+            const double dx = placed_bounds.x0 - block.x0;
+            const double dy = placed_bounds.y1 + gap - block.y0;
+            for (FsmStateItem& item : out.states) {
+                if (item.placed) continue;
+                item.at.x += dx;
+                item.at.y += dy;
+            }
         }
     }
 
@@ -305,6 +368,15 @@ FsmLayout layout_fsm(const process::FsmDef& def, const FsmLayoutParams& p) {
         box.y1 = std::max(box.y1, s.at.y);
     }
     out.bounds = Rect{box.x0 - pad, box.y0 - pad, box.x1 + pad, box.y1 + pad};
+    return out;
+}
+
+std::vector<Point> computed_state_positions(const process::FsmDef& def,
+                                            const FsmLayoutParams& p) {
+    const FsmLayout l = layout_fsm(def, p, LayoutMode::Computed);
+    std::vector<Point> out;
+    out.reserve(l.states.size());
+    for (const FsmStateItem& s : l.states) out.push_back(s.at);
     return out;
 }
 

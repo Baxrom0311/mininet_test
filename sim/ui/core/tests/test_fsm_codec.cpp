@@ -283,8 +283,10 @@ std::int64_t version_of(const model::Value& table) {
 model::Value as_version_1(model::Value table) {
     static const std::vector<std::string> gone = {"header_block", "function_block",
                                                   "diagnostic_block", "termination_block"};
-    static const std::vector<std::string> gone_per_item = {"enter_code", "exit_code",
-                                                           "condition_code", "executive_code"};
+    static const std::vector<std::string> gone_per_item = {"enter_code",     "exit_code",
+                                                           "condition_code", "executive_code",
+                                                           "x",              "y",
+                                                           "has_position"};
     auto strip = [](std::vector<model::NamedValue>& fields, const std::vector<std::string>& names) {
         std::erase_if(fields, [&](const model::NamedValue& f) {
             return std::find(names.begin(), names.end(), f.name) != names.end();
@@ -300,13 +302,30 @@ model::Value as_version_1(model::Value table) {
     return table;
 }
 
+// Relabels a table as version 2 and drops the version-3 fields: what a document written after
+// authoring and before stored geometry actually looks like.
+model::Value as_version_2(model::Value table) {
+    static const std::vector<std::string> gone_per_state = {"x", "y", "has_position"};
+    for (model::NamedValue& nv : table.fields) {
+        if (nv.name == "fsm_version") nv.value = model::Value::integer(2);
+        if (nv.name != "states") continue;
+        for (model::Value& it : nv.value.items) {
+            std::erase_if(it.fields, [](const model::NamedValue& f) {
+                return std::find(gone_per_state.begin(), gone_per_state.end(), f.name) !=
+                       gone_per_state.end();
+            });
+        }
+    }
+    return table;
+}
+
 }  // namespace
 
 TEST_CASE("the user's code survives the round trip byte for byte") {
     const process::FsmDef def = authored_machine();
     const model::Value table = encode_fsm(def);
     CHECK(version_of(table) == ui::kFsmEncodingVersion);
-    CHECK(ui::kFsmEncodingVersion == 2);
+    CHECK(ui::kFsmEncodingVersion == 3);
 
     const auto back = decode_fsm(table);
     REQUIRE(back.has_value());
@@ -360,9 +379,14 @@ TEST_CASE("a state table written before authoring existed still reads") {
     CHECK(back->transitions[0].condition_code.empty());
     CHECK(back->transitions[0].executive_code.empty());
 
+    // ...and so is every state's position, because version 1 has no such field either: the
+    // machine is unplaced, which is what `ui::layout_fsm` answers for.
+    CHECK_FALSE(back->states[0].has_position);
+    CHECK_FALSE(back->states[1].has_position);
+
     // Reading an old document and saving it writes the current version. The machine is the same
     // machine; only the shape it is stored in moves forward.
-    CHECK(version_of(encode_fsm(*back)) == 2);
+    CHECK(version_of(encode_fsm(*back)) == 3);
 }
 
 TEST_CASE("a version-2 table missing a code field is refused, not patched") {
@@ -397,4 +421,92 @@ TEST_CASE("a version-2 table missing a code field is refused, not patched") {
         REQUIRE_FALSE(def.has_value());
         CHECK(def.error().path == "transitions[0].executive_code");
     }
+}
+
+// --- version 3: where each state is drawn ---------------------------------------------------
+//
+// `sim/docs/model-authoring.md` 4a. The rule is the one version 2 established: read the old,
+// write the new, and a version that SHOULD carry a field and does not is refused, not patched.
+
+TEST_CASE("a state's position survives the round trip, and the bytes stay canonical") {
+    process::FsmDef def = authored_machine();
+    def.states[0].x = -120.5;
+    def.states[0].y = 64.25;
+    def.states[0].has_position = true;
+    // The second is placed at the ORIGIN, which no sentinel coordinate could have expressed...
+    def.states[1].x = 0.0;
+    def.states[1].y = 0.0;
+    def.states[1].has_position = true;
+
+    const model::Value table = encode_fsm(def);
+    CHECK(version_of(table) == 3);
+    const auto back = decode_fsm(table);
+    REQUIRE(back.has_value());
+    CHECK(back->states[0].has_position);
+    CHECK(back->states[0].x == -120.5);
+    CHECK(back->states[0].y == 64.25);
+    CHECK(back->states[1].has_position);
+    CHECK(back->states[1].x == 0.0);
+    CHECK(encode_fsm(*back) == table);
+
+    // ... and one that is not placed at all round-trips as not placed, which is the other half of
+    // "optional per state".
+    process::FsmDef half = def;
+    half.states[1].has_position = false;
+    const auto half_back = decode_fsm(encode_fsm(half));
+    REQUIRE(half_back.has_value());
+    CHECK(half_back->states[0].has_position);
+    CHECK_FALSE(half_back->states[1].has_position);
+    CHECK(encode_fsm(*half_back) == encode_fsm(half));
+}
+
+TEST_CASE("a state table written before positions existed reads with every state unplaced") {
+    process::FsmDef def = authored_machine();
+    def.states[0].x = 7.0;
+    def.states[0].has_position = true;
+    const model::Value v2 = as_version_2(encode_fsm(def));
+    REQUIRE(version_of(v2) == 2);
+
+    const auto back = decode_fsm(v2);
+    REQUIRE(back.has_value());
+    // Everything version 2 carried is there, including the code...
+    CHECK(back->states[0].enter_code == def.states[0].enter_code);
+    CHECK(back->header_block == def.header_block);
+    // ... and no state has a position, because that is what the absence of the field MEANS in a
+    // version-2 document: a machine nobody has arranged. `ui::layout_fsm` answers for it.
+    CHECK_FALSE(back->states[0].has_position);
+    CHECK(back->states[0].x == 0.0);
+    CHECK_FALSE(back->states[1].has_position);
+    // Saving it writes version 3.
+    CHECK(version_of(encode_fsm(*back)) == 3);
+}
+
+TEST_CASE("a version-3 table missing a position field is refused, not patched") {
+    const std::vector<std::string> fields = {"x", "y", "has_position"};
+    for (const std::string& drop : fields) {
+        model::Value table = encode_fsm(authored_machine());
+        for (model::NamedValue& nv : table.fields) {
+            if (nv.name != "states") continue;
+            std::erase_if(nv.value.items[1].fields,
+                          [&](const model::NamedValue& f) { return f.name == drop; });
+        }
+        INFO("dropped " << drop);
+        const auto def = decode_fsm(table);
+        REQUIRE_FALSE(def.has_value());
+        CHECK(def.error().path == "states[1]." + drop);
+    }
+}
+
+TEST_CASE("a position of the wrong kind is refused by name") {
+    model::Value table = encode_fsm(authored_machine());
+    for (model::NamedValue& nv : table.fields) {
+        if (nv.name != "states") continue;
+        for (model::NamedValue& f : nv.value.items[0].fields) {
+            if (f.name == "x") f.value = model::Value::string("over there");
+        }
+    }
+    const auto def = decode_fsm(table);
+    REQUIRE_FALSE(def.has_value());
+    CHECK(def.error().path == "states[0].x");
+    CHECK(def.error().message.find("double") != std::string::npos);
 }

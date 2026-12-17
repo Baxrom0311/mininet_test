@@ -51,16 +51,21 @@ more here than it did there.
   picking a row in the table picks the wire. A box beats a wire, which is the canvas's
   precedence rule (`ui::hit_test_all`): a line that merely passes nearby is not what the user
   was aiming at;
-- a **drag** from one box to another is a connection — one `ui::Connect`, one undo entry. It is
-  the only thing a drag out of a box can be, because a module has no position of its own to drag
-  it to (section 3). What KIND of wire it is and what indices or statistic names it carries come
-  from the Connections form, which the drag then fills in with the two modules it joined, so the
-  next connection starts from where the last one left off;
-- a **drag that lands on nothing** says so in the status line and changes nothing. A drag that
+- a **plain drag** of a box **moves** it — `ui::MoveModule`, one undo entry per drag however many
+  mouse events it took (section 3, and 4.5 for the coalescing);
+- a **Shift+drag** from one box to another is a connection — one `ui::Connect`, one undo entry. It
+  was a plain drag until 2026-12-17, when a module gained a position of its own and the plain drag
+  became the move; Shift is read at the press, so letting go of the key halfway through does not
+  change what the gesture is. What KIND of wire it is and what indices or statistic names it
+  carries come from the Connections form, which the drag then fills in with the two modules it
+  joined, so the next connection starts from where the last one left off;
+- a **Shift+drag that lands on nothing** says so in the status line and changes nothing. One that
   ends inside the box it started in is a selection and nothing else: a module may stream into
   itself and the engine allows it, but a drag that starts and ends in one box is a wobbled click
   far more often than it is a deliberate self-connection. The `Connect` button makes one of those
   on purpose, from the two module combos, and the loop is drawn as an arc;
+- **`Arrange automatically`** puts every module back where the band layout would have it, in one
+  undo entry, and says in the status line that it replaced what was there;
 - a **double-click** on a box asks for a new name;
 - `Ctrl` + **wheel** zooms, the scroll bars pan, `Zoom to fit` fits the whole diagram.
 
@@ -88,32 +93,54 @@ invalid while it is being built and a tool that interrupts you about it is a too
 
 ---
 
-## 3. THE GEOMETRY DECISION
+## 3. GEOMETRY: WHERE A MODULE IS DRAWN
 
-> **SUPERSEDED on 2026-12-14 by `model-authoring.md` section 4a.** This section decided that the
-> layout is computed and that a module cannot be dragged. That verdict has been reversed: module
-> positions are stored in the model, and `ui::layout_of_node_model` becomes the arrangement a model
-> is given when it has none — at creation, or on reading a document written before positions
-> existed.
->
-> Everything this section says about *how* the computed layout works is still accurate and still
-> runs; only its verdict is out of date. Its pricing of the alternative, below, is what the
-> reversal paid, and it is the reason the decision was made in writing rather than drifted into.
->
-> The cause is the authoring path. This section's argument rests on the premise that no model in
-> existence has a coordinate, which was true while every model shipped inside the product. As soon
-> as a user can create a node model, the models that exist are the ones a user arranged — and a
-> user will build a sixty-four-port switch, where a band layout two hundred modules wide is correct
-> and unreadable.
+**A module carries its own position, and the band layout is the arrangement a node model is given
+when it has none.** Decided 2026-12-14 in `model-authoring.md` section 4a, built 2026-12-17; 4a.1
+there is what was built and section 6 item 6 there is the reasoning for the unit, the clamp, the
+per-module flag and the `Arrange automatically` command. In this editor that means:
 
-The document format has **no geometry** for the things these two editors draw. `model::Module`
-has a name, a kind, a process model and attributes and no x/y. A `model::PacketField` has no
-position at all — its order in the list *is* its position. `model::NodeModel` has no extension
-list. So either the layout is computed, or the format gains geometry.
+| | |
+|---|---|
+| stored | `model::Module::x`, `::y`, `::has_position` — the centre of the box, in layout units (pixels at 1:1), `.nlm` **format minor 1** |
+| the gesture | a **plain drag** of a box moves it; **Shift+drag** draws a connection, which is the gesture that used to be plain |
+| the command | `ui::MoveModule`, coalesced by `DocumentHost::submit_coalescing` so one drag is one undo entry |
+| giving up an arrangement | `Arrange automatically` (`node.arrange`) → `ui::ArrangeNodeModel`, one undo entry that restores every previous position, including which modules had none |
+| a module with no position | laid out by the band layout below, in a block **under** everything that is placed |
+| the band guides | drawn only while `NodeLayout::placed == 0`, i.e. while the whole diagram is the computed arrangement |
 
-### The decision: (a) the layout is COMPUTED, deterministically, and a module cannot be dragged
+The rest of this section is **how the band layout works**, which is unchanged and still runs: it
+is what a newly created node model is given, what a document written before positions existed is
+given on the way in (`ui::Document::open`, counted by `arranged_on_open()`), what fills the gaps
+under a hand-arranged diagram, and what `Arrange automatically` stores. It is not a fallback and
+it is not dead code. **There is never a module being drawn whose geometry is unknown.**
 
-`ui::layout_of_node_model` is a pure function of the model:
+### 3.0 What this section decided first, and why the verdict was reversed
+
+Kept because the reversal's price is in it, and because it is the reason the reversal was made in
+writing rather than drifted into. The original verdict was that the layout is computed and a module
+cannot be dragged. Its argument rested on a premise — that no model in existence has a coordinate —
+which was true while every model shipped inside the product and stopped being true the moment a
+user could create a node model: the models that then exist are the ones a user arranged, and a user
+will build a sixty-four-port switch, where a band layout 193 modules wide is correct and unreadable.
+*Measured*, in `netlab_ui_core_tests`: that switch is over 10 000 layout units wide computed and
+under 1000 placed by hand, and every one of the 193 boxes stays clickable either way.
+
+What the reversal paid is what "option (b1)" below was priced at, and no more: the schema gained
+three appended fields, the loader, writer, validator and JSON codec learnt them, `kFormatMinor`
+went to 1, and the question (b1) "has no good answer to" was answered by `has_position` — the
+idiom `AttrDef::has_range` already uses. "Option (b2)", the side-car in `Model::extensions`, was
+**not** taken and its five-commands-and-a-rename cost was not paid: a position lives on the module
+record, so `RenameModule` carries it without knowing it exists.
+
+The document format had **no geometry** for the things these two editors draw, and for one of them
+it still has none: `model::PacketField` has no position, its order in the list *is* its position,
+and nothing above applies to the packet-format editor.
+
+### 3.1 How the band layout works
+
+`ui::layout_of_node_model` is a pure function of the model — of its stored positions and, for
+every module that has none, of this:
 
 - **five bands, top to bottom**, by module kind. `sim/docs/spec-ui.md` 4.2 fixes the two ends —
   "receivers at the bottom, transmitters at the top is a convention, not a rule" — and the three
@@ -142,9 +169,10 @@ is a stack in that order with each box's width proportional to the field's width
 this piece could not have taken option (b) at all without inventing a second, contradictory notion
 of where a field is.
 
-### What option (b) would have cost
+### 3.2 What the format change cost, as priced before it was made
 
-(b) is "the format gains geometry". It has two forms and both were priced.
+(b) is "the format gains geometry". It had two forms, both priced here in 2026-12-13; **(b1) is
+what was built**, on 2026-12-17.
 
 **(b1) a new field in the `.nlm` schema.** `Module` gains `x` and `y`. That is a format change:
 the FlatBuffers schema, the loader, the canonical writer, the validator, the JSON codec behind
@@ -173,24 +201,42 @@ the second is "lay me out". Option (a) has that question answered for free.
   no side-car at all, so (a) is needed anyway as the fallback for those.
 
 So (b) is "write (a) first, then write five more commands and a format decision on top of it".
-(a) is what (b) would need as its floor, and this wave built the floor.
+(a) is what (b) would need as its floor, and the wave of 2026-12-13 built the floor. The wave of
+2026-12-17 built (b1) on it, and the floor is still load-bearing: everything above is what runs
+for a module with no position of its own.
 
-### What (a) costs, said plainly
+### 3.3 What a computed-only layout cost, which is what dragging bought back
 
-The user **cannot arrange the diagram**. That is a real loss and these are the parts of it:
+Written when the user could not arrange the diagram. It is kept because each item below is now
+either fixed or still true, and which is which is the honest account of what dragging bought:
 
-- two wires that cross cannot be separated by moving a box. The lane offsets separate wires
-  between the *same* pair of modules; they do nothing for two unrelated wires that happen to
-  cross;
+- ~~two wires that cross cannot be separated by moving a box.~~ **Fixed by the drag.** The lane
+  offsets still only separate wires between the *same* pair of modules; two unrelated wires that
+  cross are now separated the way a user expects to separate them, by moving a box;
 - a wire between two bands that are not adjacent runs across the band between them and may pass
-  over a box there. The boxes are painted **last**, so it reads as passing behind them, and the
-  box wins the hit test. That is a stated rule with a test on it (`test_robustness.cpp`, "a wire
-  that crosses a box loses the click to the box"), not an accident. Orthogonal routing is in
-  section 10;
-- a user who wants their own arrangement — the real product lets them have one — cannot have it
-  here yet, and when they can, it arrives as (b2) with the five commands above.
+  over a box there. **Still true, and now also true of two hand-placed boxes with a third between
+  them.** The boxes are painted **last**, so it reads as passing behind them, and the box wins the
+  hit test. That is a stated rule with a test on it (`test_robustness.cpp`, "a wire that crosses a
+  box loses the click to the box"), not an accident. Orthogonal routing is in section 10;
+- ~~a user who wants their own arrangement cannot have it here yet.~~ **Fixed**, and as (b1), not
+  as the (b2) this predicted.
 
-And these are what (a) buys, which is why it was chosen:
+And these are what the computed layout bought, each of which the stored position had to answer
+for before it could be built:
+
+- *"the layout is a pure function of the model"* — it still is. A position is part of the model,
+  so two people on two machines looking at one file still see the same diagram;
+- *"there is nothing to save"* — there is now, and that is the cost 4a priced: moving a box is an
+  edit, with an undo entry, a modified flag and a validity question (the validator asks a
+  coordinate to be finite). What keeps it from being forty edits is `MoveModule::absorb`;
+- *"the order the layout is keyed on survives the file"* — unchanged and still relied upon, both
+  for the modules that have no position and for the correspondence between a module and its stored
+  one, which is by **list position**, not by name;
+- *"a node model is not a drawing of a place; it is a stack"* — still the reason the band layout
+  is the starting arrangement rather than an empty sheet, and still what a user gets if they never
+  drag anything.
+
+The list as it was written, for the record:
 
 - the layout is a **pure function of the model**, so two people on two machines looking at one
   file see the same diagram, and a figure in a document stays true;
@@ -293,14 +339,18 @@ Two places where holding a name is more than a formality:
   dragged field's position on every mouse move and ends the drag if the field has gone; a
   position would be pointing at somebody else's field by then.
 
-### 4.5 A gesture is one command, so `submit_coalescing` is not used
+### 4.5 One gesture is one undo entry, by construction for a field and by coalescing for a module
 
 The canvas needed `Document::run_coalescing` because dragging a node emits a move per mouse event.
-Neither editor here does: a module cannot be dragged at all (section 3), and a field drag only
-*previews* while the pointer moves — the single `ReorderField` is built on release. So a gesture
-is one command by construction rather than by coalescing, and a gesture that would change nothing
-emits no signal, builds no command and leaves no undo entry. Tests drive twelve- and ten-step
-drags and then assert that **one** undo puts the model back and that nothing is left to undo.
+A **field** drag does not: it only *previews* while the pointer moves, and the single
+`ReorderField` is built on release, so that gesture is one command by construction. A **module**
+drag does, since 2026-12-17 (section 3): every mouse-move submits a `ui::MoveModule`, the first
+through `submit` and the rest through `submit_coalescing`, and `MoveModule::absorb` folds them into
+the first — keeping the position the drag *started* from, which is what makes the undo put the box
+back where it was rather than where it was halfway through. A gesture that would change nothing
+still emits no signal, builds no command and leaves no undo entry. Tests drive twelve-, ten- and
+forty-step drags and then assert that **one** undo puts the model back and that nothing is left to
+undo.
 
 ### 4.6 The module attribute list is this editor's own, and that is not a property sheet
 
@@ -376,6 +426,18 @@ cell widget behind. These tables are items only, and they are not cleared at all
 | Qt only inside `sim/ui/app` | `sim/ui/core/src/node_layout.cpp` includes no Qt header; `netlab_ui_core` still builds and passes with Qt absent |
 
 ## 6. What was added to `sim/ui/core`
+
+**Two more commands, 2026-12-17.** `ui::MoveModule(node_model, module, x, y)` and
+`ui::ArrangeNodeModel(node_model)`, section 3. `MoveModule` refuses a non-finite coordinate with
+`ValueInvalid` and clamps a finite one to `ui::kLayoutCoordLimit`, answers `NothingToDo` only when
+the module is *already placed* at that exact point — placing an unplaced module where it happens to
+have been drawn is a real edit — and its `absorb` makes a drag one undo entry while keeping the
+position the drag started from. `ArrangeNodeModel` records every previous position *and whether
+there was one*, so its revert restores "this module had no position" as faithfully as it restores a
+coordinate. Both tested apply → revert → whole-model compare equal, through `ui::Document` as well
+as directly. `ui::layout_of_node_model` gained a `ui::LayoutMode`, and `ui::computed_module_positions`
+is the one function that turns the computed arrangement into something storable — deliberately
+separate from any mutation, so a pure query stays a pure query.
 
 **One command.** `ui::ClearModuleAttr(node_model, module, attr)` — the module form of
 `ui::ClearAttr`. It is needed because `SetModuleAttr` alone cannot undo itself from the user's
@@ -953,10 +1015,11 @@ from anybody's layout file.
 
 ## 11. What is NOT done
 
-1. **A user cannot arrange the diagram.** Section 3 is the decision and what it costs. If and
-   when it changes, it arrives as the `Model::extensions` side-car with geometry folded into the
-   five commands that move a module's name, and the decoder keeps laying out a document that has
-   no side-car.
+1. ~~**A user cannot arrange the diagram.**~~ **Done, 2026-12-17**, as section 3 now describes —
+   and as option (b1), a field of the module record, not the `Model::extensions` side-car this item
+   expected, which is why no command that moves a module's name had to learn about geometry. What
+   is still not done is a *packet field* position: there is none, and a field's index remains its
+   position.
 2. **Wires are two straight segments, not routed.** A wire between non-adjacent bands can pass
    over a box in the band between; it is painted under the boxes and the box wins the click
    (section 3, and a test). Orthogonal routing with obstacle avoidance is a wave of its own.

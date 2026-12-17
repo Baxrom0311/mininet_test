@@ -115,6 +115,8 @@ private Q_SLOTS:
     void on_chooser_changed(int index);
     void on_diagram_selection();
     void on_connect(const QString& from, const QString& to);
+    void on_move(const QString& state, double x, double y, bool continuing);
+    void on_arrange();
     void on_add_state();
     void on_delete();
     void on_toggle_forced();

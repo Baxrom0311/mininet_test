@@ -84,7 +84,7 @@ TEST_CASE("a state is added, named, made forced and deleted, and every step is o
 
     SECTION("renaming it rewrites the transitions that named it") {
         // Give it a transition first, so that the rename has something to follow into.
-        drag(f.sheet(), f.pixel_of("st_1"), f.pixel_of("idle"));
+        connect_drag(f.sheet(), f.pixel_of("st_1"), f.pixel_of("idle"));
         REQUIRE(f.stored().transitions.size() == 5);
         f.diagram()->select_state("st_1");
         type_into(f.editor()->name_field(), QStringLiteral("waiting"));
@@ -191,10 +191,10 @@ TEST_CASE("a state's enter and exit executives are text, and the document holds 
     }
 }
 
-TEST_CASE("a transition is drawn by dragging from one state to another") {
+TEST_CASE("a transition is drawn by shift-dragging from one state to another") {
     Fixture f;
     const std::size_t before = f.stored().transitions.size();
-    drag(f.sheet(), f.pixel_of("send"), f.pixel_of("init"));
+    connect_drag(f.sheet(), f.pixel_of("send"), f.pixel_of("init"));
     const process::FsmDef def = f.stored();
     REQUIRE(def.transitions.size() == before + 1);
     const process::TransitionDef& added = def.transitions.back();
@@ -229,7 +229,7 @@ TEST_CASE("a self-transition is a drag that ends where it started, which is not 
     const QPoint at = f.pixel_of("send");
     const std::size_t before = f.stored().transitions.size();
     // Out and back: the gesture moves far enough to be a drag, and ends on the same state.
-    press(f.sheet(), at);
+    press(f.sheet(), at, Qt::ShiftModifier);
     move_to(f.sheet(), at + QPoint(60, 0));
     move_to(f.sheet(), at);
     release(f.sheet(), at);
@@ -276,7 +276,7 @@ TEST_CASE("the order of a state's transitions is shown, numbered, and movable") 
     Fixture f;
     // Two more conditions out of `idle`, so that there is an order to argue about.
     f.diagram()->select_state("idle");
-    drag(f.sheet(), f.pixel_of("idle"), f.pixel_of("init"));
+    connect_drag(f.sheet(), f.pixel_of("idle"), f.pixel_of("init"));
     f.diagram()->select_transition(f.stored().transitions.size() - 1);
     type_code(f.editor()->condition_field(), QStringLiteral("timed_out"));
     REQUIRE(conditions_out_of(f.stored(), "idle") ==
@@ -382,15 +382,16 @@ TEST_CASE("a state table this build cannot read opens as the path of the field i
         model::Model m = sample_document();
         model::Value table = ui::encode_fsm(machine());
         for (model::NamedValue& nv : table.fields) {
-            // 3, not 2: version 2 became a version this build DOES read when the state table
-            // learnt to carry the user's code, so the old number no longer tests a refusal.
-            if (nv.name == "fsm_version") nv.value = model::Value::integer(3);
+            // 4, not 3: version 3 became a version this build DOES read when a state learnt
+            // to carry where it is drawn, as 2 did when the table learnt to carry the user's
+            // code. The number has to stay one ahead of what this build writes.
+            if (nv.name == "fsm_version") nv.value = model::Value::integer(4);
         }
         m.process_models.front().state_table = table;
         Fixture f(std::move(m));
         CHECK(f.editor()->banner().contains(QStringLiteral("fsm_version")));
-        CHECK(f.editor()->banner().contains(QStringLiteral("versions 1 to 2")));
-        CHECK(f.editor()->banner().contains(QStringLiteral("says 3")));
+        CHECK(f.editor()->banner().contains(QStringLiteral("versions 1 to 3")));
+        CHECK(f.editor()->banner().contains(QStringLiteral("says 4")));
         CHECK(f.diagram()->layout().states.empty());
     }
 }

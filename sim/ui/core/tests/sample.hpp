@@ -26,6 +26,23 @@ inline model::Module module_of(std::string name, model::ModuleKind kind,
     return m;
 }
 
+// The same model with every module unplaced again.
+//
+// `ui::Document::open` gives a document that carries no module positions the computed
+// arrangement, once, on the way in (`sim/docs/model-authoring.md` 4a), so a model that has been
+// through a file is not the model that went into it - it has coordinates now. A test that wants
+// to compare the STRUCTURE either side of a save strips them with this and says so.
+inline model::Model without_module_positions(model::Model m) {
+    for (model::NodeModel& nm : m.node_models) {
+        for (model::Module& mod : nm.modules) {
+            mod.x = 0.0;
+            mod.y = 0.0;
+            mod.has_position = false;
+        }
+    }
+    return m;
+}
+
 inline model::Connection stream_of(std::string name, std::string src, std::int32_t si,
                                    std::string dst, std::int32_t di) {
     model::Connection c;

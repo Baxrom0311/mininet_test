@@ -1,6 +1,6 @@
 {
   "format_major": 1,
-  "format_minor": 0,
+  "format_minor": 1,
   "name": "sample",
   "description": "sample model covering every record kind",
   "node_models": [
@@ -218,25 +218,37 @@
                 "v": 3
               }
             }
-          ]
+          ],
+          "x": 0.0,
+          "y": 0.0,
+          "has_position": false
         },
         {
           "name": "tx",
           "kind": "transmitter",
           "process_model": "",
-          "attrs": []
+          "attrs": [],
+          "x": 0.0,
+          "y": 0.0,
+          "has_position": false
         },
         {
           "name": "rx",
           "kind": "receiver",
           "process_model": "",
-          "attrs": []
+          "attrs": [],
+          "x": 0.0,
+          "y": 0.0,
+          "has_position": false
         },
         {
           "name": "sink",
           "kind": "processor",
           "process_model": "sink_proc",
-          "attrs": []
+          "attrs": [],
+          "x": 0.0,
+          "y": 0.0,
+          "has_position": false
         }
       ],
       "connections": [

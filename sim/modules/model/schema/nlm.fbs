@@ -1,4 +1,4 @@
-// NetLab model file (.nlm) schema. Format 1.0.
+// NetLab model file (.nlm) schema. Format 1.1.
 // Evolution rules (see sim/docs/model.md): fields are only ever APPENDED to a table,
 // never removed, reordered or retyped; enum values are only appended.
 file_identifier "NLM1";
@@ -52,6 +52,16 @@ table Module {
   kind:ModuleKind;
   process_model:string;
   attrs:[NamedValue];
+  // Where the node editor draws this module, as the CENTRE of its box, in layout units (pixels
+  // at 1:1 zoom) - the same units and the same convention as Node.x/Node.y. Appended at format
+  // minor 1; see sim/docs/model-authoring.md 4a for why a node model carries presentation.
+  // `has_position` is the AttrDef.has_range idiom: x and y are always written, so one module is
+  // always one byte shape, and the flag is what separates "placed at the origin" from "not
+  // placed, let the layout engine answer". A module with has_position false is laid out by
+  // `ui::layout_of_node_model`, which is why the flag is per module and not per node model.
+  x:double;
+  y:double;
+  has_position:bool;
 }
 
 table Connection {

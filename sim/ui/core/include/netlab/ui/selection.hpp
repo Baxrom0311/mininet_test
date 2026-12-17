@@ -73,6 +73,41 @@ struct Point {
     bool operator==(const Point&) const = default;
 };
 
+// The furthest from the origin a STORED position is drawn, and the furthest a command will put
+// one, in layout units.
+//
+// It exists because a coordinate that came out of a document is input, and `sim/docs/ui-canvas.md`
+// 3.9 is the record of what an unguarded one cost: the project canvas spans its scroll bars
+// across the bounding box of what it draws, so one object at 1e300 put the origin at -1e300 and
+// nothing else on the sheet could be clicked, dragged or deleted any more - on a document the
+// validator calls VALID, because a coordinate is only asked to be finite. The value is the
+// canvas's own `kPixelLimit`: the longest scroll bar a view can have, so a diagram wider than
+// this could not be scrolled across at 1:1 even if it were kept.
+//
+// Two halves, and they are deliberately different:
+//   * a layout CLAMPS a stored position into this range before it draws it, so a module or a
+//     state out at 1e300 is drawn at the edge of what a pointer can reach and can be dragged
+//     back. Clamping is not correction: the model still holds what it held, and nothing is
+//     written back behind the user;
+//   * a MOVE command clamps the position it writes, so nothing this product stores is ever
+//     outside it in the first place. A non-finite one is refused outright (`ValueInvalid`),
+//     which is what the validator says of such a coordinate too.
+inline constexpr double kLayoutCoordLimit = 1.0e7;
+
+// Which positions a diagram is built from. Both editors' layouts take one, because both of them
+// are now the STARTING arrangement for a model rather than the only answer about where things are
+// (`sim/docs/model-authoring.md` 4a).
+enum class LayoutMode : std::uint8_t {
+    // What a view uses: an object the model has placed is drawn where the model says, and one it
+    // has not is laid out by the engine.
+    Stored = 0,
+    // Ignore every stored position and lay the whole thing out from scratch. This is the
+    // arrangement a model is GIVEN - at creation, on reading a document that carries none, and
+    // when the user asks for it back - and it is what keeps the layout engines live rather than
+    // fallbacks nothing reaches.
+    Computed,
+};
+
 // An axis-aligned rectangle. `normalized()` is what a rubber band needs: a drag that ends above
 // and to the left of where it started is the same rectangle as one that ends below and to the
 // right.

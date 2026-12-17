@@ -48,10 +48,10 @@ TEST_CASE("a click on a transition selects that transition, and on nothing clear
     CHECK_FALSE(f.document().can_undo());
 }
 
-TEST_CASE("a hand that trembles between pressing and releasing is a click, not a transition") {
+TEST_CASE("a hand that trembles between pressing and releasing is a click, not a gesture") {
     Fixture f;
     const QPoint at = f.pixel_of("idle");
-    press(f.sheet(), at);
+    press(f.sheet(), at, Qt::ShiftModifier);
     move_to(f.sheet(), at + QPoint(1, 1));
     move_to(f.sheet(), at + QPoint(2, 0));
     release(f.sheet(), at + QPoint(2, 0));
@@ -60,9 +60,9 @@ TEST_CASE("a hand that trembles between pressing and releasing is a click, not a
     CHECK_FALSE(f.document().can_undo());
 }
 
-TEST_CASE("a drag that ends on nothing is not an edit, and says why") {
+TEST_CASE("a connect drag that ends on nothing is not an edit, and says why") {
     Fixture f;
-    drag(f.sheet(), f.pixel_of("idle"), f.pixel_of("idle") + QPoint(0, 320));
+    connect_drag(f.sheet(), f.pixel_of("idle"), f.pixel_of("idle") + QPoint(0, 320));
     CHECK(f.stored().transitions.size() == 4);
     CHECK_FALSE(f.document().can_undo());
     CHECK(f.editor()->status().contains(QStringLiteral("has to end on a state")));
@@ -71,7 +71,7 @@ TEST_CASE("a drag that ends on nothing is not an edit, and says why") {
 TEST_CASE("Escape abandons a transition halfway through drawing it") {
     Fixture f;
     const QPoint from = f.pixel_of("idle");
-    press(f.sheet(), from);
+    press(f.sheet(), from, Qt::ShiftModifier);
     move_to(f.sheet(), from + QPoint(40, 10));
     press_key(f.sheet(), Qt::Key_Escape);
     CHECK(f.editor()->status().contains(QStringLiteral("abandoned")));
@@ -85,7 +85,7 @@ TEST_CASE("a transition whose source state is deleted mid-gesture is abandoned")
     Fixture f;
     // `send` is not the initial state, so it can go.
     const QPoint from = f.pixel_of("send");
-    press(f.sheet(), from);
+    press(f.sheet(), from, Qt::ShiftModifier);
     move_to(f.sheet(), from + QPoint(30, 0));
     // The edit arrives from outside this editor, which is what another view would do.
     REQUIRE(f.host().submit(std::make_unique<ui::DeleteState>("src_proc", "send")) ==
@@ -212,6 +212,133 @@ TEST_CASE("one edit is one notification, and the editor answers it without editi
     click_button(f.editor()->forced_box());
     CHECK(counter->edits == 1);
     counter->edits = 0;
-    drag(f.sheet(), f.pixel_of("st_1"), f.pixel_of("idle"));
+    connect_drag(f.sheet(), f.pixel_of("st_1"), f.pixel_of("idle"));
     CHECK(counter->edits == 1);
+}
+
+// --- moving a state ---------------------------------------------------------------------------
+//
+// `sim/docs/model-authoring.md` 4a. A plain drag moves; Shift draws a transition. The two
+// properties at the top of this file apply here too, and the second one is the whole point: a
+// drag of forty mouse-move events is ONE undo entry.
+
+namespace {
+
+const process::StateDef* placed(const process::FsmDef& def, const std::string& name) {
+    for (const process::StateDef& s : def.states) {
+        if (s.name == name) return &s;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST_CASE("a plain drag moves a state and is one undo entry") {
+    Fixture f;
+    const std::size_t transitions = f.stored().transitions.size();
+    const QPoint from = f.pixel_of("send");
+    drag(f.sheet(), from, from + QPoint(90, 140), 20);
+
+    const process::FsmDef def = f.stored();
+    const process::StateDef* send = placed(def, "send");
+    REQUIRE(send != nullptr);
+    CHECK(send->has_position);
+    // It moved, and in the direction the pointer went. The exact figure is the diagram's affair
+    // and is tested in `sim/ui/core`; what this asserts is that the gesture arrived at all.
+    CHECK(send->x > 0.0);
+    CHECK(send->y > 0.0);
+    // And it is a MOVE, not a transition: the plain drag no longer draws one.
+    CHECK(def.transitions.size() == transitions);
+
+    REQUIRE(f.document().can_undo());
+    REQUIRE(f.host().undo());
+    CHECK_FALSE(f.document().can_undo());
+    CHECK_FALSE(placed(f.stored(), "send")->has_position);
+}
+
+TEST_CASE("two drags are two undo entries, and the diagram follows each") {
+    Fixture f;
+    const QPoint a = f.pixel_of("send");
+    drag(f.sheet(), a, a + QPoint(70, 0), 12);
+    const QPoint b = f.pixel_of("idle");
+    drag(f.sheet(), b, b + QPoint(0, 90), 12);
+    CHECK(placed(f.stored(), "send")->has_position);
+    CHECK(placed(f.stored(), "idle")->has_position);
+    REQUIRE(f.host().undo());
+    CHECK_FALSE(placed(f.stored(), "idle")->has_position);
+    CHECK(placed(f.stored(), "send")->has_position);
+    REQUIRE(f.host().undo());
+    CHECK_FALSE(placed(f.stored(), "send")->has_position);
+    CHECK_FALSE(f.document().can_undo());
+}
+
+TEST_CASE("a drag inside the slop moves nothing") {
+    Fixture f;
+    const QPoint at = f.pixel_of("idle");
+    press(f.sheet(), at);
+    move_to(f.sheet(), at + QPoint(2, 1));
+    release(f.sheet(), at + QPoint(2, 1));
+    CHECK_FALSE(f.document().can_undo());
+    CHECK_FALSE(placed(f.stored(), "idle")->has_position);
+    CHECK(f.diagram()->selection().state == "idle");  // it is a click
+}
+
+TEST_CASE("a state dragged away and back is one entry that one undo takes back") {
+    Fixture f;
+    const model::Model before = f.model();
+    const QPoint at = f.pixel_of("send");
+    press(f.sheet(), at);
+    move_to(f.sheet(), at + QPoint(120, 60));
+    move_to(f.sheet(), at);
+    release(f.sheet(), at);
+    // It IS an edit - the state is placed now, where before it was only laid out - and saying so
+    // is better than pretending the gesture never happened. One undo takes it back.
+    REQUIRE(f.host().undo());
+    CHECK(f.model() == before);
+    CHECK_FALSE(f.document().can_undo());
+}
+
+TEST_CASE("the state being dragged is dropped if another view deletes it") {
+    Fixture f;
+    const QPoint from = f.pixel_of("send");
+    press(f.sheet(), from);
+    move_to(f.sheet(), from + QPoint(40, 0));
+    REQUIRE(f.host().submit(std::make_unique<ui::DeleteState>("src_proc", "send")) ==
+            ui::EditError::Ok);
+    move_to(f.sheet(), from + QPoint(80, 0));
+    CHECK(f.editor()->status().contains(QStringLiteral("has gone")));
+    CHECK(f.diagram()->moving().empty());
+    release(f.sheet(), from + QPoint(80, 0));
+    // TWO entries, and that is right: the part of the drag that happened before the delete was a
+    // real move and is on the stack as one. Undoing the delete brings the state back where the
+    // drag had got it to; undoing again puts it back where the layering had it. Nothing from
+    // after the delete is on the stack, which is what the gesture ending bought.
+    REQUIRE(f.host().undo());
+    REQUIRE(f.stored().states.size() == 3);
+    CHECK(placed(f.stored(), "send")->has_position);
+    REQUIRE(f.host().undo());
+    CHECK_FALSE(placed(f.stored(), "send")->has_position);
+    CHECK_FALSE(f.document().can_undo());
+}
+
+TEST_CASE("Arrange automatically replaces the positions and says what it did") {
+    Fixture f;
+    const QPoint at = f.pixel_of("send");
+    drag(f.sheet(), at, at + QPoint(200, 150), 10);
+    const model::Model dragged = f.model();
+
+    QAction* arrange = f.editor()->action(QStringLiteral("process.arrange"));
+    REQUIRE(arrange != nullptr);
+    arrange->trigger();
+    const process::FsmDef def = f.stored();
+    for (const process::StateDef& s : def.states) CHECK(s.has_position);
+    CHECK(f.diagram()->layout().placed == def.states.size());
+    CHECK(f.editor()->status().contains(QStringLiteral("arranged")));
+    CHECK(f.editor()->status().contains(QStringLiteral("Undo")));
+
+    REQUIRE(f.host().undo());
+    CHECK(f.model() == dragged);
+    arrange->trigger();
+    arrange->trigger();
+    CHECK(f.editor()->status().contains(QStringLiteral("already")));
 }
