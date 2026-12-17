@@ -76,14 +76,22 @@ FormatDef mac_request_def() {
     return d;
 }
 
+// Five attributes, as in ip/ip_mac_req.ic.m. `hsrp_info` is the file's one structure attribute,
+// carried as an opaque handle rather than a pointer value (sim/CONTRACT.md). This module left it
+// out until 2026-12-17; `arp` writes it (arp/src/ip_arp_v4.cpp), and this module is the lower layer
+// and so registers first in an ordinary node, which made that write refused and the error
+// discarded. The declaration must stay identical to `arp`'s; `netlab_format_agreement_tests` is
+// the gate. The plain integers carry no declared width, for the reason section 24 of
+// sim/docs/validation.md measured.
 FormatDef ip_mac_req_def() {
     FormatDef d;
     d.name = std::string(fmt_name::kIpMacReq);
     d.fields = {
-        FieldDef::int_("dest_addr", 64),
-        FieldDef::int_("protocol_type", 32),
-        FieldDef::int_("vlan_id", 32),
-        FieldDef::int_("src_mac_addr", 64),
+        FieldDef::int_("dest_addr", 0),
+        FieldDef::int_("protocol_type", 0),
+        FieldDef::int_("vlan_id", 0),
+        FieldDef::int_("src_mac_addr", 0),
+        FieldDef::uint_("hsrp_info", 64),
     };
     return d;
 }

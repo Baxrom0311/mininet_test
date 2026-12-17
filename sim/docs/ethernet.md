@@ -1499,3 +1499,33 @@ This case met that shape immediately and it is a fidelity result rather than a n
 `seg.s0.mac.Ethcoax.Traffic Received (bits/sec)` has an **empty** summary row, because s0 receives
 from nobody - exactly the asymmetry the case was built around. The statistic the case compares is
 s1's, which does receive.
+
+## 8. The ICI this module shares with `arp` (fixed 2026-12-17)
+
+`ip_mac_req` is declared by this module and by `arp`. `ip/ip_mac_req.ic.m` declares five
+attributes — `dest_addr`, `protocol_type`, `vlan_id`, `src_mac_addr` and the structure `hsrp_info`
+— and this module declared only the first four. A format is found by name, so the module that
+registers second loses every write to an attribute the registered definition does not have, and
+`set_*` returns an error its call site discards.
+
+This module is the lower layer, so it registers first in an ordinary node. That made the loss the
+usual case rather than the rare one: `arp/src/ip_arp_v4.cpp` writes `hsrp_info` on every
+`ip_mac_req` it builds, and the write was refused. Measured on the development build (`bmerged`,
+Debug, ASan/UBSan) with the exact write that file makes:
+
+```
+before, ethernet first: fields=4  hsrp_info declared=NO   set_uint -> REFUSED
+before, arp      first: fields=5  hsrp_info declared=yes  set_uint -> ok
+after,  either:         fields=5  hsrp_info declared=yes  set_uint -> ok
+```
+
+The attribute is now declared here too, as the same opaque handle `arp` uses — a handle into the
+owning module's pool, never a pointer value (`sim/CONTRACT.md`). The four plain integers of both
+declarations are now width-free, which is what the reference's file says and what section 24 of
+`sim/docs/validation.md` measured the cost of getting wrong; no loss was measured from the widths
+on this particular format.
+
+`netlab_format_agreement_tests` holds it: a case asserts, in both registration orders, that the
+format has five attributes with `hsrp_info` last and unsigned, that the four integers are
+width-free, and that `arp`'s write round-trips. Checked by removing the attribute again — the
+census case and the new case both failed.

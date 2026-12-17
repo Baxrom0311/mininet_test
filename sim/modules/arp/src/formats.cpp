@@ -36,13 +36,19 @@ void register_arp_formats(packet::FormatRegistry& reg) {
                                       FieldDef::int_(fld::dest_hw_addr, 48),
                                       FieldDef::uint_(fld::dest_protocol_addr, 32),
                                   }});
-    // ip_mac_req: ARP -> MAC. `hsrp_info` is an opaque handle (a pointer in the real model).
+    // ip_mac_req: ARP -> MAC. Five attributes, as in ip/ip_mac_req.ic.m; `hsrp_info` is the file's
+    // one structure attribute, carried here as an opaque handle rather than a pointer value
+    // (sim/CONTRACT.md). `ethernet` declares the same name and must declare it identically;
+    // `netlab_format_agreement_tests` is the gate. The four plain integers carry no declared
+    // width, like the attributes of every other ICI of the reference: an ICI is never transmitted,
+    // so a width describes nothing and only adds a range check that can refuse a legitimate value
+    // (sim/docs/validation.md section 24).
     add_if_missing(reg, FormatDef{kIciIpMacReq,
                                   {
-                                      FieldDef::int_(ici_attr::dest_addr, 64),
-                                      FieldDef::int_(ici_attr::protocol_type, 32),
-                                      FieldDef::int_(ici_attr::vlan_id, 32),
-                                      FieldDef::int_(ici_attr::src_mac_addr, 64),
+                                      FieldDef::int_(ici_attr::dest_addr, 0),
+                                      FieldDef::int_(ici_attr::protocol_type, 0),
+                                      FieldDef::int_(ici_attr::vlan_id, 0),
+                                      FieldDef::int_(ici_attr::src_mac_addr, 0),
                                       FieldDef::uint_(ici_attr::hsrp_info, 64),
                                   }});
     // ip_arp_req_v4: IP -> ARP.
