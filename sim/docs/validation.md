@@ -4038,3 +4038,69 @@ decomposition of it. Collapsing them is a design change, not a declaration chang
 across five files of `arp`, which would need a handle into an address pool. This is the last of the
 four encapsulation/resolution ICIs and the real content of "`arp` cannot yet run next to the real
 `ip`". The remaining three pins are the TPAL trio, `udp` versus `apps`.
+
+## 26. The TPAL trio, and an attribute that was never the reference's (measured 2026-12-17)
+
+**The claim.** `udp` and `apps` both declare `tpal_req`, `tpal_ind` and `tpal_serv_reg`. Section 23
+recorded the disagreement as "`udp` declares the reference's list, `RSVP Parameters` and
+`Want Indication` included; `apps` declares neither". Half of that was wrong, and the other half
+understated what it cost.
+
+**What the files say.** `strings -n 1` over `tpal/tpal_req.ic.m`, `tpal/tpal_ind.ic.m` and
+`tpal/tpal_serv_reg.ic.m`:
+
+| file | attributes | note |
+|---|---|---|
+| `tpal_req.ic.m` | 14 | `RSVP Parameters` thirteenth; **no `Want Indication`** |
+| `tpal_ind.ic.m` | 8 | the names and order both modules already had |
+| `tpal_serv_reg.ic.m` | 5 | `Protocol` **first**, then `Service Name`, `Port`, `Popularity`, `Server Type` |
+
+**`Want Indication` is not the reference's.** `grep -ril 'want.indication'` over the whole
+installation finds nothing, and the only "want" anywhere under `tpal/` is an English word in a
+comment of `tpal_api.ex.c`. It is `udp`'s own attribute, and `udp/src/formats.cpp` has always said
+so in a comment ("Our own field, not one of the reference's fourteen"); the summary row in section 23
+and in `sim/docs/udp.md` conflated it with `RSVP Parameters`, which *is* the reference's. The code
+was right and the record was not — the fifth time in three waves that a recorded item has been
+mis-stated about its own defect.
+
+**What it cost: a changed decision, not a lost value.** This is the first of the five where the
+consequence was not a dropped field. `udp/src/api.cpp` writes `Want Indication` as 0 for an
+application that asked *not* to be told when its session opens. `udp/src/tpal_intf_udp.cpp` reads
+the attribute with a default of **1**. With `apps` registered first the attribute did not exist, so
+the write was refused, the read fell back to the default, and the application's "no" silently became
+a "yes". Measured on the development build (`bmerged`, Debug, ASan/UBSan):
+
+```
+before, apps first: fields=13  RSVP Parameters=NO   Want Indication=NO   set_int(0) -> REFUSED  transport sees want_indication=1
+before, udp  first: fields=15  RSVP Parameters=yes  Want Indication=yes  set_int(0) -> ok       transport sees want_indication=0
+after,  either:     fields=15  RSVP Parameters=yes  Want Indication=yes  set_int(0) -> ok       transport sees want_indication=0
+```
+
+`RSVP Parameters` is written only as nil, and only by `udp`, so losing it cost nothing at run time —
+but it is the reference's attribute and `apps` lacking it was still a gap.
+
+**One thing that looked like the section 24 defect and was not.** `tpal_ind`'s
+`interface received` was declared at 32 bits by both modules and carries an IPv4 address, which is
+exactly the shape that dropped addresses in `ip_encap_ind_v4`. It never lost one:
+`InetAddress::to_ipv4_int()` returns `std::int32_t` and `rcvd_iface_v4_` is an `std::int32_t`, so
+every write was already sign-correct and in range. `udp` carries IPv4 as a signed `int32` throughout;
+`ip/src/forwarding.cpp` used `Ipv4Address::value()`, a `uint32`, which is why one lost addresses and
+the other did not. The attribute is width-free now for the rule, not for a bug.
+
+**What was fixed.** `apps` declares all three exactly as `udp` does: the reference's names, kinds and
+order, `RSVP Parameters` present, `Protocol` first in `tpal_serv_reg`, `Want Indication` appended to
+the request as `udp`'s documented addition, and every integer attribute width-free.
+**1 disagreement remains and 20 agree** — `known_to_disagree` is gone from `udp/src/formats.cpp`
+altogether, because there is no exception left to list, and every format that module declares now
+goes through `add_shared`.
+
+**What holds it.** A fifth case in `netlab_format_agreement_tests` asserts, in both registration
+orders, the three field counts (15, 8 and 5), the positions of `RSVP Parameters`,
+`Application Type`, `Want Indication`, `interface received`, `Protocol` and `Server Type`, and that
+a written 0 for `Want Indication` reads back as 0. **110 assertions in 5 test cases.** Checked by
+removing `Want Indication` from `apps` again: the census case failed and named `tpal_req`, the new
+case failed, and `udp::formats::register_all` returned the conflict instead of yielding.
+
+**What is left.** `ip_arp_req_v4`, the one remaining pin, where `ip` is the faithful one and `arp`'s
+three flat address attributes are a decomposition of the reference's single `structure`. That is a
+design change, not a declaration change — see `sim/docs/arp.md`.

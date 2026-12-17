@@ -206,13 +206,44 @@ discards, and the reader reads a field that was never set. Nothing distinguishes
 way from one never written. The test pins the list by name so that it can only shrink.
 
 This module's declarations of all four encapsulation ICIs are the reference's in names, kinds and
-field order. Three TPAL ICIs are declared differently by `apps`:
+field order, and so are the three TPAL ICIs. **Nothing is left on this list.** The TPAL trio was the
+last of it; what follows is what it was and how it was settled.
 
-| format | this module declares | `apps` declares |
+### The three TPAL ICIs, fixed 2026-12-17
+
+Read off `tpal/tpal_req.ic.m` (fourteen attributes), `tpal/tpal_ind.ic.m` (eight) and
+`tpal/tpal_serv_reg.ic.m` (five). What `apps` declared, and why each mattered:
+
+| format | what `apps` declared | what the files say |
 |---|---|---|
-| `tpal_req` | the reference's list, `RSVP Parameters` and `Want Indication` included | neither of those two fields; 32-bit widths where the reference's are unrestricted |
-| `tpal_ind` | the reference's widths | 32-bit widths |
-| `tpal_serv_reg` | `Protocol` first, as in the reference | `Protocol` last |
+| `tpal_req` | thirteen attributes: no `RSVP Parameters`, no `Want Indication`, 32/64-bit widths | fourteen attributes, `RSVP Parameters` thirteenth; `Want Indication` is not one of them |
+| `tpal_ind` | the right eight names in the right order, 32/64-bit widths | eight attributes, no declared widths |
+| `tpal_serv_reg` | `Protocol` **last** | `Protocol` **first** |
+
+**A correction to this document's own record.** The table above used to say that this module
+declares "the reference's list, `RSVP Parameters` and `Want Indication` included". `Want Indication`
+is **not** the reference's: `grep -ril 'want.indication'` over the whole installation finds nothing,
+and the only "want" under `tpal/` is an English word in a comment of `tpal_api.ex.c`. It is this
+module's own attribute, which `src/formats.cpp` has always said in a comment — the summary row
+conflated the two. The reference passes the same thing as a C argument of its open_process function
+instead.
+
+**It was not a lost field but a changed decision.** `src/api.cpp` writes `Want Indication` as 0 for
+an application that asked *not* to be told when its session opens, and `src/tpal_intf_udp.cpp` reads
+the attribute with a default of **1**. With `apps` registered first the attribute did not exist, so
+the write was refused, the read fell back to the default, and the application's "no" became a "yes".
+Measured on the development build (`bmerged`, Debug, ASan/UBSan):
+
+```
+before, apps first: fields=13  RSVP Parameters=NO   Want Indication=NO   set_int(0) -> REFUSED  transport sees want_indication=1
+before, udp  first: fields=15  RSVP Parameters=yes  Want Indication=yes  set_int(0) -> ok       transport sees want_indication=0
+after,  either:     fields=15  RSVP Parameters=yes  Want Indication=yes  set_int(0) -> ok       transport sees want_indication=0
+```
+
+`RSVP Parameters` is written only as nil, by this module alone, so losing it cost nothing at run
+time — but it is the reference's attribute and `apps` lacking it was still a gap. `apps` now declares
+all three exactly as this file does, with width-free integer attributes for the reason section 24 of
+`sim/docs/validation.md` measured, and `Protocol` first in `tpal_serv_reg`.
 
 `inet_encap_req` and `inet_encap_ind` were in this list until 2026-12-17, when `tcp` adopted this
 module's (the reference's) declaration of them; see sim/docs/tcp.md. `ip_encap_req_v4` and
@@ -223,9 +254,9 @@ module's indications lost both addresses for anything from 128.0.0.0 up (sim/doc
 sim/docs/validation.md section 24). This module also declares the request's `DF` attribute, which
 is `ip`'s addition rather than the reference's, so that the two declarations agree.
 
-All four are now registered through `FormatRegistry::add_shared`, which refuses a disagreeing
-declaration outright. The three TPAL ICIs still use the old silent yield, listed by name in
-`known_to_disagree` in `src/formats.cpp` so that the exception is visible rather than blanket.
+Every format this module declares now goes through `FormatRegistry::add_shared`, which refuses a
+disagreeing declaration outright. `known_to_disagree` is gone from `src/formats.cpp`: there is no
+exception left to list.
 
 `register_all` returns a status, and a failure means two modules of one node declare an ICI name
 differently. Three callers outside the tests take it: `udp/src/tpal_globals.cpp` propagates it,

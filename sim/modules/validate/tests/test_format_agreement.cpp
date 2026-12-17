@@ -119,12 +119,6 @@ const std::set<std::string>& known_disagreements() {
         // single 64-bit `next_addr`. This is why the arp module cannot yet run next to the real
         // ip module (sim/docs/arp.md).
         "ip_arp_req_v4",
-        // `udp` declares the reference's widths and, for `tpal_req`, `RSVP Parameters` and
-        // `Want Indication`; `apps` declares neither, and orders `tpal_serv_reg` differently
-        // (sim/docs/udp.md).
-        "tpal_ind",
-        "tpal_req",
-        "tpal_serv_reg",
     };
     return s;
 }
@@ -273,5 +267,50 @@ TEST_CASE("ip_mac_req carries hsrp_info whichever of arp and ethernet registers 
         packet::Ici ici{f};
         REQUIRE(ici.rec_mut().set_uint("hsrp_info", 0u).has_value());   // arp/src/ip_arp_v4.cpp
         CHECK(ici.get_uint("hsrp_info") == 0u);
+    }
+}
+
+TEST_CASE("the three TPAL ICIs are the reference's, whichever of udp and apps registers first",
+          "[formats]") {
+    // Read off tpal/tpal_req.ic.m (fourteen attributes), tpal/tpal_ind.ic.m (eight) and
+    // tpal/tpal_serv_reg.ic.m (five, `Protocol` FIRST). `udp` appends one attribute of its own to
+    // the request, `Want Indication`, which is attested nowhere in the installation; `apps`
+    // declared neither that nor the reference's `RSVP Parameters` until 2026-12-17.
+    for (const bool apps_first : {true, false}) {
+        packet::FormatRegistry reg;
+        if (apps_first) {
+            apps::tpal::register_formats(reg);
+            REQUIRE(udp::formats::register_all(reg).has_value());
+        } else {
+            REQUIRE(udp::formats::register_all(reg).has_value());
+            apps::tpal::register_formats(reg);
+        }
+
+        auto req = reg.find("tpal_req");
+        REQUIRE(req);
+        REQUIRE(req->fields().size() == 15);  // the reference's 14, plus `Want Indication`
+        CHECK(req->fields()[12].name == "RSVP Parameters");
+        CHECK(req->fields()[13].name == "Application Type");
+        CHECK(req->fields()[14].name == "Want Indication");
+
+        auto ind = reg.find("tpal_ind");
+        REQUIRE(ind);
+        REQUIRE(ind->fields().size() == 8);
+        CHECK(ind->fields()[7].name == "interface received");
+
+        auto serv = reg.find("tpal_serv_reg");
+        REQUIRE(serv);
+        REQUIRE(serv->fields().size() == 5);
+        CHECK(serv->fields()[0].name == "Protocol");   // first in the file, not last
+        CHECK(serv->fields()[4].name == "Server Type");
+
+        // The decision the missing attribute changed, not merely a lost value: udp/src/api.cpp
+        // writes 0 for an application that asked not to be told when its session opens, and
+        // udp/src/tpal_intf_udp.cpp reads the attribute with a default of 1. With the attribute
+        // absent the write was refused and the "no" became a "yes".
+        packet::Ici ici{req};
+        REQUIRE(ici.rec_mut().set_int("Want Indication", 0).has_value());
+        REQUIRE(ici.get_int("Want Indication").has_value());
+        CHECK(*ici.get_int("Want Indication") == 0);
     }
 }
