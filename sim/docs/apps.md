@@ -1,5 +1,10 @@
 # `apps` — application layer and traffic generators
 
+> **Known disagreements with the reference live in [`reference-findings.md`](reference-findings.md).**
+> That register is the list this document defers to: an entry there is open until a pull request
+> closes it, and a machine-checked test keeps the declared count honest. Anything this document
+> says that the register contradicts, the register wins.
+
 Library `netlab_apps`, namespace `netlab::apps`. Everything here is a **process model on
 `netlab::process`** (FSM table + bound executives + the `op_*` KP layer), as an OPNET model is;
 nothing talks to the kernel directly. The behaviour specification is

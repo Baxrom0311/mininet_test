@@ -1708,8 +1708,13 @@ constant (5); symbol `Single Object` = constant (1); row 0 always 1), `Location`
 `Back-End Custom Application`, `Object Group Name` (`Not Used`/`HTTP Object`)}, `Server Selection`
 {`Initial Repeat Probability` `[corrected]` (symbols None 0.0, Search 0.3, Browse 0.6, Research 0.9;
 the attribute's own default is the symbol `Browse`, i.e. 0.6), `Pages Per Server` (exponential (10))}, RSVP, ToS. Symbols: Light Browsing = 1.1, exponential (720), page rows
-[constant (500)/constant (1)], [Small Image/constant (1)]; Heavy Browsing = 1.1, exponential (60),
-[constant (1000)/constant (1)]; Searching = exponential (10), [constant (1000)/1], [constant (1000)/
+[constant (500)/constant (1)], [Small Image/**constant (5)** `[corrected 2026-12-18, finding P1:
+this said constant (1). The symbol's row 1 overrides Object Size ONLY, so Number of Objects keeps
+the attribute default constant (5) -- application_config.pr.m:@66486 and @78623]`]; Heavy
+Browsing = 1.1, exponential (60), [constant (1000)/constant (1)]; Searching = exponential (10),
+[constant (1000)/1], [**Medium Image** `[corrected 2026-12-18, finding P3: this said constant
+(1000). Row 1 overrides Number of Objects ONLY, so Object Size keeps the default symbol Medium
+Image = uniform_int (500, 2000) -- application_config.pr.m:@67807 and @78119]`/
 constant (2)], repeat Search, pages exponential (2); Image Browsing = exponential (10), [constant
 (1000)/1], [Large Image/constant (7)], repeat Research, pages exponential (20).
 
