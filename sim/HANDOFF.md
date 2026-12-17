@@ -73,9 +73,11 @@ apps, cli, validate (wave 3), rtesupport, rip, ospf, bgp, eigrp, isis, mpls, mul
 atm, framerelay, wireless (wave 5), plus the first two layers of the interface in sim/ui (wave
 6a): sim/ui/core, which holds the editing rules and is Qt-free, and sim/ui/app/frame, the Qt 6
 window, plus its first two editors (wave 6b): sim/ui/app/canvas, the project canvas, and
-sim/ui/app/run, the run dialog and the results viewer. 261 173 lines of C++ and headers in 977
-files, 2918 test cases, 36 ctest suites, 46 documents in sim/docs.
-All 36 suites pass under GCC 15 + ASan/UBSan on the merged trunk (1046 s), the four interface
+sim/ui/app/run, the run dialog and the results viewer, plus the two model editors (wave 6c):
+sim/ui/app/node and sim/ui/app/process. 290 625 lines of C++ and headers in 1051 files, 3296 test
+cases, 39 ctest suites, 50 documents in sim/docs (recounted 2026-12-17; the figures this paragraph
+carried before were measured on 2026-12-12 and were stale by about 30 000 lines).
+All 39 suites pass under GCC 15 + ASan/UBSan on the merged trunk (1053 s as of 2026-12-17), the interface
 suites included: every one of them runs headless with QT_QPA_PLATFORM=offscreen, so a machine with
 no display runs the whole tree. Configure with -DNETLAB_BUILD_UI=ON to get them; the default is
 OFF and then the configure never calls find_package(Qt6), so the simulator still builds on a
@@ -331,6 +333,72 @@ reader in the tree uses `sum` or `sum-per-time`, both invariant under all three)
 share is still the standing one: **read a capture as a series before reducing it.**
 ns-3 3.46 is installed on the server as a second, independent oracle; its probes also live
 outside the repo (GPL), only numbers come in.
+
+## Wave 6c (2026-12-17): authoring, and one defect the suite could not see
+
+What this wave set out to do was close the author's side of the reference's workflow: in OPNET a
+person sits down, makes a model, places its parts, writes the code inside a state, compiles it and
+is shown the error on the state it belongs to. None of that existed here. All four changes were
+built in parallel, each in its own worktree, and each was re-verified on the merged tree rather
+than only on its branch.
+
+**#105 - the code editor and where a compiler error lands.** One window per block, with its own
+File and Edit menus, a line-number gutter, lexer colouring and a caret-line status bar, several
+blocks open at once behind the diagram. The buffer has its own undo stack, so typing never reaches
+the document's: an FSM command carries the whole previous state table, 334 KiB at 200 states, so
+400 keystrokes on the document's stack would be 130 MB for one block. A test types ten characters
+with real key events and requires `Document::can_undo()` to still be false; one Apply later it is
+true, and one undo takes the whole block back. Open item 7 was decided: *all three* gestures commit
+- Apply, focus loss, closing - and a refused commit never completes the gesture that asked for it,
+so the buffer is never discarded in silence. A diagnostic is placed through the
+`#line 1 "<origin>/<owner>.<kind>"` tags `generate()` already emits, so nothing is recomputed: the
+quoted line *is* the author's line.
+
+**#106 - creating, deleting and renaming models.** Nine commands in `sim/ui/core`. Each `Add`
+checks only the name and hands the definition to the loader: `sim/modules/model` grew
+`validate_process_model`/`validate_node_model`/`validate_packet_format`, implemented by the very
+functions `model::validate` runs over a whole document, so there is no second copy of a rule to
+drift. Deleting a referenced definition is **refused, not cascaded** - a cascade could not leave a
+valid document in two of the three cases, a processor having to name a process model.
+
+The find: **a process model's name also sits inside its own state table.** A rename that left it
+behind produced a document that validates, saves and loads, and whose module finds no model at run
+time - and `model::validate` cannot catch it, a state table being an opaque `Value` tree to it.
+
+**#107 - module and state positions stored in the model.** `Module::{x,y,has_position}` (.nlm
+format minor 1) and `StateDef::{x,y,has_position}` (fsm_version 3), moved by `MoveModule`/
+`MoveState`, one undo entry per drag. The computed layouts are kept as the *starting* arrangement,
+not a fallback, so there is never a model being drawn whose geometry is unknown. Open item 6 was
+decided: the layout unit and the object's centre, clamped on write and only guarded on read
+(clamping on read would change the bytes of a document nobody touched), optional per object so a
+module added to an arranged 64-port switch is placed by the engine while its 192 neighbours keep
+their places, and `Arrange automatically` kept because it is one undo entry that restores every
+previous position including which objects had none. Measured: that 193-module switch is over
+10 000 layout units wide under the band layout and under 1000 placed by hand.
+
+**#108 - one declaration per shared format.** This one was not planned; it came out of checking an
+open item. A format is found by name, several modules of one stack declare the same one, and each
+of them yielded to whatever was registered first *without looking at it*. Where two declarations
+disagreed the module that registered second wrote fields the registered format did not have,
+`set_*` returned an error the call site discarded, and the reader read a field that had never been
+set. A census of all of it: **21 names are declared by more than one module, 12 agreed and 9 did
+not.** The `inet_*` pair was fixed, because that one lost a destination address in *both*
+registration orders - which is the real reason BGP could not ride the real `ip` module, and not the
+reason `sim/docs/bgp.md` gave. `FormatRegistry::add_shared` now refuses a disagreeing declaration,
+and `netlab_format_agreement_tests` pins the remaining 7 by name, exactly in both directions.
+See sim/docs/validation.md section 23.
+
+Two things this wave is worth remembering for:
+
+- **The open item was wrong about its own defect.** `bgp.md` said "`tcp` writes a string,
+  `ip_encap` reads an integer". `ip_encap` had read either form all along; the fault was two
+  different field *lists* under one name. An open item is a hypothesis, and this is the second time
+  in two waves that reading the reference file settled one that a grep had mis-stated (the first
+  was `atm.md` item 35).
+- **A branch's own green suite is still not evidence, and this time it was the full suite that
+  mattered.** #108 passed every fast suite and broke three slow ones: the same stand-in for
+  `ip_encap` is copied in `tcp/tests`, `bgp/tests` and `validate/src`, all three read the address as
+  an integer, and all three broke at once. One relay pattern, three copies.
 
 ## Next steps
 1. ~~**The loaded coax operating point.**~~ **DONE 2026-12-10, it disagreed, and the disagreement
