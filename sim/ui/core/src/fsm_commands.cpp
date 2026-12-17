@@ -391,4 +391,126 @@ EditError ReorderTransition::edit(process::FsmDef& def) {
     return EditError::Ok;
 }
 
+// --- the author's own code ---------------------------------------------------------------
+
+SetStateCode::SetStateCode(std::string process_model, std::string state, CodeBlock block,
+                           std::string code)
+    : FsmCommand(std::move(process_model)),
+      state_(std::move(state)),
+      block_(block),
+      code_(std::move(code)) {}
+
+std::string SetStateCode::describe() const {
+    return "edit the " + std::string(to_string(block_)) + " block of state " + state_;
+}
+
+EditError SetStateCode::edit(process::FsmDef& def) {
+    if (!is_state_block(block_)) return EditError::KindInvalid;
+    auto it = std::find_if(def.states.begin(), def.states.end(),
+                           [&](const process::StateDef& s) { return s.name == state_; });
+    if (it == def.states.end()) return EditError::NoSuchObject;
+    std::string& target = block_ == CodeBlock::StateEnter ? it->enter_code : it->exit_code;
+    if (target == code_) return EditError::NothingToDo;
+    target = code_;
+    return EditError::Ok;
+}
+
+SetTransitionCode::SetTransitionCode(std::string process_model, std::size_t index, CodeBlock block,
+                                     std::string code)
+    : FsmCommand(std::move(process_model)), index_(index), block_(block), code_(std::move(code)) {}
+
+std::string SetTransitionCode::describe() const {
+    return "edit the " + std::string(to_string(block_)) + " block of transition " +
+           std::to_string(index_ + 1);
+}
+
+EditError SetTransitionCode::edit(process::FsmDef& def) {
+    if (!is_transition_block(block_)) return EditError::KindInvalid;
+    if (index_ >= def.transitions.size()) return EditError::IndexOutOfRange;
+    process::TransitionDef& t = def.transitions[index_];
+    std::string& target =
+        block_ == CodeBlock::TransitionCondition ? t.condition_code : t.executive_code;
+    if (target == code_) return EditError::NothingToDo;
+    target = code_;
+    return EditError::Ok;
+}
+
+SetModelBlock::SetModelBlock(std::string process_model, CodeBlock block, std::string code)
+    : FsmCommand(std::move(process_model)), block_(block), code_(std::move(code)) {}
+
+std::string SetModelBlock::describe() const {
+    return "edit the " + std::string(to_string(block_)) + " block";
+}
+
+namespace {
+
+// The lines of `text`, with the ones holding nothing but whitespace dropped. See the header for
+// why an empty declaration is not something an author can mean.
+std::vector<std::string> declaration_lines(const std::string& text) {
+    std::vector<std::string> out;
+    std::size_t at = 0;
+    while (at <= text.size()) {
+        const std::size_t nl = text.find('\n', at);
+        const std::size_t end = nl == std::string::npos ? text.size() : nl;
+        std::string line = text.substr(at, end - at);
+        const bool blank = line.find_first_not_of(" \t\r") == std::string::npos;
+        if (!blank) out.push_back(std::move(line));
+        if (nl == std::string::npos) break;
+        at = nl + 1;
+    }
+    return out;
+}
+
+std::string join_lines(const std::vector<std::string>& lines) {
+    std::string out;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (i != 0) out += '\n';
+        out += lines[i];
+    }
+    return out;
+}
+
+}  // namespace
+
+std::string SetModelBlock::normalised(CodeBlock block, const std::string& code) {
+    if (block != CodeBlock::StateVars && block != CodeBlock::TempVars) return code;
+    return join_lines(declaration_lines(code));
+}
+
+EditError SetModelBlock::edit(process::FsmDef& def) {
+    switch (block_) {
+        case CodeBlock::Header:
+            if (def.header_block == code_) return EditError::NothingToDo;
+            def.header_block = code_;
+            return EditError::Ok;
+        case CodeBlock::Function:
+            if (def.function_block == code_) return EditError::NothingToDo;
+            def.function_block = code_;
+            return EditError::Ok;
+        case CodeBlock::Diagnostic:
+            if (def.diagnostic_block == code_) return EditError::NothingToDo;
+            def.diagnostic_block = code_;
+            return EditError::Ok;
+        case CodeBlock::Termination:
+            if (def.termination_block == code_) return EditError::NothingToDo;
+            def.termination_block = code_;
+            return EditError::Ok;
+        case CodeBlock::StateVars:
+        case CodeBlock::TempVars: {
+            std::vector<std::string>& target =
+                block_ == CodeBlock::StateVars ? def.state_vars : def.temp_vars;
+            std::vector<std::string> lines = declaration_lines(code_);
+            if (target == lines) return EditError::NothingToDo;
+            target = std::move(lines);
+            return EditError::Ok;
+        }
+        case CodeBlock::StateEnter:
+        case CodeBlock::StateExit:
+        case CodeBlock::TransitionCondition:
+        case CodeBlock::TransitionExecutive:
+            break;
+    }
+    return EditError::KindInvalid;
+}
+
 }  // namespace netlab::ui

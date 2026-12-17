@@ -15,7 +15,9 @@
 #include <QSplitter>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -76,6 +78,37 @@ ProcessEditor::ProcessEditor(DocumentHost& host, QWidget* parent) : Editor(host,
                QKeySequence(), &ProcessEditor::on_move_later);
     add_action(QStringLiteral("Arrange automatically"), QStringLiteral("process.arrange"),
                QKeySequence(), &ProcessEditor::on_arrange);
+    // THE CODE BLOCKS, one action each, which is what the reference's own `Code Blocks` menu
+    // carries. Four of them belong to what is selected on the diagram and six to the model.
+    add_action(QStringLiteral("Edit the enter block..."), QStringLiteral("process.code_enter"),
+               QKeySequence(Qt::Key_F2), [this] { open_code_window(CodeBlock::StateEnter); });
+    add_action(QStringLiteral("Edit the exit block..."), QStringLiteral("process.code_exit"),
+               QKeySequence(), [this] { open_code_window(CodeBlock::StateExit); });
+    add_action(QStringLiteral("Edit the condition block..."),
+               QStringLiteral("process.code_condition"), QKeySequence(),
+               [this] { open_code_window(CodeBlock::TransitionCondition); });
+    add_action(QStringLiteral("Edit the executive block..."),
+               QStringLiteral("process.code_executive"), QKeySequence(),
+               [this] { open_code_window(CodeBlock::TransitionExecutive); });
+    add_action(QStringLiteral("Header block..."), QStringLiteral("process.code_header"),
+               QKeySequence(), [this] { open_code_window(CodeBlock::Header); });
+    add_action(QStringLiteral("State variables..."), QStringLiteral("process.code_state_vars"),
+               QKeySequence(), [this] { open_code_window(CodeBlock::StateVars); });
+    add_action(QStringLiteral("Temporary variables..."), QStringLiteral("process.code_temp_vars"),
+               QKeySequence(), [this] { open_code_window(CodeBlock::TempVars); });
+    add_action(QStringLiteral("Function block..."), QStringLiteral("process.code_function"),
+               QKeySequence(), [this] { open_code_window(CodeBlock::Function); });
+    add_action(QStringLiteral("Diagnostic block..."), QStringLiteral("process.code_diagnostic"),
+               QKeySequence(), [this] { open_code_window(CodeBlock::Diagnostic); });
+    add_action(QStringLiteral("Termination block..."), QStringLiteral("process.code_termination"),
+               QKeySequence(), [this] { open_code_window(CodeBlock::Termination); });
+    // COMPILING IS A FIRST-CLASS ACTION, not a side effect of running: the reference carries a
+    // `Compile` menu of its own beside `FSM` and `Code Blocks`, and the measurement in section 4b
+    // of the authoring design is why - a compile is 1.2 to 1.5 s cold and under a millisecond
+    // from the cache, so it is worth doing before it is needed.
+    add_action(QStringLiteral("Compile"), QStringLiteral("process.compile"),
+               QKeySequence(Qt::Key_F7), [this] { compile_now(); });
+
     add_action(QStringLiteral("Zoom in"), QStringLiteral("process.zoom_in"), QKeySequence(),
                [this] { diagram_->zoom_in(); });
     add_action(QStringLiteral("Zoom out"), QStringLiteral("process.zoom_out"), QKeySequence(),
@@ -272,6 +305,13 @@ void ProcessEditor::rebuild(bool reloaded) {
         panel_fingerprint_.clear();
         panel_transition_ = 0;
         diagram_->clear_selection();
+        // Every open code window belongs to a document that is gone. They are DETACHED rather
+        // than closed: closing one would throw away whatever the author had typed in it, and
+        // leaving one live would let that text be committed into a different document that
+        // happens to use the same state name. See `CodeWindow::set_detached`.
+        for (CodeWindow* window : windows_) window->set_detached(true);
+        diagnostics_ = DiagnosticSet{};
+        diagnostics_pm_.clear();
     }
 
     // The process model is held by NAME and looked up again: another view can delete one, and an
@@ -335,6 +375,8 @@ void ProcessEditor::rebuild(bool reloaded) {
     refresh_panels();
     refresh_warnings();
     refresh_actions();
+    refresh_code_windows();
+    spread_diagnostics();
     loading_ = was_loading;
 }
 
@@ -583,6 +625,278 @@ void ProcessEditor::refresh_actions() {
     action(QStringLiteral("process.initial"))->setEnabled(state && initial_->isEnabled());
     action(QStringLiteral("process.earlier"))->setEnabled(transition && earlier_->isEnabled());
     action(QStringLiteral("process.later"))->setEnabled(transition && later_->isEnabled());
+    action(QStringLiteral("process.code_enter"))->setEnabled(state);
+    action(QStringLiteral("process.code_exit"))->setEnabled(state);
+    action(QStringLiteral("process.code_condition"))->setEnabled(transition);
+    action(QStringLiteral("process.code_executive"))->setEnabled(transition);
+    for (const QString& name :
+         {QStringLiteral("process.code_header"), QStringLiteral("process.code_state_vars"),
+          QStringLiteral("process.code_temp_vars"), QStringLiteral("process.code_function"),
+          QStringLiteral("process.code_diagnostic"), QStringLiteral("process.code_termination"),
+          QStringLiteral("process.compile")}) {
+        action(name)->setEnabled(have);
+    }
+}
+
+
+// --- the author's code, in windows of its own (section 3.6 of model-authoring.md) -----------
+
+std::optional<CodeBlockRef> ProcessEditor::ref_for(CodeBlock block) const {
+    if (current() == nullptr || !banner_->text().isEmpty()) return std::nullopt;
+    CodeBlockRef ref;
+    ref.process_model = pm_;
+    ref.block = block;
+    if (ui::is_state_block(block)) {
+        const DiagramSelection sel = diagram_->selection();
+        if (sel.kind != DiagramSelection::Kind::State) return std::nullopt;
+        ref.state = sel.state;
+        return ref;
+    }
+    if (ui::is_transition_block(block)) {
+        const DiagramSelection sel = diagram_->selection();
+        if (sel.kind != DiagramSelection::Kind::Transition) return std::nullopt;
+        const process::FsmDef& def = diagram_->machine();
+        if (sel.transition >= def.transitions.size()) return std::nullopt;
+        ref.transition = sel.transition;
+        ref.fingerprint = ui::transition_fingerprint(def.transitions[sel.transition]);
+        return ref;
+    }
+    return ref;
+}
+
+CodeWindow* ProcessEditor::code_window(const CodeBlockRef& ref) const {
+    for (CodeWindow* w : windows_) {
+        if (w->ref().same_block(ref)) return w;
+    }
+    return nullptr;
+}
+
+void ProcessEditor::open_code_window(CodeBlock block) {
+    commit_focused_field();  // and THEN read the selection: a commit can move it
+    const std::optional<CodeBlockRef> ref = ref_for(block);
+    if (!ref.has_value()) {
+        say(QStringLiteral("select a state or a transition first, or this model's state table "
+                           "cannot be read"));
+        return;
+    }
+    const auto text = ui::read_code_block(model(), *ref);
+    if (!text.has_value()) {
+        say(QStringLiteral("not opened: ") + label_of(text.error().message));
+        return;
+    }
+
+    // ALREADY OPEN: the same window, raised, not a second one. Several blocks can be open at
+    // once - that is the point of a window per block - but two windows on ONE block would be two
+    // undo stacks over one piece of text, and whichever committed last would silently win.
+    if (CodeWindow* existing = code_window(*ref); existing != nullptr) {
+        existing->set_fingerprint(ref->fingerprint);
+        if (!existing->dirty()) existing->show_text(QString::fromStdString(*text));
+        existing->show();
+        existing->raise();
+        existing->activateWindow();
+        say(QStringLiteral("already open: ") + label_of(ui::code_block_title(*ref)));
+        return;
+    }
+
+    auto* window = new CodeWindow(*ref, this);
+    connect(window, &CodeWindow::commit_requested, this, &ProcessEditor::on_commit_requested);
+    connect(window, &CodeWindow::closed, this, &ProcessEditor::on_code_window_closed);
+    window->show_text(QString::fromStdString(*text));
+    windows_.append(window);
+    window->show();
+    window->raise();
+    window->activateWindow();
+    spread_diagnostics();
+    say(QStringLiteral("editing ") + label_of(ui::code_block_title(*ref)));
+}
+
+void ProcessEditor::on_commit_requested(netlab::ui::CommitTrigger trigger) {
+    auto* window = qobject_cast<CodeWindow*>(sender());
+    if (window == nullptr) return;
+    // A commit that arrives while the panels are being refilled is a commit nobody asked for:
+    // the same rule every field in this editor obeys, and the reason nothing is ever submitted
+    // from `document_changed`.
+    if (loading_) {
+        window->set_commit_accepted(false);
+        return;
+    }
+
+    if (window->detached()) return;  // the window has already said why
+    const std::string text = window->text().toStdString();
+    auto command = ui::commit_code_block(model(), window->ref(), text);
+    if (!command.has_value()) {
+        // COMMITTING INTO A HOLE. The state this window is open on was deleted in the diagram
+        // behind it. The text is kept, the window stays open, and the reason names what went.
+        window->set_commit_accepted(false);
+        window->set_orphaned(true, label_of(command.error().message) +
+                                       QStringLiteral(" - this text has not been saved. Put the "
+                                                      "state back, or copy the text elsewhere."));
+        window->say(QStringLiteral("not applied: ") + label_of(command.error().message));
+        say(QStringLiteral("not applied: ") + label_of(command.error().message));
+        return;
+    }
+
+    const EditError e = submit(std::move(*command));
+    last_error_ = e;
+    if (e != EditError::Ok && e != EditError::NothingToDo) {
+        window->set_commit_accepted(false);
+        window->say(QStringLiteral("not applied: ") + QString::fromLatin1(ui::describe(e)));
+        say(QStringLiteral("not applied: ") + QString::fromLatin1(ui::describe(e)));
+        return;
+    }
+
+    window->set_commit_accepted(true);
+    window->set_orphaned(false, QString());
+    window->mark_committed();
+    // The two DECLARATION LIST blocks are stored as one entry per line, so what the document
+    // holds is the text with its blank lines dropped (`SetModelBlock`). The window then shows
+    // what the document holds, which is this interface's rule for every field - at the cost of
+    // the window's undo history for those two blocks, because `show_text` is a load and not an
+    // edit. Recorded in sim/docs/ui-process.md rather than hidden.
+    if (const auto stored = ui::read_code_block(model(), window->ref());
+        stored.has_value() && *stored != window->text().toStdString()) {
+        window->show_text(QString::fromStdString(*stored));
+    }
+    const QString what = label_of(ui::code_block_title(window->ref()));
+    if (e == EditError::Ok) {
+        window->say(QStringLiteral("applied to the model"));
+        say(QStringLiteral("edited ") + what + QStringLiteral(" (") +
+            QString::fromLatin1(to_string(trigger).data(),
+                                static_cast<int>(to_string(trigger).size())) +
+            QStringLiteral(")"));
+    } else {
+        window->say(QStringLiteral("nothing to apply: the model already holds this"));
+    }
+}
+
+void ProcessEditor::on_code_window_closed() {
+    auto* window = qobject_cast<CodeWindow*>(sender());
+    if (window == nullptr) return;
+    // Out of the list FIRST, so that nothing - including the `document_changed` the commit this
+    // close has just made is about to produce - can reach a window that is on its way out.
+    windows_.removeAll(window);
+    window->deleteLater();
+}
+
+void ProcessEditor::refresh_code_windows() {
+    for (CodeWindow* window : windows_) {
+        if (window->detached()) continue;  // its document is gone; it is read-only from here on
+        CodeBlockRef ref = window->ref();
+        // A TRANSITION WINDOW WHOSE ARROW IS STILL THERE IS REBOUND, NOT ORPHANED. Renaming the
+        // condition in the panel changes the fingerprint and leaves the arrow exactly where it
+        // was; orphaning the window over that would be the editor losing an author's work over a
+        // rename. Only for the model being shown, which is where this editor's own edits land.
+        if (ui::is_transition_block(ref.block) && ref.process_model == pm_) {
+            const process::FsmDef& def = diagram_->machine();
+            if (ref.transition < def.transitions.size()) {
+                const process::TransitionDef& t = def.transitions[ref.transition];
+                const std::string now = ui::transition_fingerprint(t);
+                if (now != ref.fingerprint &&
+                    ui::transition_arrow(t) == ui::arrow_of_fingerprint(ref.fingerprint)) {
+                    window->set_fingerprint(now);
+                    ref.fingerprint = now;
+                }
+            }
+        }
+
+        const auto text = ui::read_code_block(model(), ref);
+        if (!text.has_value()) {
+            window->set_orphaned(true,
+                                 label_of(text.error().message) +
+                                     QStringLiteral(" - this window still holds its text. Put it "
+                                                    "back, or copy the text elsewhere."));
+            continue;
+        }
+        window->set_orphaned(false, QString());
+        // A window holding something the document does not is NOT overwritten: the author is
+        // typing in it. That is the one place this editor departs from "the widget always shows
+        // what the document holds", and it is why the window has its own buffer at all.
+        if (window->dirty()) continue;
+        if (window->text().toStdString() != *text) {
+            window->show_text(QString::fromStdString(*text));
+        }
+    }
+}
+
+// --- compiling, and where a diagnostic lands (section 3.4) ----------------------------------
+
+void ProcessEditor::compile_now() {
+    commit_focused_field();
+    if (current() == nullptr || !banner_->text().isEmpty()) return;
+    // Everything typed and not yet applied goes in FIRST: compiling the document while a window
+    // holds the line the author is asking about would answer a question they did not ask.
+    for (CodeWindow* window : windows_) {
+        if (window->dirty()) window->request_commit(CommitTrigger::Apply);
+    }
+    if (current() == nullptr) return;  // a commit can change what is there
+
+    say(QStringLiteral("compiling ") + label_of(pm_) + QStringLiteral("..."));
+    ui::ModelCompileOptions options;
+    const ui::CompileReport report = ui::compile_model_code(model(), pm_, options);
+    diagnostics_ = report.diagnostics;
+    diagnostics_pm_ = pm_;
+    spread_diagnostics();
+
+    QString line = QString::fromStdString(report.headline);
+    if (!report.lint.empty()) {
+        line += QStringLiteral("; %1 determinism warning(s)").arg(report.lint.size());
+    }
+    say(line);
+}
+
+void ProcessEditor::spread_diagnostics() {
+    // A diagnostic belongs to the code that was compiled. Showing one against another process
+    // model's diagram, or against a machine that has been edited since, would be worse than
+    // showing none: it would mark a state whose code a compiler has never seen.
+    if (diagnostics_pm_ != pm_ || diagnostics_.empty()) {
+        diagram_->clear_diagnostics();
+    } else {
+        // Walked from the DIAGNOSTICS and not from the machine, which matters on a large one:
+        // asking `worst_for_state` per state is states times diagnostics, and both grow - 2000
+        // states against the 500 a compile may report is a million string comparisons on every
+        // edit after a compile. This way it is one pass over the transitions to index them by
+        // name and one lookup per diagnostic. A mark naming a state the machine no longer has
+        // costs nothing: the painter only ever asks about a state it is drawing.
+        std::map<std::string, bool, std::less<>> states;
+        std::map<std::size_t, bool> transitions;
+        const process::FsmDef& def = diagram_->machine();
+        std::map<std::string, std::size_t, std::less<>> by_name;
+        for (std::size_t i = 0; i < def.transitions.size(); ++i) {
+            if (!def.transitions[i].name.empty()) by_name.try_emplace(def.transitions[i].name, i);
+        }
+        for (const ui::CodeDiagnostic& d : diagnostics_.items()) {
+            if (!d.in_author_code) continue;
+            const bool error = d.severity >= ui::DiagSeverity::Error;
+            if (ui::is_state_block(d.block)) {
+                const auto [at, added] = states.try_emplace(d.owner, error);
+                if (!added) at->second = at->second || error;
+            } else if (ui::is_transition_block(d.block)) {
+                const auto found = by_name.find(d.owner);
+                if (found == by_name.end()) continue;
+                const auto [at, added] = transitions.try_emplace(found->second, error);
+                if (!added) at->second = at->second || error;
+            }
+        }
+        diagram_->set_diagnostics(std::move(states), std::move(transitions));
+    }
+
+    for (CodeWindow* window : windows_) {
+        const CodeBlockRef& ref = window->ref();
+        if (ref.process_model != diagnostics_pm_) {
+            window->set_diagnostics({});
+            continue;
+        }
+        std::string owner;
+        if (ui::is_state_block(ref.block)) {
+            owner = ref.state;
+        } else if (ui::is_transition_block(ref.block)) {
+            const process::FsmDef& def = diagram_->machine();
+            if (ref.process_model == pm_ && ref.transition < def.transitions.size()) {
+                owner = def.transitions[ref.transition].name;
+            }
+        }
+        window->set_diagnostics(diagnostics_.for_block(ref.block, owner));
+    }
 }
 
 // --- edits ---------------------------------------------------------------------------------

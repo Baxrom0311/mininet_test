@@ -9,11 +9,13 @@
 # does not find by itself. Leave them out and the link fails on `vtable for ...`.
 set(NETLAB_UI_PROCESS_HEADERS
   include/netlab/ui/process/code_edit.hpp
+  include/netlab/ui/process/code_window.hpp
   include/netlab/ui/process/fsm_diagram.hpp
   include/netlab/ui/process/process_editor.hpp)
 
 add_library(netlab_ui_process
   src/code_edit.cpp
+  src/code_window.cpp
   src/label_text.cpp
   src/fsm_diagram.cpp
   src/process_editor.cpp
@@ -35,6 +37,7 @@ add_executable(netlab_ui_process_tests
   tests/test_process_fidelity.cpp
   tests/test_process_cost.cpp
   tests/test_process_review_cost.cpp
+  tests/test_code_window.cpp
   tests/process_fixture.hpp)
 target_link_libraries(netlab_ui_process_tests
   PRIVATE netlab_ui_process netlab_ui_frame netlab_ui_core netlab_warnings Catch2::Catch2)

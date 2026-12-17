@@ -1,7 +1,8 @@
 # The process editor
 
 Status: built, tested and cost-reviewed, 2026-12-12, branch `sim/ui-process` and the review on
-`sim/ui-process-review-cost`. Directory `sim/ui/app/process`,
+`sim/ui-process-review-cost`; **the code windows and the compiler diagnostics were added
+2026-12-17 on `sim/code-editor-and-diagnostics` (section 13)**. Directory `sim/ui/app/process`,
 library `netlab_ui_process`, class `netlab::ui::proc::ProcessEditor`, tests
 `netlab_ui_process_tests` (headless, `QT_QPA_PLATFORM=offscreen`, `-DNETLAB_BUILD_UI=ON`).
 
@@ -329,6 +330,10 @@ Telling them apart needs `ui::Command` to be able to say what it touched - the s
 `ui-frame.md` 3.1 names for carrying a selection across a rename - and it is open item 11 below.
 
 ## 6. The user's code, and a state table this build cannot read
+
+**NOTE, 2026-12-17: this section is about the executive NAMES, and it still holds for them. The
+author's own code — the bodies behind those names — is section 13, and it is edited in a window of
+its own rather than in these panel fields.**
 
 **The code is text.** A state's enter and exit executives and a transition's condition and
 executive are `String` in the encoding, nothing in this product parses them, and the specification
@@ -940,3 +945,99 @@ document did not hold. That is the one rule section 6 states, broken. The two ar
   including its forced flag, while the diagram draws both as selected. Section 11.5 records that
   the second cannot be renamed or deleted; it is the same cause - every command addresses a state
   by name - and the panel is the part of it that is visible.
+
+## 13. The author's own code: a window per block, and the compiler's answer in it
+
+Added 2026-12-17 on branch `sim/code-editor-and-diagnostics`. This is sections **3.6** and **3.4**
+of `sim/docs/model-authoring.md`, which are the design and carry the reasoning; what follows is
+what the editor itself gained, and nothing is repeated here that the authoring document settles.
+
+### 13.1 What is new in this directory
+
+| class | file | what it is |
+|---|---|---|
+| `CodeWindow` | `code_window.hpp` / `.cpp` | one block of one process model, in a separate top-level window: the title is model / owner / block, it has File and Edit menus, a toolbar (Apply, undo, redo, cut, copy, paste), a line-number gutter, colouring, and a status bar with the caret's line and whatever the last compile or commit said |
+| `CodeTextEdit` | same | the text area and its gutter, plus the full-width wash on a line a diagnostic landed on |
+| `CodeHighlighter` | same | `QSyntaxHighlighter` over `ui::lex_line`, keeping the lexer's end-of-line state in the text block's own state so a `/* */` comment across twenty lines costs one line's work when the twenty-first is edited |
+
+`ProcessEditor` gained eleven actions — one per block (`process.code_enter`, `process.code_exit`,
+`process.code_condition`, `process.code_executive`, `process.code_header`,
+`process.code_state_vars`, `process.code_temp_vars`, `process.code_function`,
+`process.code_diagnostic`, `process.code_termination`) and `process.compile` (F7) — the list of
+open windows, and the diagnostics of the last compile. `FsmDiagram` gained `set_diagnostics` /
+`clear_diagnostics`.
+
+### 13.2 The rules are not here
+
+Everything that can be got wrong without a window is in `sim/ui/core` and tested headlessly:
+`CodeBuffer` (the text and its own undo stack), `lex_line` (the colouring), `CodeBlockRef`,
+`read_code_block`, `commit_code_block` (which block, its text, the one command that commits it, and
+the refusal when the block has gone), `commits_on` / `proceeds_after_refusal` (which gesture
+commits), `map_diagnostics` and `DiagnosticSet` (where a diagnostic belongs) and
+`compile_model_code` (the Compile action's whole implementation). `sim/docs/ui-core.md` sections
+2.1.2 and 2.1.3 describe them.
+
+What is genuinely this directory's, and therefore what `test_code_window.cpp` is about, is the
+wiring: whether the action was enabled, whether the connection was made, whether the window really
+keeps the author's text when the commit is refused, and whether a diagnostic reaches the right
+line and the right circle.
+
+### 13.3 Three things the editor itself decides
+
+- **One block, one window.** Asking for a block that is already open raises that window and says
+  so, rather than opening a second one: two undo stacks over one piece of text is a race to
+  commit, and whichever committed last would silently win.
+- **Compiling commits first.** `compile_now` applies every dirty window before it compiles.
+  Compiling the document while a window holds the line the author is asking about would answer a
+  question they did not ask.
+- **A diagnostic belongs to the code that was compiled.** The editor remembers which process model
+  its diagnostics are about; moving the chooser to another model clears the marks. Marking a state
+  whose code a compiler has never seen would be worse than marking nothing. **Nothing clears them
+  when the machine is EDITED**, which is a deliberate choice and a known weakness: an author who
+  fixes line 3 and does not recompile still sees the mark on line 3. The alternative — clearing on
+  every edit — would take the marks away the moment the author started typing the fix, which is
+  exactly when they are being read. Section 13.5 item 3.
+
+### 13.4 How a diagnostic is drawn
+
+- a **state** whose enter or exit block a compiler complained about gets a **solid** ring, red for
+  an error and amber for a warning. The engine's own warning is a **dashed** amber ring (section
+  4.2), and the two mean different things — "the engine will not like this" against "a compiler
+  would not take this" — so they are drawn differently rather than in different shades;
+- a **transition** gets its curve, arrow head and order badge in that colour. It overrides the
+  selection's highlight on purpose: an author who has just pressed Compile is looking for the red
+  one, and the selected transition is already drawn with a thicker pen;
+- in the **window**, the line is washed full-width, the caret is moved to it, and the worst message
+  of that block is in the status bar with a count of the others. A wash and never a dialog, which
+  is this editor's rule for everything;
+- a diagnostic that is **not in the author's code** is counted in the status line
+  (`2 errors, 2 not in your code`) and marks nothing, because there is nothing of the author's to
+  mark. It is never dropped.
+
+### 13.5 What is NOT done here
+
+1. **There is no list of all the diagnostics.** The status line carries the summary and the worst
+   message of the block a window is open on; the warning list beside the diagram is
+   `ui::fsm_warnings` and was not merged with the compiler's output. For a model with errors in
+   four blocks an author opens four windows to read them. The list is the natural next piece of
+   work and wants a row per diagnostic that selects the state and opens the window.
+2. **A compile is synchronous.** 1.2–1.5 s cold (section 4b of the authoring design) with the
+   interface not responding, and under a millisecond from the cache. A progress indication or a
+   compile on another thread would be an improvement; neither is here, and the status line says
+   "compiling ..." before it starts so that the pause is explained rather than mysterious.
+3. **Diagnostics are not invalidated by an edit.** Section 13.3.
+4. **The include path comes from the environment.** `compile_model_code` is called with no include
+   directories, so `process::default_include_path()` reads `$NETLAB_MODEL_INCLUDE_PATH`, and with
+   nothing there the compile fails with the error that names it. An installed product must set it
+   (or the application must pass it), and the test suite passes it explicitly. This is the
+   deployment step that is easiest to get wrong and the one whose symptom is the most confusing,
+   which is why `compile.hpp` refuses an empty include path before running a compiler at all.
+5. **A window whose document is replaced becomes inert rather than closing.** On
+   `ChangeScope::Reloaded` every open window is DETACHED: it keeps its text, says so in its
+   banner, and commits nothing, because a newly opened document that happens to use the name
+   `idle` would otherwise take an author's work from the document that is gone - which is the
+   same reasoning the frame applies to a selection on a reload. Closing such a window is still
+   allowed and does discard the text, with the banner having been on screen since the document
+   changed. The tidier behaviour - offering to write the text somewhere - is not here.
+6. **No completion, no formatting, no bracket matching, no search.** A gutter, colours, undo and a
+   caret read-out are the reference's own window, and this is that window.
