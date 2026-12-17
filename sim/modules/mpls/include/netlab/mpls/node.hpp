@@ -14,6 +14,7 @@
 #include "netlab/process/types.hpp"
 #include "netlab/mpls/exp_phb.hpp"
 #include "netlab/mpls/lib.hpp"
+#include "netlab/mpls/cspf.hpp"
 #include "netlab/mpls/path.hpp"
 #include "netlab/mpls/stats.hpp"
 #include "netlab/mpls/types.hpp"
@@ -119,6 +120,16 @@ struct NodeData {
     ResourceClasses resource_classes;
     std::map<std::int32_t, MplsIfaceInfo> ifaces;
     TeResources te;
+    // The constrained-route graph. In the reference this is not MPLS's: it is the OSPF process's
+    // `CSPF Graph` registry attribute, or the IS-IS system pointer when IS-IS TE is present, and
+    // IS-IS is preferred when both exist (rsvp.pr.c:3947-3983). We hold it here so the two
+    // signalling protocols can be driven before an ospf module publishes one; a node whose graph
+    // is empty behaves exactly like a node with neither IGP, which is the reference's own
+    // `cspf_graph_ptr == OPC_NIL` arm.
+    //
+    // Until 2026-12-18 nothing read it at all (finding M1): every configured hop became one ERO
+    // entry and bandwidth, delay and resource-class constraints never influenced path selection.
+    CspfGraph cspf_graph;
     std::int32_t node_frr_status = FRR_STATUS_PER_LSP_CONFIG;
     std::int32_t lsp_signaling_protocol = MPLSC_LSP_SIGNALING_PROTOCOL_CR_LDP;
     bool ldp_topo_enabled = false;

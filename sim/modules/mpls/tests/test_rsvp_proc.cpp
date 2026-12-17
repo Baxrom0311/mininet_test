@@ -715,3 +715,98 @@ TEST_CASE("LSP.Setup Time (seconds) is registered and written when an RSVP-TE LS
     // A transit hop begins no setup of its own, so it registers nothing against this LSP.
     CHECK(c.sc.net().object_stat(c.sc.router("B").rsvp, c.lsp_objid, stat::lsp_setup_time) == nullptr);
 }
+
+// ---- CSPF actually computes the explicit route (finding M1) -------------------------------------
+//
+// rsvp.pr.c:3900-4050 walks the configured hops: a STRICT hop is taken as given, a LOOSE hop is the
+// destination of a cspf_rte_compute from the hop reached so far, and every node that computation
+// returns becomes an ERO entry. Until 2026-12-18 this module emitted one entry per configured hop
+// and never called CSPF at all, so a loose hop that was not a direct neighbour produced a one-entry
+// ERO, found no link for it, logged "route not found" and switched over -- and the bandwidth, delay
+// and resource-class constraints influenced path selection in no way whatsoever.
+
+namespace {
+
+// Give a chain's nodes the TE link database an IGP would have flooded: one duplex link per hop.
+void te_graph_for_chain(Chain& c, double bandwidth = 10e6, double delay = 0.0) {
+    for (const std::string& name : c.names) {
+        for (std::size_t i = 0; i + 1 < c.names.size(); ++i) {
+            TeLink l;
+            l.from_node = c.names[i];
+            l.to_node = c.names[i + 1];
+            l.from_addr = Scenario::addr_of(c.names[i], 1);
+            l.to_addr = Scenario::addr_of(c.names[i + 1], 0);
+            l.bandwidth = bandwidth;
+            l.reservable = bandwidth;
+            l.delay = delay;
+            c.sc.router(name).data->cspf_graph.add_duplex(l);
+        }
+    }
+}
+
+// Replace the LSP's configured hops with "me, then this one node, loosely".
+void loose_route_to(Chain& c, const std::string& dest) {
+    PathObject* lsp = c.sc.paths().by_objid(c.lsp_objid);
+    REQUIRE(lsp != nullptr);
+    lsp->hops.clear();
+    StaticHopInfo me;
+    me.node_name = c.names.front();
+    me.hop_ip_address = Scenario::addr_of(c.names.front(), 1);
+    StaticHopInfo far;
+    far.node_name = dest;
+    far.hop_ip_address = Scenario::addr_of(dest, 0);
+    far.hop_type = MPLSC_Node_Specification_Loose;
+    lsp->hops = {me, far};
+}
+
+}  // namespace
+
+TEST_CASE("a loose hop that is not a neighbour is filled in by CSPF", "[rsvp][cspf][m1]") {
+    Chain c(4);
+    loose_route_to(c, "D");
+    te_graph_for_chain(c);
+    REQUIRE(c.sc.run(sec(60)).has_value());
+
+    Rsvp* a = c.sc.rsvp_of("A");
+    REQUIRE(a != nullptr);
+    REQUIRE(a->path_states().size() == 1);
+    const auto& hops = a->path_states().front().explicit_route.hops;
+    // B and C are not configured anywhere: CSPF put them there.
+    REQUIRE(hops.size() == 3);
+    CHECK(hops[0].node_name == "B");
+    CHECK(hops[1].node_name == "C");
+    CHECK(hops[2].node_name == "D");
+    // Every entry CSPF produces is loose (rsvp.pr.c:4030-4033).
+    for (const auto& h : hops) CHECK(h.L == r::LOOSE_HOP);
+    // The configured hop keeps the address the user gave it, not a loopback the graph knows.
+    CHECK(hops[2].hop_address == Scenario::addr_of("D", 0));
+    // And the LSP came up end to end, which the one-entry ERO could never do.
+    CHECK(c.sc.router("A").data->lsp_is_active(c.lsp_objid));
+}
+
+TEST_CASE("a node with no TE graph takes the configured hop, as it did before", "[rsvp][cspf][m1]") {
+    // The reference's `cspf_graph_ptr == OPC_NIL` arm. Every scenario that predates CSPF being
+    // wired in relies on this, which is why the 128 other cases in this module are unchanged.
+    Chain c(3);
+    REQUIRE(c.sc.run(sec(60)).has_value());
+    Rsvp* a = c.sc.rsvp_of("A");
+    REQUIRE(a != nullptr);
+    REQUIRE(a->path_states().size() == 1);
+    CHECK(a->path_states().front().explicit_route.hops.size() == 2);
+    CHECK(c.sc.router("A").data->cspf_graph.empty());
+}
+
+TEST_CASE("a bandwidth constraint no route satisfies is a failed setup", "[rsvp][cspf][m1]") {
+    // The reference's `if (num_hops <= 0) break;` followed by a nil return: a hop that cannot be
+    // reached under the constraints is not a shorter route, it is no route. Before CSPF was wired
+    // in, a constraint larger than every link could satisfy still produced an ERO.
+    Chain c(4, 100e6);  // the LSP wants 100 Mbit/s
+    loose_route_to(c, "D");
+    te_graph_for_chain(c, 10e6);  // the links offer 10
+    REQUIRE(c.sc.run(sec(60)).has_value());
+
+    Rsvp* a = c.sc.rsvp_of("A");
+    REQUIRE(a != nullptr);
+    CHECK_FALSE(c.sc.router("A").data->lsp_is_active(c.lsp_objid));
+    for (const auto& ps : a->path_states()) CHECK(ps.explicit_route.hops.empty());
+}

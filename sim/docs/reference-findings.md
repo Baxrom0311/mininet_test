@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 172
+    open findings: 171
 
 ## Settled by a reading, and NOT a finding
 
@@ -1596,7 +1596,13 @@ should not spend it again.
 ### M1 — CSPF is never invoked: the constrained path computation has no caller
 
 - **Module:** mpls
-- **Status:** open, VERIFIED -- act on this first in mpls
+- **Status:** closed 2026-12-18, VERIFIED -- `NodeData` carries the TE graph and
+  `Rsvp::path_state_build` walks the configured hops the way `rsvp.pr.c:3900-4050` does: a strict
+  hop as given, a loose hop as the destination of a `compute` from the hop reached so far, chained,
+  with an unreachable hop ending the walk and the partial route discarded. The regression tests are
+  `[m1]` in `sim/modules/mpls/tests/test_rsvp_proc.cpp`; the first reads `1 == 3` without the fix.
+  **One deliberate deviation, see M25:** the reference picks at random among candidate paths and we
+  do not.
 - **Reference:** `rsvp.pr.c:3817` (`rsvp_explicit_route_to_dest_get`), dispatch at `:3929`, `:3952`, `:3973`
 - **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:334-341`; `src/cspf.cpp:52`
 - **What differs:** For every ERO hop that is not strict the reference calls `cspf_rte_compute`
@@ -1960,10 +1966,21 @@ should not spend it again.
   wildcard against the fixed-filter update path in the reference's path-expiry branch; and if Path
   refreshes stop, ours deletes the egress resv state while the reference keeps it until a tear.
 
-### M25 — five CSPF arithmetic differences, latent behind M1
+### M25 — five CSPF arithmetic differences, four latent and one permanent
 
 - **Module:** mpls
-- **Status:** open, VERIFIED for the code; the observables are PLAUSIBLE and conditional
+- **Status:** open for four, **one WILL NOT BE CLOSED**, VERIFIED for the code. No longer latent:
+  M1 closed on 2026-12-18, so CSPF is now called and these are live differences rather than
+  unreachable ones.
+
+  **The random path selection will not be reproduced.** `cspf_support.ex.c:355` picks among
+  candidate paths with `floor (op_dist_uniform (n - 1) + 0.5)` -- a biased draw giving the end
+  indices half the weight of the others -- and ours is a deterministic Dijkstra whose relaxation
+  order is fixed by ordered maps keyed on node name. Reproducing it would make a result depend on
+  the draw order and so on the partitioning, which `sim/CONTRACT.md` forbids outright:
+  "Determinism is a contract, not an aspiration. Results are bit-identical across thread counts and
+  partitionings." The contract wins. This is recorded as a permanent accepted deviation rather than
+  an open finding, and it is the only one of the five that is.
 - **Reference:** `cspf_support.ex.c:355`, `:261`, `:332`, `:533`, `:470-487`, `:276-345`; `rsvp.pr.c:3862`, `:3973-3979`
 - **Ours:** `sim/modules/mpls/src/cspf.cpp:92`, `:94`, `:43-50`; `src/path.cpp:106-110`; `include/netlab/mpls/path.hpp:201`
 - **What differs:** Path selection is RANDOM -- `floor(uniform(n-1) + 0.5)` then remove, a biased
