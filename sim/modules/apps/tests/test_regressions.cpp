@@ -583,6 +583,36 @@ TEST_CASE("the shipped symbol rows carry the real attribute values", "[config][r
     // `Initial Repeat Probability`: the attribute default is the symbol `Browse` = 0.6
     CHECK(HttpDef{}.initial_repeat_probability == 0.6);
 
+    // P1 and P3: a Page Properties row carries only the attributes it names, and the record says
+    // how many that is. Row 0 of `Light Browsing` has an attribute count of 2 and row 1 a count
+    // of 1, so row 1 sets `Object Size` and nothing else; `Searching` is the mirror image, its row
+    // 1 setting `Number of Objects` and nothing else. The attributes the rows leave alone keep the
+    // element's own declared defaults -- `constant (5)` for the count, the symbol `Medium Image`
+    // for the size, which the symbol table resolves to uniform_int (500, 2000).
+    AppDefinition light;
+    light.name = "light";
+    light.kind = AppKind::Http;
+    REQUIRE(apply_app_symbol(light, "Light Browsing"));
+    REQUIRE(light.http.pages.size() == 2);
+    CHECK(light.http.pages[0].object_size == "constant (500)");
+    CHECK(light.http.pages[0].number_of_objects == "constant (1)");  // row 0 names both
+    CHECK(light.http.pages[1].object_size == "uniform_int (10, 400)");  // `Small Image`
+    CHECK(light.http.pages[1].number_of_objects == "constant (5)");     // row 1 names only the size
+
+    AppDefinition search;
+    search.name = "search";
+    search.kind = AppKind::Http;
+    REQUIRE(apply_app_symbol(search, "Searching"));
+    REQUIRE(search.http.pages.size() == 2);
+    CHECK(search.http.pages[1].number_of_objects == "constant (2)");       // row 1 names only this
+    CHECK(search.http.pages[1].object_size == "uniform_int (500, 2000)");  // `Medium Image`
+    CHECK(search.http.initial_repeat_probability == 0.3);                  // symbol `Search`
+
+    // The members' own defaults already agreed with the reference; it was the transcribed rows
+    // that overrode them, which is why this is worth pinning from both sides.
+    CHECK(HttpPageRow{}.number_of_objects == "constant (5)");
+    CHECK(HttpPageRow{}.object_size == "uniform_int (500, 2000)");
+
     // the misspelled shipped voice symbol resolves
     AppDefinition gsm;
     gsm.name = "v";

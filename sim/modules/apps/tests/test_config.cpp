@@ -72,7 +72,9 @@ TEST_CASE("the Default application definitions table has the shipped 16 rows", "
     REQUIRE(web->http.pages.size() == 2);
     CHECK(web->http.pages[0].object_size == "constant (500)");
     CHECK(web->http.pages[1].object_size == "uniform_int (10, 400)");
-    CHECK(web->http.pages[1].number_of_objects == "constant (1)");
+    // P1: row 1 of `Light Browsing` names only `Object Size`, so the count is the element's
+    // declared default of five, not one.
+    CHECK(web->http.pages[1].number_of_objects == "constant (5)");
     CHECK(web->http.request_size == "constant (350)");
     CHECK(web->http.max_connections == 4);
 }
