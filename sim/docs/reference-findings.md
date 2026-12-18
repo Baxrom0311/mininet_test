@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 168
+    open findings: 166
 
 ## Settled by a reading, and NOT a finding
 
@@ -2428,16 +2428,21 @@ should not spend it again.
 ### P1 — the Light Browsing page's inline row requests 5 objects, not 1
 
 - **Module:** apps
-- **Status:** open, VERIFIED -- the shipped definition, so every HTTP scenario
-- **Reference:** `application_config.pr.m:@66486` (the `Light Browsing` symbol, Page Properties row 1 -- ONE attribute, `Object Size = Small Image`); default at `:@78623` (`Number of Objects … constant (5)`)
-- **Ours:** `sim/modules/apps/src/config.cpp:285`
+- **Status:** closed 2026-12-18, VERIFIED -- the shipped definition, so every HTTP scenario
+- **Reference:** `application_config.pr.m:@66486` (the `Light Browsing` symbol, Page Properties row 1 -- ONE attribute, `Object Size = Small Image`); default at `:@78651` (`Number of Objects … constant (5)`)
+- **Ours:** `sim/modules/apps/src/config.cpp`
 - **What differs:** The row 1 record overrides exactly one attribute, so `Number of Objects` keeps
-  the attribute default `constant (5)`. Ours writes `constant (1)`. Row 0 does override both and
-  we match there. **`spec-udp-apps.md:1711` states the same wrong value, so the spec is wrong
-  too.**
+  the attribute default `constant (5)`. Ours wrote `constant (1)`. Row 0 does override both and
+  we matched there. The spec was corrected with the finding.
 - **Observable:** Every page of the shipped `Web Browsing (Light HTTP1.1)` definition: 6 objects
   per page and about 1525 bytes there, against 2 objects and about 705 bytes here -- roughly **3x
   the `Downloaded Objects` count and 2.2x the HTTP bytes**, and a different `Page Response Time`.
+- **Closed:** the row now carries `constant (5)`. The attribute count is the proof and was read
+  from the bytes: row 0 of the symbol carries `00 00 00 02` and row 1 `00 00 00 01`, against the
+  known-good layout of `Hello Interval`/`Split Horizon`-style records. The default record at
+  `@78651` is `constant (5)`; `@78623` is the units record (`objects per page`), which the entry
+  had cited as the default. `HttpPageRow`'s own member default was already `constant (5)` -- it was
+  the transcribed row that overrode it, so the test pins both sides.
 
 ### P2 — the shipped Example Tasks custom-application table bears almost no relation to the reference's
 
@@ -2461,14 +2466,19 @@ should not spend it again.
 ### P3 — the Searching page's inline object size is a Medium Image draw, not a constant
 
 - **Module:** apps
-- **Status:** open, VERIFIED
-- **Reference:** `application_config.pr.m:@67807` (row 1 overrides only `Number of Objects`); default at `:@78119` (`Medium Image = uniform_int (500, 2000)`)
-- **Ours:** `sim/modules/apps/src/config.cpp:297-298`
+- **Status:** closed 2026-12-18, VERIFIED
+- **Reference:** `application_config.pr.m:@67807` (row 1 overrides only `Number of Objects`); default at `:@77499` (`Object Size … Medium Image`), symbol at `:@78119` (`Medium Image = uniform_int (500, 2000)`)
+- **Ours:** `sim/modules/apps/src/config.cpp`
 - **What differs:** Row 1 overrides one attribute, so `Object Size` keeps the default symbol
-  `Medium Image`. Ours writes `constant (1000)`. `spec-udp-apps.md:1712` repeats our value.
+  `Medium Image`. Ours wrote `constant (1000)`. The spec was corrected with the finding.
 - **Observable:** Two inline objects of mean 1250 bytes drawn from a 500-2000 uniform, against two
-  deterministic 1000-byte objects: 25 % more page bytes and an `Object Response Time` that has
-  variance where ours has none.
+  deterministic 1000-byte objects: about 25 % more INLINE bytes -- 17 % more page bytes once the
+  1000-byte header is counted -- and an `Object Response Time` that has variance where ours had
+  none. Narrower than P1's: `Searching` is not in the shipped 16-row Application Definitions table,
+  so it is reachable only when a user selects the symbol, and no scenario of ours did.
+- **Closed:** the row now carries the resolved `uniform_int (500, 2000)`, which is the convention
+  the other symbol rows already use. `@78119` is the symbol-table entry, not the default; the
+  default record is `Medium Image` at `@77499`, read from the bytes the same way as P1's.
 
 ### P4 — a phase's Dest->Source interpacket time defaults to exponential (1.0), not constant (0)
 

@@ -281,8 +281,12 @@ bool apply_app_symbol(AppDefinition& def, std::string_view sym) {
             if (sym == "Light Browsing") {
                 h.version = 1;
                 h.page_interarrival = "exponential (720)";
+                // Row 1 of the shipped symbol overrides `Object Size = Small Image` and nothing
+                // else: the row's attribute count in `application_config.pr.m` is 1, against 2 for
+                // row 0, so `Number of Objects` keeps the element's own declared default,
+                // `constant (5)`. Finding P1.
                 h.pages = {HttpPageRow{"constant (500)", "constant (1)", "HTTP Server", "", {}},
-                           HttpPageRow{"uniform_int (10, 400)", "constant (1)", "HTTP Server", "", {}}};
+                           HttpPageRow{"uniform_int (10, 400)", "constant (5)", "HTTP Server", "", {}}};
                 return true;
             }
             if (sym == "Heavy Browsing") {
@@ -294,8 +298,12 @@ bool apply_app_symbol(AppDefinition& def, std::string_view sym) {
             if (sym == "Searching") {
                 h.version = 1;
                 h.page_interarrival = "exponential (10)";
+                // Row 1 overrides `Number of Objects` and nothing else -- attribute count 1 --
+                // so `Object Size` keeps the element's declared default, the symbol
+                // `Medium Image`, which the symbol table resolves to uniform_int (500, 2000).
+                // Finding P3.
                 h.pages = {HttpPageRow{"constant (1000)", "constant (1)", "HTTP Server", "", {}},
-                           HttpPageRow{"constant (1000)", "constant (2)", "HTTP Server", "", {}}};
+                           HttpPageRow{"uniform_int (500, 2000)", "constant (2)", "HTTP Server", "", {}}};
                 h.initial_repeat_probability = 0.3;
                 h.pages_per_server = "exponential (2)";
                 return true;
