@@ -209,12 +209,21 @@ TEST_CASE("21.40 the convergence statistic is triggered where the spec says",
     // small and bounded.
     CHECK(mm->convergence_events >= 1);
     CHECK(mm->convergence_events <= 4);
+    // Those triggers collapse into convergence CYCLES, which is the whole point of the shared
+    // package (finding R1): discovery's several signals fall within tau of each other, so they are
+    // one disturbance and not four. Two activity samples per cycle, one duration sample per cycle.
     const auto activity = topo.stat("A", stat_name::router_conv_activity);
-    CHECK(activity.size() == mm->convergence_events);
+    REQUIRE(mm->convergence.cycles >= 1);
+    CHECK(mm->convergence.cycles <= mm->convergence_events);
+    CHECK(activity.size() == 2 * mm->convergence.cycles);
+    CHECK(topo.stat("A", stat_name::router_conv_duration).size() == mm->convergence.cycles);
     // The periodic Hellos that follow change nothing and trigger nothing.
     const std::size_t before = mm->convergence_events;
+    const std::uint64_t cycles_before = mm->convergence.cycles;
     REQUIRE(topo.run(sec(60)).has_value());
     CHECK(mm->convergence_events == before);
+    CHECK(mm->convergence.cycles == cycles_before);  // and no new cycle either
+    CHECK(mm->convergence.idle());                   // the last one closed and nothing reopened it
 }
 
 TEST_CASE("21.42 a six-router mesh matches the analytic metric", "[eigrp][acceptance]") {

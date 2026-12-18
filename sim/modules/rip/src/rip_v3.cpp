@@ -364,18 +364,16 @@ void RipV3::small_flush_entry_emit() {
 }
 
 void RipV3::convergence_event() {
-    const SimTime now = op_sim_time().value_or(SimTime{});
-    if (st_->convergence_events == 0) st_->convergence_first = now;
-    st_->convergence_last = now;
+    // `oms_routing_convergence_event_trigger (OmsC_Protocol_RIP, ..., op_sim_time (), OPC_NIL)`:
+    // rip_v3.pr.c:881, :1048, :1860, :5179 -- all four pass the CURRENT time, because RIP has no
+    // SPF calculation whose scheduled time it could signal instead the way OSPF does.
+    //
+    // The trigger writes nothing. It opens a convergence cycle or extends the open one, and the
+    // package's idle timer writes both series when the cycle closes. That is finding R1: this used
+    // to write an instantaneous 1-then-0 into the Activity series here and one whole-run Duration
+    // sample at end of simulation.
     ++st_->convergence_events;
-    if (conv_stats_[1]) {
-        (void)op_stat_write(*conv_stats_[1], 1.0);
-        (void)op_stat_write(*conv_stats_[1], 0.0);
-    }
-    if (conv_stats_[3]) {
-        (void)op_stat_write(*conv_stats_[3], 1.0);
-        (void)op_stat_write(*conv_stats_[3], 0.0);
-    }
+    netlab::ip::convergence_trigger(st_->convergence, op_sim_time().value_or(SimTime{}));
 }
 
 std::int64_t RipV3::state_alloc(int instance, const Ipv4Prefix* entry) {
@@ -455,8 +453,15 @@ void RipV3::sv_init_begsim() {
     stats_[3] = op_stat_reg(kStatRcvdPkts, OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).value_or(Stathandle{});
     global_stats_[0] = op_stat_reg(kStatSentBits, OPC_STAT_INDEX_NONE, OPC_STAT_GLOBAL).value_or(Stathandle{});
     global_stats_[1] = op_stat_reg(kStatRcvdBits, OPC_STAT_INDEX_NONE, OPC_STAT_GLOBAL).value_or(Stathandle{});
-    conv_stats_[0] = op_stat_reg(kStatConvDuration, OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).value_or(Stathandle{});
-    conv_stats_[1] = op_stat_reg(kStatConvActivity, OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).value_or(Stathandle{});
+    // The two LOCAL convergence series belong to the shared package, which registers them itself
+    // and is the only thing that writes them (finding R1). `conv_stats_` keeps the two GLOBAL
+    // handles so the statistics still exist on every node; nothing writes them, because the
+    // network-level pair is the aggregate the reference maintains in one object shared by the
+    // whole network, which sim/CONTRACT.md's determinism rule does not let us copy directly.
+    netlab::ip::convergence_register(st_->convergence, netlab::ip::convergence_tau(), kStatConvDuration,
+                                     kStatConvActivity);
+    conv_stats_[0] = st_->convergence.duration;
+    conv_stats_[1] = st_->convergence.activity;
     conv_stats_[2] = op_stat_reg(kStatNetConvDuration, OPC_STAT_INDEX_NONE, OPC_STAT_GLOBAL).value_or(Stathandle{});
     conv_stats_[3] = op_stat_reg(kStatNetConvActivity, OPC_STAT_INDEX_NONE, OPC_STAT_GLOBAL).value_or(Stathandle{});
     // The process registry: RIP cannot have two processes in one node (spec 4.2, 12.1).

@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 171
+    open findings: 170
 
 ## Settled by a reading, and NOT a finding
 
@@ -1093,8 +1093,18 @@ should not spend it again.
   not constructed.
 ### R1 — the convergence statistics are written per event here and per convergence cycle in the reference
 
-- **Module:** rip
-- **Status:** open, VERIFIED -- act on this first
+- **Module:** rip, eigrp, ospf
+- **Status:** closed 2026-12-18, VERIFIED -- the machinery moved to
+  `sim/modules/ip/include/netlab/ip/convergence.hpp`, where the reference keeps it: one package
+  every routing protocol registers with. OSPF had implemented its tau-and-cycle semantics correctly
+  since its own wave, in its own module, while rip.md and eigrp.md each said the package "has no
+  equivalent" -- so the finding was half a missing feature and half two false claims. RIP's four
+  sites and EIGRP's two now call `convergence_trigger`, which writes nothing; the idle timer writes
+  one Duration sample and a 1-then-0 Activity pair per cycle. RIP's end-of-simulation Duration
+  write is gone and EIGRP's Duration series is no longer empty. Regression tests: `acceptance 63`
+  and `R1: a later trigger extends the open cycle` in rip, the two corrected cases in eigrp, and
+  ospf's existing suite unchanged at 2012 assertions.
+  **The network-level pair stays unimplemented, deliberately** -- see the paragraph below.
 - **Reference:** `utilities/oms/oms_routing_convergence.ex.c:506-592`, `:391-504`, `:86` (`OmsI_Convergence_Timer = 5.0`), `:190-198`, `:245-290`; caller `rip/rip_v3.pr.c:702`
 - **Ours:** `sim/modules/rip/src/rip_v3.cpp:366-379`; `sim/modules/rip/src/rip_io.cpp:53-66`
 - **What differs:** `oms_routing_convergence_event_trigger` writes NO statistic sample at all: it
@@ -1116,6 +1126,15 @@ should not spend it again.
   test.** `op_stat_write_t` and `op_intrpt_schedule_call` are both implemented in
   `sim/modules/process`. One change closes four statistics in each of two modules, and the same
   argument reaches ospf's network pair, bgp and isis.
+
+  **The network-level pair will not be implemented.** The reference forwards every trigger to a
+  parent object keyed on subnet 0 that runs the same machinery for the whole network, so one
+  object's cycle state is written by every router in every partition. `sim/CONTRACT.md` requires
+  results bit-identical across thread counts and partitionings, and a cycle whose start depends on
+  which partition triggered first is exactly what that forbids. All four network-level series
+  (`RIP.Network Convergence Duration (sec)` and `... Activity`, and EIGRP's two) stay registered so
+  the names exist, and unwritten. Recorded as a permanent accepted deviation in rip.md and
+  eigrp.md, alongside M25's random CSPF path selection, which the same rule settles the same way.
 
 ### R2 — notification-log message limits are per module here and per simulation there
 
