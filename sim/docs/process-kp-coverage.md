@@ -32,7 +32,7 @@ Provenance (so that name fidelity is not taken on trust): `kernel name` is yes w
 | intrpt | `op_intrpt_schedule_self` | implemented | yes | 1278 | delivered to the scheduling process (child or root) |
 | intrpt | `op_intrpt_schedule_remote` | implemented | yes | 201 | cross-partition needs a stream/statwire link and delay >= lookahead |
 | intrpt | `op_intrpt_schedule_process` | implemented | yes | 284 |  |
-| intrpt | `op_intrpt_schedule_call` | implemented | yes | 437 | callback runs with op_intrpt_* describing the event |
+| intrpt | `op_intrpt_schedule_call` | implemented | yes | 437 | runs as the scheduling process; no FSM transition |
 | intrpt | `op_intrpt_force_remote` | implemented | yes | 98 | nested; same partition only |
 | intrpt | `op_intrpt_disable` | adapted | yes | 32 | third argument (discard pending) ignored |
 | intrpt | `op_intrpt_enable` | implemented | yes | 35 |  |

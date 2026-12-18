@@ -38,7 +38,7 @@ const std::vector<KpCoverageRow> kRows = {
     {"intrpt", "op_intrpt_schedule_self", I, true, 1278, "delivered to the scheduling process (child or root)"},
     {"intrpt", "op_intrpt_schedule_remote", I, true, 201, "cross-partition needs a stream/statwire link and delay >= lookahead"},
     {"intrpt", "op_intrpt_schedule_process", I, true, 284, ""},
-    {"intrpt", "op_intrpt_schedule_call", I, true, 437, "callback runs with op_intrpt_* describing the event"},
+    {"intrpt", "op_intrpt_schedule_call", I, true, 437, "runs as the scheduling process; no FSM transition"},
     {"intrpt", "op_intrpt_force_remote", I, true, 98, "nested; same partition only"},
     {"intrpt", "op_intrpt_disable", A, true, 32, "third argument (discard pending) ignored"},
     {"intrpt", "op_intrpt_enable", I, true, 35, ""},

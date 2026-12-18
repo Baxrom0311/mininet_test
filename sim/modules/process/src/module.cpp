@@ -346,7 +346,13 @@ KpResult<Evhandle> ProcessorModule::schedule_process(ProHandle h, SimTime at, in
 
 KpResult<Evhandle> ProcessorModule::schedule_call(SimTime at, int code, std::function<void(void*)> fn, void* arg) {
     if (!fn) return kp_fail(KpError::InvalidArgument);
-    auto env = make_envelope(IntrptType::Procedure, code, -1, ProHandle{});
+    // The reference runs a procedure interrupt AS the process that scheduled it. Its callbacks
+    // take no state pointer -- `tcp/tcp_conn_v3.pr.c:2487` declares both parameters
+    // `PRG_ARG_UNUSED` and `:2413` schedules it with `OPC_NIL` -- and the body still resolves
+    // `op_sv_ptr` through the `#define tcb_ptr op_sv_ptr->tcb_ptr` family at `:646-655`. Only
+    // "the scheduling process is current" explains that. Record it here; `handle` makes it
+    // current. Finding K8.
+    auto env = make_envelope(IntrptType::Procedure, code, -1, cur_proc_ ? cur_proc_->self() : root_);
     env->fn = std::move(fn);
     env->arg = arg;
     return post(*this, at, std::move(env));
@@ -542,9 +548,16 @@ void ProcessorModule::handle(kernel::Context& ctx, const kernel::Message& msg) {
             if (!env->quiet && enabled) (void)dispatch(in, ProHandle{});
             break;
         }
-        case IntrptType::Procedure:
+        case IntrptType::Procedure: {
+            // Current process, but NOT an invocation: the reference calls a C function, it does
+            // not drive the state machine, so no transition runs and the FSM does not advance.
+            // ScopedContext restores the previous value on the way out. A process destroyed
+            // between the schedule and the firing leaves `process()` null and the callback then
+            // runs exactly as it did before. Finding K8.
+            if (Process* p = process(env->target)) cur_proc_ = p;
             if (env->fn) env->fn(env->arg);
             break;
+        }
         case IntrptType::Stat: {
             if (env->index >= 0 && static_cast<std::size_t>(env->index) < instat_.size()) {
                 instat_[static_cast<std::size_t>(env->index)].value = env->stat_value;

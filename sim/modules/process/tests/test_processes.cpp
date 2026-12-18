@@ -315,3 +315,65 @@ TEST_CASE("op_stat_obj_reg owns its samples through the object, not the module")
     CHECK((*mod)[0].value == 7.0);
     CHECK(net.object_stat(m, m, "LSP.Traffic In (bits/sec)") == nullptr);
 }
+
+TEST_CASE("K8: a procedure interrupt runs as the process that scheduled it") {
+    // The reference's procedure callbacks take no state pointer -- `tcp/tcp_conn_v3.pr.c:2487`
+    // declares both parameters `PRG_ARG_UNUSED` and `:2413` schedules the handler with `OPC_NIL`
+    // -- yet the body reaches the connection's state vector through the
+    // `#define tcb_ptr op_sv_ptr->tcb_ptr` family at `:646-655`. The only thing that explains it
+    // is that the scheduling process is current while the callback runs. Ours ran with no current
+    // process at all, so `op_pro_self` and `op_dist_outcome` both answered NoContext and
+    // `op_intrpt_schedule_self` silently targeted the ROOT process instead of the scheduler.
+    Network net({.seed = 1});
+    auto parent = add_scripted(net, "parent");
+    auto child = add_scripted(net, "child");
+    add_proc(net, "n", "p", "parent");
+
+    ProHandle child_h, parent_h, seen_self, self_target;
+    bool dist_ok = false;
+    bool ran = false;
+    int self_code = -1;
+
+    bool self_armed = false;
+    bool call_armed = false;
+    child->on_init = [&](Process& p) {
+        child_h = p.self();
+        call_armed = op_intrpt_schedule_call(sec(1), 7,
+                                             [&](void*) {
+                                                 ran = true;
+                                                 // The scheduling process is current, so this
+                                                 // names the CHILD, not nothing.
+                                                 seen_self = op_pro_self().value_or(ProHandle{});
+                                                 // A draw works too: a draw needs a process to
+                                                 // own the stream it comes from.
+                                                 auto d = op_dist_load("constant", 1.0);
+                                                 dist_ok = d && op_dist_outcome(*d).has_value();
+                                                 // And a self interrupt comes back to the child.
+                                                 self_armed = op_intrpt_schedule_self(sec(2), 11).has_value();
+                                             },
+                                             nullptr)
+                         .has_value();
+    };
+    child->on_intrpt = [&](Process& p, const Interrupt& in) {
+        if (in.code == 11) {
+            self_target = p.self();
+            self_code = in.code;
+        }
+    };
+    parent->on_init = [&](Process& p) {
+        parent_h = p.self();
+        child_h = *op_pro_create("child", nullptr);
+        REQUIRE(op_pro_invoke(child_h, nullptr));
+    };
+
+    REQUIRE(net.run_until(sec(4)));
+    CHECK(net.errors().empty());
+    CHECK(call_armed);
+    CHECK(ran);
+    CHECK(self_armed);
+    CHECK(seen_self == child_h);
+    CHECK_FALSE(seen_self == parent_h);  // not the root, which is what it silently was before
+    CHECK(dist_ok);
+    CHECK(self_code == 11);
+    CHECK(self_target == child_h);
+}

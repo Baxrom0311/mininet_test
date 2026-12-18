@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 166
+    open findings: 165
 
 ## Settled by a reading, and NOT a finding
 
@@ -2409,19 +2409,30 @@ should not spend it again.
 ### K8 — a procedure interrupt runs with no current process; the reference runs it as the scheduling process
 
 - **Module:** process
-- **Status:** open, VERIFIED for the contract; PLAUSIBLE for op_pro_self inside one
+- **Status:** closed 2026-12-18, VERIFIED for the contract; PLAUSIBLE for op_pro_self inside one
 - **Reference:** `tcp/tcp_conn_v3.pr.c:2487-2600` (`tcp_timeout_retrans` ignores both arguments and still reads and writes `snd_una`, `dup_ack_cnt`, `syn_rcvd`, all `#define`d onto `op_sv_ptr`), scheduled at `:253`, `:263`, `:273`, `:2413`, `:2438`, `:2463` with a nil argument from a CHILD process; same shape at `:2739`, `:2766`
-- **Ours:** `sim/modules/process/src/module.cpp:545-546`, `:349-351`, `:31`
+- **Ours:** `sim/modules/process/src/module.cpp`, `schedule_call` and `handle`
 - **What differs:** Nothing but "the scheduling process is made current" explains a callback that
-  takes no state pointer and still reaches the right connection's state vector. Ours calls
-  `env->fn(env->arg)` with no dispatch, so `cur_proc_` stays null.
+  takes no state pointer and still reaches the right connection's state vector. Ours called
+  `env->fn(env->arg)` with no dispatch, so `cur_proc_` stayed null.
 - **Observable:** Inside such a callback `op_pro_self`, `op_pro_argmem_access`,
-  `op_pro_parmem_access` and `op_dist_outcome` all fail with `NoContext`;
-  `op_intrpt_schedule_self` silently targets the module's ROOT instead of the scheduling child;
-  and `op_intrpt_clear_self()` passes an invalid handle whose `!p.valid()` clause then cancels
-  **every** pending self interrupt of the module -- all sibling connections' timers. Latent today
-  because our `std::function` lets a C++ model capture its state, but `op_intrpt_schedule_call`
-  has 437 model call sites and is how the reference's TCP, OSPF and RSVP timers are built.
+  `op_pro_parmem_access` and `op_dist_outcome` all failed with `NoContext`;
+  `op_intrpt_schedule_self` silently targeted the module's ROOT instead of the scheduling child;
+  and `op_intrpt_clear_self()` passed an invalid handle whose `!p.valid()` clause then cancelled
+  **every** pending self interrupt of the module -- all sibling connections' timers. Latent,
+  because our `std::function` lets a C++ model capture its state and no model of ours called
+  `op_pro_self` or `op_intrpt_clear_self` from a callback; but `op_intrpt_schedule_call` has 437
+  model call sites and is how the reference's TCP, OSPF and RSVP timers are built, so the silent
+  sibling-timer cancellation was the worst of the latent failures -- very hard to diagnose once a
+  model triggered it.
+- **Closed:** `schedule_call` records the scheduling process in the envelope's target, and the
+  `Procedure` arm of `handle` makes it current before calling the function. Deliberately NOT an
+  invocation: the reference calls a C function, it does not drive the state machine, so no
+  transition runs and the FSM does not advance. `ScopedContext`'s destructor restores the previous
+  value, and a process destroyed between the schedule and the firing leaves `process()` null, so
+  the callback then runs exactly as it did before -- no new failure mode. The second argument the
+  reference's callbacks take (`(void* input_ptr, int code)`) is still absent from our signature,
+  and is still compensated: `op_intrpt_code()` works inside the callback.
 
 ### K9 — op_pk_tree_id returns the immediate parent's id, not the root of the copy tree
 
