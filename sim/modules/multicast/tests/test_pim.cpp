@@ -680,6 +680,44 @@ TEST_CASE("the eight PIM-SM statistics are registered local and global and writt
     CHECK(m2->find_stat(std::string(stat_name::intf_mcast_rcvd_pkts) + " on IF1") != nullptr);
 }
 
+TEST_CASE("G1: a forwarded data copy is counted on the interface it leaves on") {
+    // The reference writes the per-interface sent pair inside `ip_pim_sm_ip_process_invoke`
+    // (ip/ip_pim_sm.pr.c:3226-3248), the single funnel that both the control path (:3176) and the
+    // data-forwarding path (:4444) schedule, and its only test is `interface_to_send != -1`.
+    // Ours wrote the pair in `send_pkt` only, so the per-interface series carried PIM control
+    // messages and no data at all -- a router could forward a megabyte and report nothing on the
+    // interface it left by. The RECEIVED side does have the reference's `pim_sm_status` gate
+    // (:3959) and we matched it; it is only the sent side that was wrong.
+    TopologyB t;
+    t.receiver(20.0);
+    t.source(50.0, 55.0);
+    t.net.run(70.0);
+
+    // Find the router that actually forwarded data, and the series for the interface it used.
+    std::uint64_t total_copies = 0;
+    std::uint64_t data_pairs = 0;
+    for (const char* name : {"R1", "R2", "R3"}) {
+        const PimSm* p = t.net.pim(name);
+        if (p == nullptr) continue;
+        total_copies += p->data_copies();
+        ProcessorModule* m = t.net.module(name);
+        if (m == nullptr) continue;
+        for (int i = 0; i < 4; ++i) {
+            const auto* sent = m->find_stat(std::string(stat_name::intf_mcast_sent_bits) + " on IF" +
+                                            std::to_string(i));
+            if (sent == nullptr) continue;
+            // A data datagram is far larger than a PIM hello or join: the source sends 1000-bit
+            // payloads and a hello is a few hundred bits of header. Count the big ones.
+            for (const auto& smp : sent->samples)
+                if (smp.value >= 1000.0) ++data_pairs;
+        }
+    }
+    // Data really was forwarded in this scenario, so the case is not vacuous.
+    REQUIRE(total_copies > 0);
+    // And every forwarded copy left a sample behind. Before the fix, data_pairs was 0.
+    CHECK(data_pairs >= total_copies);
+}
+
 TEST_CASE("the export tables report the RP mapping and the multicast routes") {
     TopologyB t;
     t.receiver(20.0);

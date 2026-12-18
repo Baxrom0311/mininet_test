@@ -564,11 +564,24 @@ void PimSm::send_pkt(packet::Packet pim_pk, std::uint64_t bits, std::int32_t ttl
         write_rate(g_ctrl_sent_bits_, static_cast<double>(bits));
         write_rate(g_ctrl_sent_pkts_, 1);
     }
-    if (out_intf != kUnicastSend && pim_enabled(out_intf)) {
-        write_rate(intf_[static_cast<std::size_t>(out_intf)].sent_pkts, 1);
-        write_rate(intf_[static_cast<std::size_t>(out_intf)].sent_bits, static_cast<double>(dgram->size_bits()));
-    }
+    write_intf_sent(out_intf, dgram->size_bits());
     child_send_dgram(*node_, op_pro_id(self()).value_or(kInvalidProId), std::move(*dgram), out_intf);
+}
+
+// The reference writes the per-interface sent pair in `ip_pim_sm_ip_process_invoke`
+// (`ip/ip_pim_sm.pr.c:3226-3248`), the single funnel that BOTH the control path (`:3176`) and the
+// data-forwarding path (`:4444`) schedule. Its only test is `if (interface_to_send != -1)`, with
+// the comment "Note that register messages are sent with intf -1" -- there is no `pim_sm_status`
+// test, unlike the RECEIVED side (`:3959`), which does have one and which we match. So a
+// forwarded data copy is counted on its outgoing interface, and ours counted only control
+// messages. Finding G1.
+//
+// The negative test covers every sentinel at once: kUnicastSend (-1), kLocalGroupIface (-5, which
+// the forward loop already skips, matching `:4432`) and kIfaceUndef (-50).
+void PimSm::write_intf_sent(std::int32_t out_intf, std::uint64_t bits) {
+    if (out_intf < 0 || static_cast<std::size_t>(out_intf) >= intf_.size()) return;
+    write_rate(intf_[static_cast<std::size_t>(out_intf)].sent_pkts, 1);
+    write_rate(intf_[static_cast<std::size_t>(out_intf)].sent_bits, static_cast<double>(bits));
 }
 
 // =================================================================================================
@@ -1438,6 +1451,8 @@ void PimSm::mcast_pkt_forward(RteEntry& e, packet::Packet pk, netaddr::Ipv4Addre
         auto copy = op_pk_copy(pk);
         if (!copy) continue;
         ++data_copies_;
+        // Read the size BEFORE the move. G1: the reference counts the forwarded copy too.
+        write_intf_sent(out_intf, copy->size_bits());
         child_send_dgram(*node_, me, std::move(*copy), out_intf);
     }
     (void)op_pk_destroy(pk);

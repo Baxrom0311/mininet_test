@@ -194,6 +194,9 @@ private:
     // ---- data forwarding, register, SPT (spec 19) -------------------------------------------
     void data_pkt();
     void mcast_pkt_forward(RteEntry& e, packet::Packet pk, netaddr::Ipv4Address src);
+    // Counts one datagram against the interface it leaves on. Every datagram PIM-SM hands to IP
+    // with a real interface index goes through this, forwarded data copies included; see G1.
+    void write_intf_sent(std::int32_t out_intf, std::uint64_t bits);
     void send_register_msg(netaddr::Ipv4Address rp, const packet::Packet& data);
     void register_msg();
     void send_register_stop_msg(netaddr::Ipv4Address src, netaddr::Ipv4Address grp, netaddr::Ipv4Address dest);
