@@ -810,3 +810,26 @@ TEST_CASE("a bandwidth constraint no route satisfies is a failed setup", "[rsvp]
     CHECK_FALSE(c.sc.router("A").data->lsp_is_active(c.lsp_objid));
     for (const auto& ps : a->path_states()) CHECK(ps.explicit_route.hops.empty());
 }
+
+TEST_CASE("a strict configured hop still gets a loose L bit", "[rsvp][m18]") {
+    // The strict arm of `rsvp_explicit_route_to_dest_get` does not call CSPF -- it builds a
+    // one-element path vector holding the configured address (rsvp.pr.c:3929-3945) -- but it then
+    // falls into the SAME insertion loop as the CSPF arms, and that loop ends in an unconditional
+    // `next_er_hop->L = LOOSE_HOP` (:4034), "so that subsequent hops look up the routing table in
+    // order to determine the outgoing interface, even if the next hop address is known"
+    // (:4031-4033). The only other writer of `L` from a hop type, `rsvp_next_igp_hop_get`, sits
+    // inside `#if 0` (:4336-:4470) and never runs. Finding M18.
+    //
+    // The fixtures configure strict hops by default (`MPLSC_Node_Specification_Strict`), so this
+    // is the ordinary path, not a contrived one.
+    Chain c(3);
+    REQUIRE(c.sc.run(sec(60)).has_value());
+    Rsvp* a = c.sc.rsvp_of("A");
+    REQUIRE(a != nullptr);
+    REQUIRE(a->path_states().size() == 1);
+    const auto& hops = a->path_states().front().explicit_route.hops;
+    REQUIRE_FALSE(hops.empty());
+    for (const auto& h : hops) CHECK(h.L == r::LOOSE_HOP);
+    // Not vacuous: this scenario takes the strict arm, which is the one that used to write 0.
+    CHECK(c.sc.router("A").data->cspf_graph.empty());
+}
