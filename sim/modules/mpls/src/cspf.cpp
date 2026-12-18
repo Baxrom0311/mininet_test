@@ -59,7 +59,6 @@ std::vector<std::string> CspfGraph::compute(std::string_view src, std::string_vi
     // is a pure function of the graph's contents.
     std::map<std::string, double, std::less<>> dist;
     std::map<std::string, double, std::less<>> delay_sum;
-    std::map<std::string, std::size_t, std::less<>> hops;
     std::map<std::string, std::string, std::less<>> prev;
     std::map<std::string, bool, std::less<>> done;
     for (const TeLink& l : links_) {
@@ -70,7 +69,6 @@ std::vector<std::string> CspfGraph::compute(std::string_view src, std::string_vi
     if (s == dist.end() || dist.find(dst) == dist.end()) return {};
     s->second = 0;
     delay_sum[std::string(src)] = 0;
-    hops[std::string(src)] = 0;
 
     while (true) {
         std::string best;
@@ -88,8 +86,6 @@ std::vector<std::string> CspfGraph::compute(std::string_view src, std::string_vi
         for (std::size_t index : it->second) {
             const TeLink& l = links_[index];
             if (!admits(l, c)) continue;
-            const std::size_t next_hops = hops[best] + 1;
-            if (c.max_hop_count > 0 && next_hops > static_cast<std::size_t>(c.max_hop_count)) continue;
             const double next_delay = delay_sum[best] + l.delay;
             if (c.delay > 0 && next_delay > c.delay) continue;
             const double weight = metric == CspfMetric::CspfC_Metric_Delay ? l.delay : te_link_cost(l);
@@ -99,7 +95,6 @@ std::vector<std::string> CspfGraph::compute(std::string_view src, std::string_vi
                 target = cand;
                 prev[l.to_node] = best;
                 delay_sum[l.to_node] = next_delay;
-                hops[l.to_node] = next_hops;
             }
         }
     }

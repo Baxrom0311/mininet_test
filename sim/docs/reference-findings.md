@@ -2004,7 +2004,7 @@ should not spend it again.
   wildcard against the fixed-filter update path in the reference's path-expiry branch; and if Path
   refreshes stop, ours deletes the egress resv state while the reference keeps it until a tear.
 
-### M25 — five CSPF arithmetic differences, four latent and one permanent
+### M25 — five CSPF arithmetic differences, one permanent, one closed
 
 - **Module:** mpls
 - **Status:** open for four, **one WILL NOT BE CLOSED**, VERIFIED for the code. No longer latent:
@@ -2019,8 +2019,11 @@ should not spend it again.
   "Determinism is a contract, not an aspiration. Results are bit-identical across thread counts and
   partitionings." The contract wins. This is recorded as a permanent accepted deviation rather than
   an open finding, and it is the only one of the five that is.
-- **Reference:** `cspf_support.ex.c:355`, `:261`, `:332`, `:533`, `:470-487`, `:276-345`; `rsvp.pr.c:3862`, `:3973-3979`
-- **Ours:** `sim/modules/mpls/src/cspf.cpp:92`, `:94`, `:43-50`; `src/path.cpp:106-110`; `include/netlab/mpls/path.hpp:201`
+- **Reference:** `ospf/cspf_support.ex.c:355`, `:261`, `:332`, `:533`, `:470-487`, `:276-345`,
+  `:459`, `:584`; `include/cspf_defs.h:43`; `rsvp.pr.c:3862`, `:3973-3979`. **The file is under
+  `ospf/`, not `mpls/`** -- there is no `mpls/cspf_support.ex.c` in the installation at all, and
+  this entry pointed at the wrong directory until 2026-12-18.
+- **Ours:** `sim/modules/mpls/src/cspf.cpp`; `src/path.cpp:106-110`; `include/netlab/mpls/path.hpp`
 - **What differs:** Path selection is RANDOM -- `floor(uniform(n-1) + 0.5)` then remove, a biased
   pick giving the end indices half the weight -- against our deterministic Dijkstra. The delay
   constraint is a WHOLE-PATH filter: the per-edge case is a deliberate `break`, and the sum is
@@ -2028,11 +2031,22 @@ should not spend it again.
   when no cost-graph path satisfies the bound; ours has none. `include_all` IS read and selects
   Include-All semantics, where ours implements Include-Any only -- and `path.hpp:201`'s claim that
   it is "read by nothing, exactly as in the reference model" is true of the exported helper and
-  false of the CSPF edge check. The hop-count constraint is never enforced there and is enforced
-  here.
-- **Observable:** None today, because CSPF is never called. Each becomes a path-selection
-  difference the moment M1 is closed. **The random pick is also a determinism hazard worth
-  deciding on in advance**, against `CONTRACT.md`.
+  false of the CSPF edge check.
+- **Observable:** Each is a live path-selection difference now that M1 is closed. **The random pick
+  is also a determinism hazard**, against `CONTRACT.md`, which is why it is the accepted deviation
+  above.
+- **The hop-count constraint, closed 2026-12-18, VERIFIED:** we enforced one and the reference
+  enforces none. `CspfC_Resource_Type_Hop_Count` is declared at `include/cspf_defs.h:43` and used
+  nowhere: neither switch over `resource_type` has a case for it -- not the per-link admission test
+  at `ospf/cspf_support.ex.c:459`, which handles Bandwidth, RC_Include_All, RC_Include_Any,
+  RC_Exclude and Delay, nor the per-path test at `:584` -- and no caller in the installation ever
+  passes it to `cspf_constraint_info_list_create`, whose variadic builder would accept it and store
+  it to be ignored. `grep -rn CspfC_Resource_Type_Hop_Count` over the whole installation returns
+  that one declaration. `ConstraintInfo::max_hop_count` and the relaxation-time filter are removed.
+  No result moves: nothing in this tree ever set the field -- one test section was its only writer
+  -- so this is the removal of a feature we invented, not a behaviour change. Sequenced first of
+  the three remaining because it touches the relaxation lines the whole-path delay filter has to
+  rewrite.
 
 ### M26 — an LSP's End Time does not end the LSP
 
