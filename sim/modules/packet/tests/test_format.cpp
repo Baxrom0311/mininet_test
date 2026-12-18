@@ -230,3 +230,80 @@ TEST_CASE("a default of the wrong kind is refused", "[format][default]") {
     REQUIRE_FALSE(f);
     CHECK(f.error().code == Errc::invalid_format);
 }
+
+// ---- the per-field set flag (finding K3) --------------------------------------------------------
+//
+// The reference keeps a boolean PER FIELD, declared by the format's `set`/`unset` token, raised by
+// any setter and lowered by a strip. Ours used to recompute it as "the value differs from zero", so
+// a legal 0, 0.0, "" or empty byte string read back as unset. Three reference models depend on the
+// difference, and all three are quoted in the cases below.
+
+TEST_CASE("a field declared unset starts unset and a written zero still reads set", "[format][k3]") {
+    // `tcp/tcp_seg_v2.pk.m` declares `Window Scaling Option` as `integer, 32, unset, NONE`, and
+    // tcp_conn_v3.pr.c:3440-3447 writes it with `requested_rcv_scale`, which starts at 0 and is
+    // only incremented while `TCPC_MAX_WND_SIZE << scale < rcv_buff`. At the default receive
+    // buffer that loop never runs, so the value written is EXACTLY ZERO -- and :6227 enables
+    // scaling on the peer purely on `op_pk_nfd_is_set`. Under the old definition a shift of 0 read
+    // as unset, so window scaling could never be negotiated at the default configuration.
+    auto f = Format::make({"k3_seg", {FieldDef::uint_("Window Scaling Option", 32),
+                                      FieldDef::uint_("MSS Option", 32)}});
+    REQUIRE(f);
+    Record r{*f};
+    CHECK_FALSE(r.is_set(0));
+    CHECK_FALSE(r.is_set(1));
+
+    REQUIRE(r.set_uint("Window Scaling Option", 0));  // the default configuration's shift
+    CHECK(r.is_set(0));                              // set, though the value is zero
+    CHECK(r.get_uint("Window Scaling Option").value() == 0);
+    CHECK_FALSE(r.is_set(1));                        // and its neighbour is untouched
+}
+
+TEST_CASE("a field declaring a default starts set", "[format][k3]") {
+    // `h323/h225_ras_pkt.pk.m` declares `integer, 32, -1, set`: a field whose default IS its value
+    // starts set. The two states are otherwise independent -- `fc/fc_node_mac_frame.pk.m` declares
+    // a field `set` with no default at all.
+    auto f = Format::make({"k3_dflt", {FieldDef::int_("with default", 32, -1),
+                                       FieldDef::int_("without", 32)}});
+    REQUIRE(f);
+    CHECK((*f)->fields()[0].initially_set);
+    CHECK_FALSE((*f)->fields()[1].initially_set);
+    Record r{*f};
+    CHECK(r.is_set(0));
+    CHECK(r.get_int("with default").value() == -1);
+    CHECK_FALSE(r.is_set(1));
+}
+
+TEST_CASE("every zero-like value reads set once written", "[format][k3]") {
+    // The old definition special-cased all five: 0, 0.0, "", an empty byte string and a nil nested
+    // packet. `x25/x25_funcs.ex.c:288-293` uses the flag purely as "did the set succeed", so a
+    // clear or reset carrying cause 0 -- X.25's "no additional information" code -- must not look
+    // like an absent field; it used to take a fatal error.
+    auto f = Format::make({"k3_zeros", {FieldDef::uint_("u", 32), FieldDef::int_("i", 32),
+                                        FieldDef::real("d"), FieldDef::string("s"),
+                                        FieldDef::bytes("b")}});
+    REQUIRE(f);
+    Record r{*f};
+    for (std::size_t i = 0; i < 5; ++i) CHECK_FALSE(r.is_set(i));
+    REQUIRE(r.set_uint("u", 0));
+    REQUIRE(r.set_int("i", 0));
+    REQUIRE(r.set_double("d", 0.0));
+    REQUIRE(r.set_string("s", ""));
+    REQUIRE(r.set_bytes("b", Bytes{}));
+    for (std::size_t i = 0; i < 5; ++i) CHECK(r.is_set(i));
+}
+
+TEST_CASE("a copied record carries the flags with it", "[format][k3]") {
+    // The copy constructor lists its members explicitly, so a new parallel vector is easy to forget
+    // -- and a packet is copied on every delivery.
+    auto f = Format::make({"k3_copy", {FieldDef::uint_("a", 32), FieldDef::uint_("b", 32)}});
+    REQUIRE(f);
+    Record r{*f};
+    REQUIRE(r.set_uint("a", 0));
+    Record copy = r;
+    CHECK(copy.is_set(0));
+    CHECK_FALSE(copy.is_set(1));
+    // And the copy's flags are its own.
+    REQUIRE(copy.set_uint("b", 7));
+    CHECK(copy.is_set(1));
+    CHECK_FALSE(r.is_set(1));
+}
