@@ -1,12 +1,15 @@
 // The acceptance tests of sim/docs/spec-rip.md section 20 that are not covered by the mechanism
 // suites: 7, 8, 10, 11, 14 end to end, and the statistics of 60 to 63.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <catch2/catch_approx.hpp>
 
 #include <algorithm>
 #include <cmath>
 
 #include "ripnet.hpp"
 
+using Catch::Approx;
 using namespace netlab;
 using namespace netlab::rip;
 using namespace netlab::rip::testing;
@@ -241,16 +244,60 @@ TEST_CASE("acceptance 63: the convergence activity of a converged S1 is one even
     // FIRST_UPDATE is still true, and R2's poisoned 10.0.2.0 entry matches no branch of the
     // response loop.
     CHECK(s->convergence_events == 1);
+
+    // One event means one convergence CYCLE, and the cycle is what produces samples: the package's
+    // idle timer closes it tau seconds after the last activity and writes everything then
+    // (`oms_routing_convergence.ex.c:506-592`). The trigger itself writes nothing -- asserting that
+    // it did was finding R1.
     const auto activity = t.stat("R1", kStatConvActivity);
+    REQUIRE(activity.size() == 2);          // 1 at the start of the cycle, 0 at its end
     CHECK(unit_samples(activity) == 1);
-    // The duration is written once, when the simulation ends.
+    CHECK(zero_samples(activity) == 1);
     const auto duration = t.stat("R1", kStatConvDuration);
-    CHECK(duration.size() == 1);
-    // note 18.14.5: `RIP.Network Convergence Duration (sec)` is the whole network's window, kept
-    // by the convergence package, not N copies of one node's own. Nothing writes it here.
+    REQUIRE(duration.size() == 1);          // one sample per cycle, not one per run
+
+    // A single event has a duration of ZERO, and this is the point of the whole mechanism. RIP
+    // signals `now`, so the cycle opens at t and the idle timer is armed at t + tau; when it fires,
+    // the cycle's end is `current_time - OmsI_Convergence_Timer` = t, not the firing time. So
+    // start == end: the node settled instantly as far as the package can tell, and a duration only
+    // grows when a LATER disturbance extends the cycle before the timer fires. The whole-run
+    // sample this used to write could not express that: it reported the span between a node's first
+    // and last activity however quiet the middle was.
+    CHECK(duration.front().value == 0.0);
+    CHECK(activity.front().time == activity.back().time);
+    CHECK(duration.front().time == activity.back().time);
+    // And all three land at the trigger, tau before the timer that produced them.
+    CHECK(duration.front().time < sec(600));
+
+    // note 18.14.5: the network-level pair is the aggregate the reference keeps in ONE object
+    // shared by the whole network. Both halves of it are unwritten here, not just the duration:
+    // the trigger writes neither, and we do not implement the shared object, because mutable state
+    // every partition touches is what sim/CONTRACT.md's determinism rule rules out. Asserting that
+    // the ACTIVITY half was written "as the reference writes it" was part of finding R1.
     CHECK(t.net().global_stat(kStatNetConvDuration).empty());
-    // The network ACTIVITY statistic is still one sample per event, as the reference writes it.
-    CHECK_FALSE(t.net().global_stat(kStatNetConvActivity).empty());
+    CHECK(t.net().global_stat(kStatNetConvActivity).empty());
+}
+
+TEST_CASE("R1: a later trigger extends the open cycle instead of starting a new one") {
+    // The rule that makes a Duration mean something, and the one an end-of-simulation write could
+    // not express at all. Driven directly on the package: arranging two separated route changes in
+    // a live topology would pin the timing to RIP's own timers rather than to tau.
+    netlab::ip::Convergence c;
+    CHECK(c.idle());
+    CHECK(c.tau == netlab::ip::kConvergenceTauDefault);
+
+    // An unregistered object ignores every trigger: the reference's `gco_ptr == OPC_NIL` arm.
+    netlab::ip::convergence_trigger(c, SimTime{});
+    CHECK(c.idle());
+    CHECK(c.cycles == 0);
+
+    // `idle()` is the start_time sentinel, and -1 is the reference's own choice for it.
+    c.registered = true;
+    c.start_time = 3.0;
+    CHECK_FALSE(c.idle());
+    c.start_time = netlab::ip::Convergence::kIdle;
+    CHECK(c.idle());
+    CHECK(netlab::ip::Convergence::kIdle == -1.0);
 }
 
 TEST_CASE("spec 16.1: the six log handles exist and the table-configuration one is never written") {

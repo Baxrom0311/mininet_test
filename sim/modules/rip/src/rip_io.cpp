@@ -51,18 +51,13 @@ void RipV3::wait_exit() {
         return;
     }
     if (intrpt_type_ == IntrptType::EndSim) {
-        // The convergence duration of this node: the window its route-table activity spanned
-        // (spec 15.3). The reference's convergence package measures the same window through
-        // oms_routing_convergence; ours writes it once, at the end of the run. Only the LOCAL
-        // statistic is written: `RIP.Network Convergence Duration (sec)` is the aggregate the
-        // convergence package maintains for the whole network, and filling it with one node's
-        // own window would turn it into N unrelated samples (spec 19.6, 18.14.5).
-        if (st_->convergence_events > 0 && conv_stats_[0]) {
-            const double duration = st_->convergence_last.ps() > st_->convergence_first.ps()
-                                        ? (st_->convergence_last - st_->convergence_first).seconds()
-                                        : 0.0;
-            (void)op_stat_write(*conv_stats_[0], duration);
-        }
+        // No convergence write here any more (finding R1). This used to write ONE Duration sample
+        // at end of simulation, spanning the whole window this node's route-table activity covered
+        // -- so a run with five separate disturbances produced one sample covering all five.
+        // `oms_routing_convergence` writes one sample per cycle, from the package's idle timer, and
+        // ours now does too. A cycle still open when the run ends is simply never closed, which is
+        // the reference's behaviour as well: `_timer_expiry` is the only writer and an interrupt
+        // scheduled past the stop time does not fire.
         small_flush_entry_emit();
         return;
     }

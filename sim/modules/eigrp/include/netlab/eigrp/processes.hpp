@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "netlab/ip/convergence.hpp"
 #include "netlab/eigrp/config.hpp"
 #include "netlab/eigrp/engine.hpp"
 #include "netlab/eigrp/host.hpp"
@@ -81,7 +82,13 @@ struct ModuleMemory {
     std::uint64_t packets_received = 0;
     std::uint64_t packets_sent = 0;
     std::uint64_t packets_from_unsupported_as = 0;
-    std::uint64_t convergence_events = 0;
+    // The shared routing-convergence object (finding R1). The reference's handle hangs off the
+    // route table (`(my_as_params_ptr->route_table)->convergence_handle`), i.e. one per AS; ours is
+    // per module, which is where this module registers the four statistics, and the difference is
+    // only visible on a node running several EIGRP autonomous systems. See
+    // netlab/ip/convergence.hpp.
+    netlab::ip::Convergence convergence;
+    std::uint64_t convergence_events = 0;  // diagnostics only; no statistic is derived from it
     bool shutdown = false;
 };
 

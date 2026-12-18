@@ -189,13 +189,14 @@ void Eigrp::stats_register() {
     mm.rcvd_pkts = op_stat_reg(stat_name::rcvd_pkts, kStatIndexNone, OPC_STAT_LOCAL).value_or(Stathandle{});
     mm.g_sent_bits = op_stat_reg(stat_name::sent_bits, kStatIndexNone, OPC_STAT_GLOBAL).value_or(Stathandle{});
     mm.g_rcvd_bits = op_stat_reg(stat_name::rcvd_bits, kStatIndexNone, OPC_STAT_GLOBAL).value_or(Stathandle{});
-    // The convergence statistics of spec 17.3. The reference registers them through
-    // `oms_routing_convergence_register`, which no module of ours provides yet; the four names
-    // are registered directly instead (recorded in sim/docs/eigrp.md).
-    mm.conv_duration =
-        op_stat_reg(stat_name::router_conv_duration, kStatIndexNone, OPC_STAT_LOCAL).value_or(Stathandle{});
-    mm.conv_activity =
-        op_stat_reg(stat_name::router_conv_activity, kStatIndexNone, OPC_STAT_LOCAL).value_or(Stathandle{});
+    // The convergence statistics of spec 17.3, through the shared package the reference registers
+    // them with -- `oms_routing_convergence_register`, which this tree has had since the OSPF wave
+    // and which this module said it did not (finding R1). The package registers and owns the two
+    // LOCAL series and is the only thing that writes them.
+    netlab::ip::convergence_register(mm.convergence, netlab::ip::convergence_tau(),
+                                     stat_name::router_conv_duration, stat_name::router_conv_activity);
+    mm.conv_duration = mm.convergence.duration;
+    mm.conv_activity = mm.convergence.activity;
     mm.net_conv_duration =
         op_stat_reg(stat_name::network_conv_duration, kStatIndexNone, OPC_STAT_GLOBAL).value_or(Stathandle{});
     mm.net_conv_activity =
@@ -973,15 +974,15 @@ void EigrpAs::log(LogKind k, std::string text) {
 void EigrpAs::convergence_event() {
     if (mm_ == nullptr) return;
     ++mm_->convergence_events;
-    // spec 17.3: EIGRP only signals that its table is about to change; the four series themselves
-    // belong to the shared `oms_routing_convergence` machinery, which decides when a convergence
-    // interval starts and ends. The two Activity series are that signal, so they are written
-    // here. The two Duration series are the *length* of an interval, which nothing in this model
-    // delimits -- writing the current clock into them, as this did, makes the named statistic a
-    // straight y = x line, which is worse than empty for a comparison against a capture. They
-    // stay registered, so the names exist, and unwritten until the shared machinery does.
-    (void)op_stat_write(mm_->conv_activity, 1.0);
-    (void)op_stat_write(mm_->net_conv_activity, 1.0);
+    // spec 17.3: EIGRP only signals that its table is about to change, and the shared package
+    // decides when a convergence interval starts and ends. `eigrp_as.pr.c:2047` and `:2132` pass
+    // `op_sim_time()` -- EIGRP has no SPF whose scheduled time it could signal instead.
+    //
+    // The trigger writes NOTHING. Until 2026-12-18 this wrote a bare 1.0 into both Activity series
+    // on every signal, with no matching 0 and no Duration at all, because the comment here said the
+    // shared machinery did not exist -- it had existed since the OSPF wave, in another module. That
+    // was finding R1.
+    netlab::ip::convergence_trigger(mm_->convergence, op_sim_time().value_or(SimTime{}));
 }
 
 bool EigrpAs::trace_active(std::string_view label) const {

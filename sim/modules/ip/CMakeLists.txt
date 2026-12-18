@@ -4,6 +4,7 @@ add_library(netlab_ip
   src/iface.cpp
   src/fib.cpp
   src/qos.cpp
+  src/convergence.cpp
   src/module_data.cpp
   src/stats.cpp
   src/config.cpp

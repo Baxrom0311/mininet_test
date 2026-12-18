@@ -165,6 +165,15 @@ Three further divergences are ours, not fixes of a defect:
   cycle and arms a call interrupt at `now + tau`; all three `op_stat_write_t` calls live in
   `_timer_expiry`. So the four sites of spec 15.3 are not "as the reference does" -- the reference
   has one write site, not four. See R1 in `reference-findings.md`.
+
+  **Closed 2026-12-18.** The machinery moved to `sim/modules/ip/include/netlab/ip/convergence.hpp`
+  -- where the reference keeps it, one package every routing protocol registers with -- and this
+  module now uses it. The four sites of spec 15.3 call `convergence_trigger`, which writes nothing;
+  the package's idle timer writes one `Duration` sample and a 1-then-0 `Activity` pair per cycle.
+  The end-of-simulation write is gone. **The network-level pair is still unwritten, now on both
+  halves:** the reference keeps it in one object shared by every router in the network, which
+  `sim/CONTRACT.md`'s determinism rule does not let us copy directly. The claim that the Activity
+  half was written "as the reference does" was the other half of R1.
 * **The entry blob follows the RFC where the reference has no wire format.** The Next Hop slot
   carries RFC 2453's 0.0.0.0 sentinel instead of `IPC_ADDR_INVALID` (the codec translates both
   ways, so the sentinel is what the model sees and the round trip is exact), and the metric is

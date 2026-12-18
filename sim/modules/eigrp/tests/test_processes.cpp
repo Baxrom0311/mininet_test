@@ -292,18 +292,27 @@ TEST_CASE("21.39 the statistics the node and the AS write", "[eigrp][process][ac
     CHECK(topo.stat_count("A", stat_name::as_rcvd_pkts, 0) == mm->packets_received);
     // The routing-table-size statistic is written whenever a handler changes the tables.
     CHECK_FALSE(topo.stat("A", stat_name::as_table_size, 0).empty());
-    // The convergence statistic was triggered: the two Activity series carry the trigger itself.
+    // The convergence statistic was triggered, and the shared package turned the triggers into
+    // cycles (finding R1). The trigger writes nothing itself; the package's idle timer writes both
+    // series when a cycle closes, so the Activity series is 1-then-0 per cycle and the Duration
+    // series is one sample per cycle. This used to assert a bare 1.0 per trigger and an empty
+    // Duration, because this module believed the shared machinery did not exist.
     CHECK(mm->convergence_events > 0);
-    CHECK_FALSE(topo.stat("A", stat_name::router_conv_activity).empty());
-    for (const netlab::process::Sample& x : topo.stat("A", stat_name::router_conv_activity)) {
-        CHECK(x.value == 1.0);
+    const auto activity = topo.stat("A", stat_name::router_conv_activity);
+    const auto duration = topo.stat("A", stat_name::router_conv_duration);
+    REQUIRE(mm->convergence.cycles >= 1);
+    CHECK(activity.size() == 2 * mm->convergence.cycles);
+    CHECK(duration.size() == mm->convergence.cycles);
+    for (std::size_t i = 0; i < activity.size(); i += 2) {
+        CHECK(activity[i].value == 1.0);       // the start of a cycle
+        CHECK(activity[i + 1].value == 0.0);   // its end
+        CHECK(activity[i].time <= activity[i + 1].time);
     }
-    // The two Duration series are registered and deliberately never written (spec 17.3): a
-    // sample would be the length of a convergence interval, and only the shared
-    // oms-convergence machinery delimits one. They used to carry the current simulation time,
-    // which made the series a straight y = x line.
-    CHECK(topo.stat("A", stat_name::router_conv_duration).empty());
+    for (const netlab::process::Sample& x : duration) CHECK(x.value >= 0.0);
+    // The network-level pair stays unwritten: it is the aggregate the reference keeps in ONE object
+    // shared by the whole network, which sim/CONTRACT.md's determinism rule does not let us copy.
     CHECK(topo.stat("A", stat_name::network_conv_duration).empty());
+    CHECK(topo.stat("A", stat_name::network_conv_activity).empty());
 }
 
 TEST_CASE("an interface takes its configuration row by name, not by position",

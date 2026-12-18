@@ -259,12 +259,19 @@ summarisation has its own tests.
   already implements its tau-and-cycle semantics here, with a test. The four convergence statistic
   names are registered directly and the two trigger sites of §17.3 are reproduced, but the shared
   convergence machinery OSPF, RIP and BGP will also want belongs in `ip` or a small `oms` module and
-  has not been put there yet. Consequence to know when reading results: the two **Activity** series carry
-  the trigger (1.0 per event) and the two **Duration** series are registered and never written. A
-  Duration sample is the length of a convergence interval, which only that shared machinery
-  delimits; the module used to write the current simulation time into them, which made a named
-  statistic a straight y = x line and would have made a comparison against an OPNET capture
-  meaningless.
+  **Closed 2026-12-18.** The machinery moved to
+  `sim/modules/ip/include/netlab/ip/convergence.hpp` -- where the reference keeps it, one package
+  every routing protocol registers with -- and this module now uses it. The two trigger sites of
+  §17.3 call `convergence_trigger`, which writes nothing; the package's idle timer writes one
+  `Duration` sample and a 1-then-0 `Activity` pair per cycle, so the Duration series is no longer
+  empty and the Activity series is no longer a bare 1.0 per event. **The network-level pair is
+  still unwritten:** the reference keeps it in one object shared by every router in the network,
+  which `sim/CONTRACT.md`'s determinism rule does not let us copy directly.
+
+  One difference remains, and it is small: the reference's handle hangs off the route table
+  (`(my_as_params_ptr->route_table)->convergence_handle`), so one per autonomous system, and ours
+  is per module. It is visible only on a node running several EIGRP autonomous systems, where the
+  reference would report a cycle per AS and we report one covering all of them.
 * **Route filters and offset-list access lists are this module's own**, an ordered permit/deny
   prefix list with an implicit deny (`RouteFilter` in `config.hpp`). The routing core's
   `PolicyEngine` owns the full prefix-list and route-map machinery; wiring EIGRP's `Route Filters`,

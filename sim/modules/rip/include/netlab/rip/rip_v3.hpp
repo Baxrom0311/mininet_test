@@ -21,6 +21,7 @@
 #include "netlab/ip/routing_api.hpp"
 #include "netlab/process/kp.hpp"
 #include "netlab/process/process.hpp"
+#include "netlab/ip/convergence.hpp"
 #include "netlab/rip/attributes.hpp"
 #include "netlab/rip/constants.hpp"
 #include "netlab/rip/formats.hpp"
@@ -123,9 +124,13 @@ struct RipState {
     std::uint64_t triggered_updates_cancelled = 0;
     std::uint64_t route_timeouts = 0;
     std::uint64_t route_flushes = 0;
-    std::uint64_t convergence_events = 0;
-    SimTime convergence_first{};
-    SimTime convergence_last{};
+    // The shared routing-convergence object (finding R1). Until 2026-12-18 this module counted
+    // events and wrote the Duration once at end of simulation, spanning the node's whole activity
+    // instead of one sample per cycle, and wrote the Activity series as an instantaneous 1-then-0
+    // at the trigger -- the reference's trigger writes no sample at all. See
+    // netlab/ip/convergence.hpp.
+    netlab::ip::Convergence convergence;
+    std::uint64_t convergence_events = 0;  // diagnostics only; no statistic is derived from it
     std::uint64_t packets_leaked = 0;  // always 0: our port destroys what the model leaks
     std::vector<LogRecord> logs;
     std::vector<SentRecord> sent;
