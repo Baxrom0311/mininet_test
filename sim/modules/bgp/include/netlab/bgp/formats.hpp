@@ -115,9 +115,10 @@ process::KpResult<ErrorCode> notification_error_of(const packet::Packet& pk);
 // 7.4: builds the UPDATE, attaches the payload and sets the total size to
 // `kUpdateFixedBits + update_size_bits(...)`.
 //
-// Our `op_pk_bulk_size_set` replaces a packet's own size instead of adding to the field sizes
-// the way the reference's does, so the size is installed with `op_pk_total_size_set`; the number
-// is the same either way (sim/docs/bgp.md).
+// The size is installed with `op_pk_total_size_set`, not `op_pk_bulk_size_set`: our format
+// declares real field widths where the reference's declares pseudo fields, so the bulk size --
+// which since finding K4 adds to the fields rather than replacing them -- would double-count
+// them. The number is the same either way (sim/docs/bgp.md).
 process::KpResult<packet::Packet> update_packet_create(std::vector<MpPrefix> withdrawn, std::vector<MpPrefix> nlri,
                                                        std::optional<PathAttrs> attrs, const Deviations& dev);
 

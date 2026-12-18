@@ -30,6 +30,18 @@ Depends only on `core` (SimTime). Behaviour requirements only were taken from th
   `sim/modules/validate/tests/test_format_agreement.cpp`, which holds every module's declarations
   of a shared name to the same rule and pins the ones still disagreeing.
 
+- **Bulk size.** A packet's own size is its *structural* size -- the abstract override if one is
+  installed, else the sum of its format's field sizes -- **plus** a separate bulk size. The
+  reference's `op_pk_bulk_size_set` adds unstructured bulk to the declared fields rather than
+  replacing them, and `ip/ip_encap_v4.pr.c:494-549` depends on exactly that: the IP datagram's
+  `data` field is declared zero-sized "in order to allow breaking of the packet into
+  pre-determined arbitrarily small sizes", and the bulk size then carries the payload's size while
+  the 160-bit header field still counts. Matching that also needs a nested-packet field to be able
+  to declare its own width, so `FieldDef` carries `PacketFieldSize`: `Inherited` charges the packet
+  the field holds (`tcp_seg_v2.pk.m`, `ethernet_v2.pk.m`), `Declared` charges the declared width
+  whatever it holds, zero included (`ip_dgram_v4.pk.m`). An unformatted packet has no fields, so its
+  whole size is its bulk size. Finding K4. What `op_pk_total_size_set` solves for still differs
+  from the reference and is finding K10.
 - **Declared defaults.** A `FieldDef` carries `std::optional<FieldDefault> initial` — the value the
 - A field also carries a **set flag**, and it is not derived from the value. The reference's format files declare it per field as a `set` or `unset` token after the size (778 `set`, 475 `unset` across `*/*.pk.m`); any setter raises it, a strip or a destructive get lowers it, and a field that declares a default starts set because the default is its value. A legal zero therefore reads back as SET -- `tcp/tcp_seg_v2.pk.m` declares `Window Scaling Option` `unset` and `tcp_conn_v3.pr.c:3440-3447` writes a shift of exactly 0 at the default receive buffer, which `:6227` must still see as set. Recomputing the flag from the value was finding K3.
   field holds before anything writes it — and `Record`'s constructor uses it. This mirrors the

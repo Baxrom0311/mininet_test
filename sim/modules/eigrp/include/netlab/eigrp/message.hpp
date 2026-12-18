@@ -3,10 +3,10 @@
 // two TLVs, their declared sizes and the encoding our `packet` module needs.
 //
 // The declared field sizes are the reference's: Opcode 8, AS 32, header 120, and the two
-// structure fields 0, so the header is 160 bits = 20 bytes. The real payload size is carried by
-// the packet's own (bulk) size, which is set to `kPacketHeaderSize + tlv_bits` -- our `packet`
-// module's abstract own size replaces the field sum instead of adding to it, which is the one
-// mechanical difference from `op_pk_bulk_size_set` (spec 20.6).
+// structure fields 0, so the header is 160 bits = 20 bytes. The real payload size is installed
+// with `op_pk_total_size_set` as `kPacketHeaderSize + tlv_bits`, which solves for the structural
+// size; the reference reaches the same total through `op_pk_bulk_size_set`, whose bits ADD to the
+// declared fields (spec 20.6, and findings K4 and K10).
 #include <cstdint>
 #include <optional>
 #include <string>

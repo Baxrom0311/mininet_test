@@ -15,6 +15,15 @@ namespace netlab::packet {
 // Order matches the alternative order of Value (value.hpp).
 enum class FieldKind : unsigned { UInt = 0, Int = 1, Double = 2, String = 3, Bytes = 4, Packet = 5 };
 
+// How much a nested-packet field contributes to the enclosing packet's size. The reference's
+// format files record this per field as the literal token `inherited` or as a number:
+// `tcp/tcp_seg_v2.pk.m` and `ethernet/ethernet_v2.pk.m` both declare `data` as
+// `packet, inherited`, while `ip/ip_dgram_v4.pk.m` declares `data` as `packet, 0` and lets
+// `op_pk_bulk_size_set` carry the payload's size instead (`ip/ip_encap_v4.pr.c:494-549` says so in
+// as many words). `Declared` with a non-zero width is the third state the reference files allow.
+// Meaningful only for FieldKind::Packet. Finding K4.
+enum class PacketFieldSize : unsigned { Inherited = 0, Declared = 1 };
+
 // The value a field starts at, as the reference's format files declare it. Deliberately narrower
 // than Value: it carries no nested packet and no byte string, because the reference declares only
 // integer, real, string and OPC_NIL defaults, and because Value would make this header depend on
@@ -28,8 +37,9 @@ struct FieldDef {
     // range but adds nothing to the packet's size (such a format is not serializable), which is
     // how the application-layer packet formats of the reference library declare their fields.
     // Double: 64. String/Bytes: multiple of 8, 0 = variable length
-    // (size follows the stored value; such fields are not serializable). Packet: must be 0
-    // (size follows the nested packet; not serializable).
+    // (size follows the stored value; such fields are not serializable). Packet: 0 unless
+    // `packet_size` is `Declared`, in which case `bits` is the declared contribution and may be
+    // zero; not serializable either way.
     unsigned bits = 0;
 
     // The value the field holds before anything writes it. The reference's format files declare
@@ -53,6 +63,9 @@ struct FieldDef {
     // value; `h323/h225_ras_pkt.pk.m` shows exactly that pairing (`32, -1, set`). See finding K3
     // and `netlab/packet/record.hpp`.
     bool initially_set = false;
+    // Only for FieldKind::Packet; see PacketFieldSize. Declared last so that the positional
+    // aggregate initialisations elsewhere keep their meaning.
+    PacketFieldSize packet_size = PacketFieldSize::Inherited;
 
     static FieldDef uint_(std::string n, unsigned bits, std::optional<std::uint64_t> init = {}) {
         FieldDef d{std::move(n), FieldKind::UInt, bits, {}};
@@ -86,8 +99,20 @@ struct FieldDef {
         }
         return d;
     }
-    static FieldDef bytes(std::string n, unsigned bits = 0) { return {std::move(n), FieldKind::Bytes, bits, {}, false}; }
+    static FieldDef bytes(std::string n, unsigned bits = 0) {
+        FieldDef d{std::move(n), FieldKind::Bytes, bits, {}};
+        return d;
+    }
+    // A nested-packet field whose size follows the packet it holds (the reference's `inherited`).
     static FieldDef packet(std::string n) { return {std::move(n), FieldKind::Packet, 0, {}}; }
+    // A nested-packet field of a declared size, which the enclosing packet is charged whatever it
+    // holds -- including the reference's zero-sized `data`, which charges nothing and leaves the
+    // payload's size to `op_pk_bulk_size_set`. Finding K4.
+    static FieldDef packet_sized(std::string n, unsigned bits) {
+        FieldDef d{std::move(n), FieldKind::Packet, bits, {}};
+        d.packet_size = PacketFieldSize::Declared;
+        return d;
+    }
 };
 
 // Plain value type: a format definition before validation. Usable by other modules as data.

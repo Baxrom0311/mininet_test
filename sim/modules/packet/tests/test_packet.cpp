@@ -225,3 +225,84 @@ TEST_CASE("simulator attributes live in the packet body") {
     CHECK(inner->attrs().stamp_owner == 11);
     CHECK(inner->attrs().priority == 3.5);
 }
+
+// --- Finding K4: the bulk size is ADDITIONAL to the declared field sizes -------------------
+//
+// The reference's documented idiom, `ip/ip_encap_v4.pr.c:494-549`: the IP datagram's `data` field
+// is declared `packet, 0` in `ip/ip_dgram_v4.pk.m` "in order to allow breaking of the packet into
+// pre-determined arbitrarily small sizes", and "the bulk size attribute of the IP packet will
+// instead be used to model the size of the encapsulated data". That works only if the bulk size
+// adds to the 160-bit header field rather than replacing it.
+
+TEST_CASE("K4: a zero-sized nested-packet field charges nothing and the bulk size adds to the fields",
+          "[packet][k4]") {
+    PacketIdGenerator ids;
+    // ip_dgram_v4.pk.m, reduced to the two fields the idiom needs.
+    auto dgram_fmt = fmt({"ip_dgram_v4", {FieldDef::bytes("fields", 160), FieldDef::packet_sized("data", 0)}});
+    auto dgram = Packet::create(ids, SimTime{}, dgram_fmt);
+    CHECK(dgram.size_bits() == 160);
+    CHECK(dgram.bulk_size() == 0);
+
+    auto payload = Packet::abstract(ids, SimTime{}, 8000);  // 1000 bytes from the layer above
+    REQUIRE(dgram.set_packet("data", payload));
+    // The field is declared zero-sized, so holding a packet changes nothing.
+    CHECK(dgram.size_bits() == 160);
+
+    dgram.set_bulk_size(8000);  // op_pk_bulk_size_set (ip_pkptr, data_len * 8)
+    CHECK(dgram.size_bits() == 160 + 8000);  // the header is still counted
+    CHECK(dgram.bulk_size() == 8000);
+    CHECK(dgram.structural_size_bits() == 160);
+}
+
+TEST_CASE("K4: an inherited nested-packet field is charged the packet it holds", "[packet][k4]") {
+    PacketIdGenerator ids;
+    // tcp_seg_v2.pk.m and ethernet_v2.pk.m both declare `data` as `packet, inherited`.
+    auto seg_fmt = fmt({"seg", {FieldDef::bytes("header", 160), FieldDef::packet("data")}});
+    auto seg = Packet::create(ids, SimTime{}, seg_fmt);
+    CHECK(seg.size_bits() == 160);
+    REQUIRE(seg.set_packet("data", Packet::abstract(ids, SimTime{}, 8000)));
+    CHECK(seg.size_bits() == 160 + 8000);
+    // Adding bulk to an inherited field's format double-counts, which is exactly why the
+    // reference declares the IP datagram's `data` zero-sized instead.
+    seg.set_bulk_size(8000);
+    CHECK(seg.size_bits() == 160 + 8000 + 8000);
+}
+
+TEST_CASE("K4: a nested-packet field may declare a width other than zero", "[packet][k4]") {
+    PacketIdGenerator ids;
+    auto f = fmt({"fixed", {FieldDef::packet_sized("p", 48)}});
+    auto p = Packet::create(ids, SimTime{}, f);
+    CHECK(p.size_bits() == 48);  // charged whether or not it holds anything
+    REQUIRE(p.set_packet("p", Packet::abstract(ids, SimTime{}, 9999)));
+    CHECK(p.size_bits() == 48);
+    // An inherited field, by contrast, declares no width at all, and the format is refused.
+    CHECK_FALSE(Format::make({"bad", {FieldDef{"p", FieldKind::Packet, 48, {}}}}).has_value());
+    CHECK(Format::make({"good", {FieldDef::packet_sized("p", 48)}}).has_value());
+}
+
+TEST_CASE("K4: an unformatted packet's whole size is its bulk size", "[packet][k4]") {
+    PacketIdGenerator ids;
+    auto a = Packet::abstract(ids, SimTime{}, 12000);
+    CHECK(a.size_bits() == 12000);
+    CHECK(a.bulk_size() == 12000);          // what op_pk_bulk_size_get must report
+    CHECK(a.structural_size_bits() == 0);   // it has no fields
+    CHECK_FALSE(a.abstract_size().has_value());
+}
+
+TEST_CASE("K4: the structural override and the bulk size are independent", "[packet][k4]") {
+    PacketIdGenerator ids;
+    auto p = Packet::create(ids, SimTime{}, hdr());
+    CHECK(p.size_bits() == 116);
+    p.set_bulk_size(84);
+    CHECK(p.size_bits() == 200);
+    p.set_abstract_size(16);  // the override replaces the FIELDS, not the bulk
+    CHECK(p.structural_size_bits() == 16);
+    CHECK(p.size_bits() == 100);
+    p.set_abstract_size(std::nullopt);
+    CHECK(p.size_bits() == 200);
+    // A copy carries its own bulk size.
+    auto c = p.clone(ids);
+    c.set_bulk_size(0);
+    CHECK(p.size_bits() == 200);
+    CHECK(c.size_bits() == 116);
+}

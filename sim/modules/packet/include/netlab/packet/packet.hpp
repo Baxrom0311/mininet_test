@@ -84,7 +84,21 @@ public:
     Packet clone(PacketIdGenerator& ids) const;
 
     std::uint64_t size_bits() const;
+    // This layer's size: its structural size plus its bulk size. The two are separate because the
+    // reference's `op_pk_bulk_size_set` ADDS unstructured bulk to the sizes the format's fields
+    // declare rather than replacing them -- `ip/ip_encap_v4.pr.c:494-549` builds a datagram whose
+    // `data` field is declared zero-sized precisely so the bulk size can carry the payload's size
+    // without the 160-bit header being lost. Until 2026-12-18 there was one slot and bulk replaced
+    // the fields, so that documented idiom dropped the header (finding K4).
     std::uint64_t own_size_bits() const;
+    // This layer's size without its bulk: the structural override if one is installed, else the
+    // sum of the format's field sizes.
+    std::uint64_t structural_size_bits() const;
+    std::uint64_t bulk_size() const;
+    void set_bulk_size(std::uint64_t bits);
+    // Overrides the structural size of this layer, which is our own abstraction and not the
+    // reference's: a model that knows the bits it occupies states them instead of declaring fields
+    // of the right widths. Independent of the bulk size, which is added to whichever applies.
     void set_abstract_size(std::optional<std::uint64_t> bits);
     std::optional<std::uint64_t> abstract_size() const;
 

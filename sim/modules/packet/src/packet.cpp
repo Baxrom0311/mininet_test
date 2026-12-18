@@ -16,6 +16,7 @@ struct Packet::Body {
     SimTime ctime;
     Record rec;
     std::optional<std::uint64_t> abstract;
+    std::uint64_t bulk = 0;
     std::optional<Packet> payload;
     std::optional<Ici> ici;
     Attrs attrs;
@@ -36,7 +37,10 @@ Packet Packet::create(PacketIdGenerator& ids, SimTime now, std::shared_ptr<const
 
 Packet Packet::abstract(PacketIdGenerator& ids, SimTime now, std::uint64_t size_bits, PacketPool* pool) {
     Packet p = create(ids, now, nullptr, pool);
-    p.body_->abstract = size_bits;
+    // An unformatted packet has no fields, so in the reference its whole size IS its bulk size and
+    // `op_pk_bulk_size_get` on one returns that size. Carrying it in `bulk` rather than in the
+    // structural override is what makes that true here as well (finding K4).
+    p.body_->bulk = size_bits;
     return p;
 }
 
@@ -70,7 +74,15 @@ Packet Packet::clone(PacketIdGenerator& ids) const {
     return c;
 }
 
-std::uint64_t Packet::own_size_bits() const { return body_->abstract ? *body_->abstract : body_->rec.size_bits(); }
+std::uint64_t Packet::structural_size_bits() const {
+    return body_->abstract ? *body_->abstract : body_->rec.size_bits();
+}
+std::uint64_t Packet::own_size_bits() const { return structural_size_bits() + body_->bulk; }
+std::uint64_t Packet::bulk_size() const { return body_->bulk; }
+void Packet::set_bulk_size(std::uint64_t bits) {
+    detach();
+    body_->bulk = bits;
+}
 std::uint64_t Packet::size_bits() const {
     std::uint64_t total = 0;  // iterative: nesting depth must not consume stack
     for (const Packet* p = this; p; p = p->payload()) total += p->own_size_bits();
@@ -142,6 +154,10 @@ const std::vector<TraceEntry>& Packet::trace() const { return body_->trace; }
 Status Packet::serialize_into(BitWriter& w) const {
     const Body& b = *body_;
     if (b.abstract) return fail(Errc::not_serializable, "packet has an abstract size override");
+    // Unstructured bulk is a size with no content, so there is nothing to write for it. Before
+    // 2026-12-18 an unformatted packet carried its size in the override above and was caught
+    // there; it now carries it as bulk (finding K4).
+    if (b.bulk != 0) return fail(Errc::not_serializable, "packet carries unstructured bulk");
     if (b.rec.format()) {
         const Format& f = *b.rec.format();
         if (!f.serializable())

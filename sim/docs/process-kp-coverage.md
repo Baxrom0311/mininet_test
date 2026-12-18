@@ -68,9 +68,9 @@ Provenance (so that name fidelity is not taken on trust): `kernel name` is yes w
 | pk | `op_pk_creation_time_get` | implemented | yes | 68 |  |
 | pk | `op_pk_creation_mod_get` | implemented | yes | 9 |  |
 | pk | `op_pk_total_size_get` | implemented | yes | 936 |  |
-| pk | `op_pk_total_size_set` | implemented | yes | 119 | adjusts the own (bulk) size, payload unchanged |
+| pk | `op_pk_total_size_set` | implemented | yes | 119 | solves for the structural size, not the bulk (K10) |
 | pk | `op_pk_bulk_size_get` | implemented | yes | 5 |  |
-| pk | `op_pk_bulk_size_set` | implemented | yes | 116 |  |
+| pk | `op_pk_bulk_size_set` | implemented | yes | 116 | added to the field sizes, not replacing them (K4) |
 | pk | `op_pk_format` | implemented | yes | 158 | empty string for unformatted |
 | pk | `op_pk_format_print_proc_set` | unimplemented | yes | 72 |  |
 | pk | `op_pk_print` | adapted | yes | 47 | one line into the network log |
