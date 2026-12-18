@@ -48,8 +48,13 @@ Result<std::shared_ptr<const Format>> Format::make(FormatDef def) {
                 }
                 break;
             case FieldKind::Packet:
-                if (fd.bits != 0) return bad("packet field has no declared width");
-                variable = true;
+                // `inherited`: the field is charged whatever packet it holds, so the enclosing
+                // packet has no fixed width. `Declared`: the field is charged its declared width
+                // whatever it holds, which may be zero -- `ip/ip_dgram_v4.pk.m` declares `data`
+                // that way. Neither is serializable, because a nested packet is not a bit field.
+                if (fd.packet_size == PacketFieldSize::Inherited && fd.bits != 0)
+                    return bad("inherited packet field has no declared width");
+                if (fd.packet_size == PacketFieldSize::Inherited) variable = true;
                 ser = false;
                 break;
             default: return bad("unknown kind");

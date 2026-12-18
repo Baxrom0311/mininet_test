@@ -320,7 +320,14 @@ TEST_CASE("packet field KPs, encapsulation, priority and stamps") {
         check(op_pk_encap(outer, std::move(taken)).has_value());
         check(*op_pk_total_size_get(outer) == 140);
         check((*op_pk_encap_pk_access(outer))->id() == inner_id);
-        check(op_pk_total_size_set(outer, 150).has_value() && *op_pk_bulk_size_get(outer) == 50);
+        // K4/K10: the bulk size is now its own slot, and op_pk_total_size_set solves for the
+        // structural override and clears the bulk, so the total is 150 and the bulk is 0.
+        check(op_pk_total_size_set(outer, 150).has_value() && *op_pk_total_size_get(outer) == 150);
+        check(*op_pk_bulk_size_get(outer) == 0);
+        // The same call on a formatted packet ADDS bulk to the fields rather than replacing them.
+        auto bulky = *op_pk_create(0);
+        check(op_pk_bulk_size_set(bulky, 320).has_value() && *op_pk_bulk_size_get(bulky) == 320 &&
+              *op_pk_total_size_get(bulky) == 320);
         check(!op_pk_total_size_set(outer, 10).has_value());
         auto back = *op_pk_decap(outer);
         check(back.id() == inner_id && *op_pk_total_size_get(outer) == 50 && !op_pk_decap(outer).has_value());

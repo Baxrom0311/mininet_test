@@ -2304,19 +2304,49 @@ should not spend it again.
 ### K4 — op_pk_bulk_size_set is ADDITIONAL to the format's field sizes; ours replaces them
 
 - **Module:** process
-- **Status:** open, VERIFIED
+- **Status:** closed 2026-12-18, VERIFIED
 - **Reference:** `ip/ip_encap_v4.pr.c:492-498`, `:549`; `ip/ip_dgram_sup.ex.c:231-237`; `wimax/wimax_support.ex.c:3338-3342`; `rip/rip_v3.pr.c:1613`; `eigrp/eigrp_msg_support.ex.c:302`; `ip/ip_dgram_v4.pk.m` declares `data` = packet, size **0**, while `tcp/tcp_seg_v2.pk.m` declares `data` = packet, size **inherited**
-- **Ours:** `sim/modules/process/src/kp.cpp:408-422`; `sim/modules/packet/src/packet.cpp:73-78`; `src/record.cpp:105-128`; `src/format.cpp:45-48`
+- **Ours:** `sim/modules/process/src/kp.cpp`; `sim/modules/packet/src/packet.cpp`; `src/record.cpp`; `src/format.cpp`
 - **What differs:** Reference total = sum of declared field sizes + bulk + encapsulated, and a
-  packet field contributes its DECLARED size, which may be 0, a number, or inherited. Ours has one
-  slot -- either an abstract override or the field sum -- and a packet field is always inherited;
-  `format.cpp:45` refuses to give one a width at all. So the reference's documented idiom, a zero-
-  sized `data` field plus a bulk size, drops our 160-bit IP header or double-counts the payload.
-- **Observable:** Any model following that idiom reports a datagram 20 bytes short or double-
-  counted. Three modules already state the deviation --
-  `bgp/include/netlab/bgp/formats.hpp:118-119` spells it out -- yet **`process-kp-coverage.md`
-  marks `op_pk_bulk_size_set` implemented with no note**, i.e. claims the same observable
+  packet field contributes its DECLARED size, which may be 0, a number, or inherited. Ours had one
+  slot -- either an abstract override or the field sum -- and a packet field was always inherited;
+  `format.cpp` refused to give one a width at all. So the reference's documented idiom, a zero-
+  sized `data` field plus a bulk size, dropped our 160-bit IP header or double-counted the payload.
+- **Observable:** Any model following that idiom reported a datagram 20 bytes short or double-
+  counted. Three modules stated the deviation --
+  `bgp/include/netlab/bgp/formats.hpp` spelled it out -- yet **`process-kp-coverage.md`
+  marked `op_pk_bulk_size_set` implemented with no note**, i.e. claimed the same observable
   semantics.
+- **Closed:** a packet now carries `bulk` as a slot of its own, added to whichever structural size
+  applies, and `FieldDef` carries `PacketFieldSize`, so a nested-packet field either inherits the
+  packet it holds (the reference's `inherited`, which is what `tcp_seg_v2.pk.m` and
+  `ethernet_v2.pk.m` declare) or is charged a declared width, zero included (what
+  `ip_dgram_v4.pk.m` declares). An unformatted packet carries its size as bulk, so
+  `op_pk_bulk_size_get` on one reports that size as the reference's does. The two TCP sites that
+  used `op_pk_bulk_size_set` as an override now say `set_abstract_size`, which is what they meant;
+  every size in the tree is unchanged. What `op_pk_total_size_set` solves for is a separate
+  difference and is recorded as K10.
+
+### K10 — op_pk_total_size_set solves for the bulk size in the reference and for the structural size here
+
+- **Module:** process
+- **Status:** open, VERIFIED
+- **Reference:** `ethernet/ethernet_mac_v2.pr.c:1391`; `ip/ip_rte_support.ex.c:5077`, `:5139`; `rsvp/rsvp_msg_support.ex.c:332`; `applications/tpal_app_support.ex.c:307`, `:459`
+- **Ours:** `sim/modules/process/src/kp.cpp`, `op_pk_total_size_set`
+- **What differs:** The reference installs a total size by adjusting the unstructured bulk and
+  leaving every declared field size alone, so a total smaller than the structure already occupies
+  cannot be expressed and the call FAILS -- which is why two of its call sites test the return
+  value. Ours solves for this layer's structural override and clears the bulk, so it fails only
+  when the requested total is below the encapsulated payload.
+- **Observable:** Two consequences. A model that sets the total and then writes a variable-width
+  field sees the total move in the reference and stay put here. And a model that asks for a total
+  below its own field sum is refused there and obeyed here. The second is why this is still open
+  rather than fixed with K4: our application formats declare real field widths where the
+  reference's declare pseudo fields of size zero, and several of our models
+  (`apps/src/common.cpp` `gna_pk_create`, `apps/src/custom.cpp`) set the total before writing the
+  packet's strings. Closing K10 means first making those formats declare pseudo fields the way the
+  reference's do, which needs a string field that holds a value and is charged nothing -- a third
+  state our `FieldDef` cannot yet express.
 
 ### K5 — op_stat_valid must be false for a statistic the user is not collecting
 

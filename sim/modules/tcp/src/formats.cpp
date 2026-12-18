@@ -217,7 +217,11 @@ process::KpResult<packet::Packet> create_segment(const SegFields& f, std::vector
         for (std::size_t i = data.size(); i > 0; --i) {
             auto rec = kp::op_pk_create_fmt(kDataFormat);
             if (!rec) return rec;
-            (void)kp::op_pk_bulk_size_set(*rec, 0);
+            // The chain's records are bookkeeping, not wire structure: they occupy no bits, and
+            // the application packets they carry are charged through the segment's own size
+            // below. A structural override says that; the bulk size would now ADD to the fields
+            // rather than replace them (finding K4).
+            rec->set_abstract_size(0);
             (void)rec->set_uint("end_seq", data[i - 1].end_seq);
             (void)rec->set_packet("app_pk", data[i - 1].pk);
             if (chain) (void)rec->set_packet("more", *chain);
@@ -225,7 +229,9 @@ process::KpResult<packet::Packet> create_segment(const SegFields& f, std::vector
         }
         (void)pk.set_packet("data", *chain);
     }
-    (void)kp::op_pk_bulk_size_set(pk, (segment_header_bytes(f) + f.data_bytes()) * 8ull);
+    // The segment occupies exactly its header plus its data, whatever widths our option fields
+    // declare, so this is a structural override and not a bulk size (finding K4).
+    pk.set_abstract_size((segment_header_bytes(f) + f.data_bytes()) * 8ull);
     return seg;
 }
 

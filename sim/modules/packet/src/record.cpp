@@ -122,6 +122,13 @@ std::uint64_t Record::size_bits() const {
                 total += fd.bits ? fd.bits : std::get<4>(values_[i]).size() * 8;
                 break;
             case FieldKind::Packet: {
+                // A field declaring its own size is charged that size whether or not it holds a
+                // packet, which is how the reference's zero-sized `data` fields charge nothing;
+                // an `inherited` field is charged the packet it holds. Finding K4.
+                if (fd.packet_size == PacketFieldSize::Declared) {
+                    total += fd.bits;
+                    break;
+                }
                 const auto& p = std::get<5>(values_[i]);
                 total += p ? p->size_bits() : 0;
                 break;

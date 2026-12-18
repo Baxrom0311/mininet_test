@@ -14,8 +14,10 @@
 // `routing information` is a variable-width Bytes field holding n route-table entries in the
 // RFC 2453 section 4 layout — AFI (2) + route tag (2) + address (4) + mask (4) + next hop (4) +
 // metric (4) = 20 bytes — which is the byte-exact encoding spec 6.2 derives for us. The model
-// charges the same 160 bits per entry through `op_pk_bulk_size_set`, so the observable sizes are
-// identical and ours is additionally decodable.
+// charges the same 160 bits per entry, so the observable sizes are identical and ours is
+// additionally decodable. The charge rides the structural size, not the bulk size: since finding
+// K4 the bulk adds to the declared fields rather than replacing them, and the `routing
+// information` field already carries those bits.
 //
 // Two slots need the RFC's own conventions rather than the reference's in-memory ones, because
 // the reference has no wire format at all (its entries live in a C structure):
