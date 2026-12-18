@@ -41,12 +41,17 @@ void register_formats(packet::FormatRegistry& reg) {
     // an `apps`-first network handed every tpal_req an AAL Type of 0 instead of 5 and an
     // Application Type of 0 instead of -2 (finding K1, the same shape as the TCP one).
     auto numd = [](std::string n, std::int64_t d) { return FieldDef::int_(std::move(n), 0, d); };
-    auto handle = [](std::string n) { return FieldDef::int_(std::move(n), 64); };
+    // A handle attribute, carrying the nil default the reference declares for every one of them in
+    // these ICI files (`@OPC_NIL@` in tpal_req, `@0@` in tpal_ind). Without it the field reads as
+    // unset and `op_ici_attr_get` fails on an attribute the reference answers (finding K2). Must
+    // stay in step with `handle()` in sim/modules/udp/src/formats.cpp, which declares the same
+    // formats; netlab_format_agreement_tests holds the two to it.
+    auto handle = [](std::string n) { return FieldDef::int_(std::move(n), 64, 0); };
     if (!reg.find(kFmtReq)) {
         (void)reg.add({std::string(kFmtReq),
                        {handle("Transport ID"), handle("Session ID"), num("flags"),
-                        handle("Application ID"), FieldDef::string("Remote Address"),
-                        FieldDef::string("Service"), num("Remote Port"), num("Local Port"),
+                        handle("Application ID"), FieldDef::string("Remote Address", 0, std::string{}),
+                        FieldDef::string("Service", 0, std::string{}), num("Remote Port"), num("Local Port"),
                         FieldDef::string("Protocol"), numd("Type of Service", 0), numd("Sess Type", 0),
                         numd("AAL Type", 5),
                         // The reference's thirteenth attribute, which this module left out until
@@ -64,7 +69,7 @@ void register_formats(packet::FormatRegistry& reg) {
     if (!reg.find(kFmtInd)) {
         (void)reg.add({std::string(kFmtInd),
                        {handle("Session ID"), handle("Application ID"), numd("flags", 0),
-                        FieldDef::string("Remote Address"), numd("Remote Port", 0), numd("Sess Type", 0),
+                        FieldDef::string("Remote Address", 0, std::string{}), numd("Remote Port", 0), numd("Sess Type", 0),
                         numd("Application Type", -1),
                         // Ours rather than the reference's: the invalid IPv4 address, so that an
                         // indication for a session that has not received a datagram yet reads as
@@ -74,8 +79,8 @@ void register_formats(packet::FormatRegistry& reg) {
     if (!reg.find(kFmtServReg)) {
         // `Protocol` is the file's FIRST attribute, not its last.
         (void)reg.add({std::string(kFmtServReg),
-                       {FieldDef::string("Protocol"), FieldDef::string("Service Name"), numd("Port", 0),
-                        FieldDef::real("Popularity"), // tpal/tpal_serv_reg.ic.m declares `Server Type@integer@@` -- no default,
+                       {FieldDef::string("Protocol"), FieldDef::string("Service Name", 0, std::string{}), numd("Port", 0),
+                        FieldDef::real("Popularity", 0.0), // tpal/tpal_serv_reg.ic.m declares `Server Type@integer@@` -- no default,
                         // i.e. no value until written (finding K2). It reads as 0 either way
                         // today; not declaring one keeps the claim honest.
                         num("Server Type")}});

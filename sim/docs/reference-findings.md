@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 169
+    open findings: 168
 
 ## Settled by a reading, and NOT a finding
 
@@ -2231,8 +2231,32 @@ should not spend it again.
 
 ### K2 — an attribute with no declared default must make op_ici_attr_get FAIL; ours returns zero and succeeds
 
-- **Module:** process
-- **Status:** open, VERIFIED for the format; PLAUSIBLE for the exact failure code
+- **Module:** process, udp, tcp, ip, apps
+- **Status:** closed 2026-12-18, VERIFIED. `op_ici_attr_get` now fails on an attribute whose format
+  declares no default, which K3's per-field flag made a one-function change: an undeclared field is
+  `unset`, and `ici_get` refuses it. Scoped to ICIs deliberately -- the evidence is the `.ic.m`
+  files and the ICI call sites, and `op_pk_nfd_get` keeps returning the value whether set or not,
+  which is why `tcp_conn_v3.pr.c:6227` guards it with `op_pk_nfd_is_set` instead of relying on the
+  get to fail.
+
+  **This found a mistake in K1's own reasoning, and it is worth recording as such.** `@OPC_NIL@` is
+  NOT the empty default. `rip/udp_command_inet.ic.m` carries `src_addr@structure@OPC_NIL@` and,
+  three lines above, `rem_addr@structure@@`: the first HAS a value, the nil one, and reads as set;
+  the second has none. K1's comment in `sim/modules/tcp/src/formats.cpp` said OPC_NIL "is the empty
+  string, already the kind's zero" and left it undeclared -- true about the VALUE and wrong about
+  the STATE, and invisible until the get started failing. `sim/tools/opnet/ici_default_check.py`
+  could not catch it because it skipped `('', 'OPC_NIL')` as one case and answered `NON-INT` for
+  every string-carried attribute, so no string attribute was ever checked.
+
+  The rewritten audit covers the nine matching reference files rather than a hand-written seven
+  (the two it lacked, `rip/udp_command_v3` and `rip/udp_command_inet`, are where this surfaced),
+  separates the two tokens, checks string and real attributes, and reads from each helper's own
+  definition whether it declares a nil default instead of assuming it from the name. It then found
+  **thirteen more undeclared defaults**, every one confirmed against the reference: six OPC_NIL
+  structures in `tpal_req`, `tpal_ind`'s `Session ID` and `Application ID` and `Remote Address`,
+  `tpal_serv_reg`'s `Service Name@0` and `Popularity@0.0`, and `RSVP Packet Route Info` in three
+  formats. `handle()` now carries the nil default in all three modules, because every handle
+  attribute in all nine files is declared nil.
 - **Reference:** `ip/ip_encap_req_v4.ic.m` (`dest_addr@integer@@`, `multicast_major_port@integer@@` -- empty default); `ip/ip_encap_ind_v4.ic.m` (six such); `ip/ip_encap_v4.pr.c:393-400`, `:299-320`; `tpal/tpal_intf_fr_v2.pr.c:1060-1064`
 - **Ours:** `sim/modules/process/src/kp.cpp:853`, `:885-888`
 - **What differs:** An EMPTY default field in the `.ic.m` is a third state -- the attribute is in

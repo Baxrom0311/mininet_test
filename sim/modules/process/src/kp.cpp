@@ -85,6 +85,20 @@ KpResult<packet::Value> rec_get(const R& obj, std::string_view f) {
     return obj.rec().at(*i);
 }
 
+// `op_ici_attr_get` on an ICI: an attribute whose format declares NO default has no value until
+// something writes one, and the get FAILS for it (finding K2). That third state is what
+// `ip_encap_v4.pr.c:394-397` uses to tell "the higher layer did not name a multicast major port"
+// (warn, then use 0) from a port it did name as 0. Scoped to ICIs deliberately: the evidence is the
+// `.ic.m` files and the ICI call sites, and `op_pk_nfd_get` keeps returning the value whether the
+// field is set or not, which is why `tcp_conn_v3.pr.c:6227` guards it with `op_pk_nfd_is_set`
+// rather than relying on the get to fail.
+KpResult<packet::Value> ici_get(const packet::Ici& ici, std::string_view f) {
+    auto i = field_index(ici, f);
+    if (!i) return kp_fail(i.error());
+    if (!ici.rec().is_set(*i)) return kp_fail(KpError::NotFound);
+    return ici.rec().at(*i);
+}
+
 KpResult<std::int64_t> value_to_int(const packet::Value& v) {
     switch (v.index()) {
         case 0: {
@@ -853,9 +867,9 @@ KpStatus op_ici_attr_set_ptr(packet::Ici& ici, std::string_view attr, void* p) {
 KpStatus op_ici_attr_set_str(packet::Ici& ici, std::string_view attr, std::string v) {
     return typed_set(ici, [&] { return ici.set_string(attr, std::move(v)); });
 }
-KpResult<packet::Value> op_ici_attr_get(const packet::Ici& ici, std::string_view attr) { return rec_get(ici, attr); }
+KpResult<packet::Value> op_ici_attr_get(const packet::Ici& ici, std::string_view attr) { return ici_get(ici, attr); }
 KpResult<std::int32_t> op_ici_attr_get_int32(const packet::Ici& ici, std::string_view attr) {
-    auto v = rec_get(ici, attr);
+    auto v = ici_get(ici, attr);
     if (!v) return kp_fail(v.error());
     auto i = value_to_int(*v);
     if (!i) return kp_fail(i.error());
@@ -864,23 +878,23 @@ KpResult<std::int32_t> op_ici_attr_get_int32(const packet::Ici& ici, std::string
     return static_cast<std::int32_t>(*i);
 }
 KpResult<std::int64_t> op_ici_attr_get_int64(const packet::Ici& ici, std::string_view attr) {
-    auto v = rec_get(ici, attr);
+    auto v = ici_get(ici, attr);
     if (!v) return kp_fail(v.error());
     return value_to_int(*v);
 }
 KpResult<double> op_ici_attr_get_dbl(const packet::Ici& ici, std::string_view attr) {
-    auto v = rec_get(ici, attr);
+    auto v = ici_get(ici, attr);
     if (!v) return kp_fail(v.error());
     return value_to_double(*v);
 }
 KpResult<void*> op_ici_attr_get_ptr(const packet::Ici& ici, std::string_view attr) {
-    auto v = rec_get(ici, attr);
+    auto v = ici_get(ici, attr);
     if (!v) return kp_fail(v.error());
     if (v->index() != 0) return kp_fail(KpError::TypeMismatch);
     return reinterpret_cast<void*>(static_cast<std::uintptr_t>(std::get<0>(*v)));
 }
 KpResult<std::string> op_ici_attr_get_str(const packet::Ici& ici, std::string_view attr) {
-    auto v = rec_get(ici, attr);
+    auto v = ici_get(ici, attr);
     if (!v) return kp_fail(v.error());
     if (v->index() != 3) return kp_fail(KpError::TypeMismatch);
     return std::get<3>(*v);

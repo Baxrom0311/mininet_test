@@ -334,13 +334,21 @@ TEST_CASE("the application ICI of a delivered datagram carries the declared fiel
     REQUIRE(f.got.size() == 2);
     const Received& inet = f.got[0];
     CHECK(inet.inet);
-    CHECK(inet.src_addr.empty());  // NIL: the sender's own address field, never written here
+    // `rip/udp_command_inet.ic.m` declares `src_addr@structure@OPC_NIL@`: the field HAS a value,
+    // the nil one, so the get succeeds and returns it. Contrast `local_minor_port` below, which is
+    // declared `@@` -- no value at all. Until 2026-12-18 both read back as a successful zero.
+    CHECK(inet.src_addr.empty());
     CHECK(inet.src_mac == -1);
     CHECK(inet.routing_instance == -1);
     CHECK(inet.status == UDPC_IND_NONE);
     CHECK(inet.conn_class == 0);
     CHECK(inet.strm_index == 0);
-    CHECK(inet.local_minor_port == 0);
+    // `local_minor_port@integer@@` in both udp_command ICI files: NO declared default, so the
+    // attribute has no value until something writes one and `op_ici_attr_get` FAILS (finding K2).
+    // The helper's fallback of -1 is what an application actually sees. Asserting 0 here was the
+    // old "every get succeeds with zero" behaviour, which erased the difference between a minor
+    // port nobody specified and one genuinely specified as 0.
+    CHECK(inet.local_minor_port == -1);
 
     const Received& v4 = f.got[1];
     CHECK(!v4.inet);

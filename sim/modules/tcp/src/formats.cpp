@@ -88,12 +88,19 @@ void register_tcp_formats(process::Network& net) {
     // of interface 0 with no route lookup (finding K1).
     //
     // `dest_addr` and `multicast_major_port` carry an EMPTY default there, which means "no value
-    // until written" (finding K2); they keep the kind's zero here. `src_addr` is declared
-    // OPC_NIL, which for the string we carry it in is the empty string, already the kind's zero.
+    // until written", and `op_ici_attr_get` FAILS for them (finding K2) -- so they are left
+    // undeclared here, which is what makes them unset.
+    //
+    // `src_addr` is declared OPC_NIL, and the distinction is the whole of K2. When K1 added these
+    // defaults this comment said OPC_NIL "is the empty string, already the kind's zero" and left it
+    // undeclared -- true about the VALUE and wrong about the STATE. A field the reference declares
+    // `@OPC_NIL@` HAS a value and reads as set; one declared `@@` has none. Leaving it undeclared
+    // made the get fail on a field the reference answers. `rip/udp_command_inet.ic.m` carries both
+    // tokens three lines apart, so they are not two spellings of one thing.
     add_shared_format(net, FormatDef{std::string(kEncapReqIci),
                                      {FieldDef::int_("connection_class", 0, 0), FieldDef::string("dest_addr"),
                                       FieldDef::int_("multicast_major_port", 0), FieldDef::int_("Type of Service", 0, 0),
-                                      FieldDef::string("src_addr"), FieldDef::int_("RSVP Packet Route Info", 64),
+                                      FieldDef::string("src_addr", 0, std::string{}), FieldDef::int_("RSVP Packet Route Info", 64, 0),
                                       FieldDef::int_("multicast_minor_port", 0, 0), FieldDef::int_("TTL", 0, 32),
                                       FieldDef::int_("ECN", 0, 0), FieldDef::int_("out_intf_index", 0, -50),
                                       FieldDef::int_("version", 0, 6), FieldDef::int_("src_mac_addr", 64, -1),
