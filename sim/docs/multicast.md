@@ -192,7 +192,7 @@ next hop.
 | IGMP host | `IGMP Host.IGMP Traffic Sent/Received (bits/sec)` and `(packets/sec)` |
 | IGMP router | `IGMP Router.IGMP Traffic Sent/Received (bits/sec)` and `(packets/sec)` |
 | PIM-SM | `PIM-SM.PIM-SM Control Traffic Sent/Received (bits/sec)` and `(packets/sec)`, `PIM-SM.PIM-SM Register Messages Sent/Received (bits/sec)` and `(packets/sec)` — each registered local **and** global |
-| per interface | `IP Interface.Multicast Traffic Sent/Received (packets/sec)` and `(bits/sec)`, with `" on <interface>"` appended |
+| per interface | `IP Interface.Multicast Traffic Sent/Received (packets/sec)` and `(bits/sec)`, with `" on <interface>"` appended. **Sent counts forwarded data, not only control** — it is written for every datagram PIM-SM hands to IP with a real interface index, which is what the reference's one funnel `ip_pim_sm_ip_process_invoke` does, and it is NOT gated on `pim_sm_status`; the Received side is (G1) |
 | convergence | `PIM-SM.Router Convergence Activity` and `… Duration`, dimensioned per group |
 
 Every one is written as "the value, then a 0 at the same simulated time", which is what makes a

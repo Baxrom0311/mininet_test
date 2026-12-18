@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 165
+    open findings: 164
 
 ## Settled by a reading, and NOT a finding
 
@@ -1304,9 +1304,9 @@ should not spend it again.
 ### G1 — the per-interface Multicast Traffic Sent statistics count only PIM control messages
 
 - **Module:** multicast
-- **Status:** open, unverified -- highest impact in multicast
+- **Status:** closed 2026-12-18, VERIFIED -- was the highest impact in multicast
 - **Reference:** `ip/ip_pim_sm.pr.c:3226-3247`, `:3244`, `:3246`, `:3176`, `:4444`
-- **Ours:** `sim/modules/multicast/src/pim.cpp:566-570`, `:1441`; `src/node.cpp:369-384`
+- **Ours:** `sim/modules/multicast/src/pim.cpp`, `send_pkt` and `mcast_pkt_forward`
 - **What differs:** `ip_pim_sm_ip_process_invoke` is the single funnel for every packet PIM-SM
   hands to IP, and writes the two per-interface sent statistics whenever `interface_to_send !=
   -1`. Control messages reach it from `send_pkt`; forwarded multicast data copies reach the SAME
@@ -1317,6 +1317,15 @@ should not spend it again.
   traffic -- roughly 0.05 pps and 5 bps per interface -- instead of the forwarded data rate. For a
   100 pkt/s, 8192-bit stream on one outgoing interface we report about 0.05 pps and 5 bps where
   the reference reports about 100 pps and 835 kbps. The received series is correct on both sides.
+- **Closed:** both paths now go through one `write_intf_sent`, which is this module's answer to the
+  reference's single funnel. Its only test is `out_intf >= 0` plus a bounds check, which matches
+  `:3244`'s lone `if (interface_to_send != -1)` -- the `pim_enabled` test ours used to apply here
+  is gone. That asymmetry is the reference's own: the RECEIVED side at `:3959` DOES gate on
+  `pim_sm_status`, and we keep our matching gate there. The negative `out_intf` test covers every
+  sentinel at once -- `kUnicastSend` (-1, the register path, which `:3246`'s comment calls out by
+  name), `kLocalGroupIface` (-5, which the forward loop already skipped, matching `:4432`) and
+  `kIfaceUndef` (-50). Measured on the new case: 17 forwarded copies produced 0 per-interface
+  samples before, and at least one each after.
 
 ### G2 — we cancel the displaced DR's pending timeout; the reference leaves it pending
 
