@@ -31,11 +31,16 @@ namespace netlab::mpls {
 struct ConstraintInfo {
     double bandwidth = 0;  // bit/s
     double delay = 0;      // seconds
-    std::int32_t max_hop_count = 0;
     std::uint32_t include_rc_bit_stream = 0;  // 32-bit resource-class mask
     std::uint32_t exclude_rc_bit_stream = 0;
     bool include_all = false;  // all-of versus any-of for the include mask
 };
+// There is deliberately no hop-count constraint. `CspfC_Resource_Type_Hop_Count` exists in the
+// reference's `include/cspf_defs.h:43` and is never used: neither of the two switches over
+// `resource_type` in `ospf/cspf_support.ex.c` -- the per-link admission test at `:459` and the
+// per-path test at `:584` -- has a case for it, and no caller anywhere in the installation ever
+// passes it to `cspf_constraint_info_list_create`. A hop-count constraint there would be accepted
+// by the variadic builder, stored, and then silently ignored. Ours used to filter on it. See M25.
 
 inline constexpr std::int32_t MPLSC_METRIC_RELATIVE = 0;
 inline constexpr std::int32_t MPLSC_METRIC_ABSOLUTE = 1;

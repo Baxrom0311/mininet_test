@@ -206,10 +206,13 @@ TEST_CASE("CSPF finds the constrained shortest path and honours every constraint
         c.delay = 0.05;
         CHECK(g.compute("A", "D", c).empty());
     }
-    SECTION("a hop limit rules out a two-hop path") {
+    SECTION("there is no hop-count constraint, because the reference ignores its own") {
+        // `CspfC_Resource_Type_Hop_Count` is declared in the reference and handled by neither of
+        // the two switches over `resource_type`, and no caller ever passes it. We used to accept
+        // a `max_hop_count` and filter on it; nothing in this tree ever set it, so removing it
+        // changes no result -- which is what the next two lines pin. M25.
         ConstraintInfo c;
-        c.max_hop_count = 1;
-        CHECK(g.compute("A", "D", c).empty());
+        CHECK(g.compute("A", "D", c) == std::vector<std::string>{"B", "D"});
         CHECK(g.compute("A", "B", c) == std::vector<std::string>{"B"});
     }
     SECTION("a failed link is not used") {
