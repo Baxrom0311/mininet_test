@@ -16,7 +16,8 @@ public:
     Record() = default;
     explicit Record(std::shared_ptr<const Format> fmt,
                     std::pmr::memory_resource* res = std::pmr::get_default_resource());
-    Record(const Record& o) : fmt_(o.fmt_), values_(o.values_, o.values_.get_allocator()) {}
+    Record(const Record& o)
+        : fmt_(o.fmt_), values_(o.values_, o.values_.get_allocator()), set_(o.set_, o.set_.get_allocator()) {}
     Record(Record&&) = default;
     Record& operator=(const Record&) = default;
     Record& operator=(Record&&) = default;
@@ -45,6 +46,20 @@ public:
     const Value& at(std::size_t index) const { return values_[index]; }
     Status set_at(std::size_t index, Value v);  // validated against the field definition
 
+    // `op_pk_fd_is_set`: whether this field has been set. The reference keeps a boolean PER FIELD,
+    // initialised from the format's `set`/`unset` token, raised by any setter and lowered by a
+    // strip -- it is NOT recomputed from the value, and that distinction is finding K3. A model
+    // that writes a legal zero must read back as set: `x25/x25_funcs.ex.c:288-293` uses the flag
+    // purely as "did the set succeed", so a clear or reset with cause 0 ("no additional
+    // information") must not look like an absent field, and
+    // `tcp/tcp_conn_v3.pr.c:3440-3447` enables window scaling on the peer only when the option
+    // field is set -- which at the default receive buffer computes a shift of exactly 0.
+    bool is_set(std::size_t index) const { return index < set_.size() && set_[index] != 0; }
+    // What a strip does: the value goes back to the format's default and the field reads unset.
+    void clear_set(std::size_t index) {
+        if (index < set_.size()) set_[index] = 0;
+    }
+
     // Sum of field sizes in bits (variable fields count their current value).
     std::uint64_t size_bits() const;
 
@@ -53,6 +68,7 @@ private:
 
     std::shared_ptr<const Format> fmt_;
     std::pmr::vector<Value> values_;
+    std::pmr::vector<std::uint8_t> set_;  // parallel to values_; see is_set()
 };
 
 // Mixin giving Packet and Ici the same typed field API. D provides rec() / rec_mut().

@@ -5,10 +5,15 @@
 namespace netlab::packet {
 
 Record::Record(std::shared_ptr<const Format> fmt, std::pmr::memory_resource* res)
-    : fmt_(std::move(fmt)), values_(res) {
+    : fmt_(std::move(fmt)), values_(res), set_(res) {
     if (!fmt_) return;
     values_.reserve(fmt_->fields().size());
-    for (const auto& f : fmt_->fields()) values_.push_back(initial_value(f));
+    set_.reserve(fmt_->fields().size());
+    for (const auto& f : fmt_->fields()) {
+        values_.push_back(initial_value(f));
+        // The format's own `set`/`unset` token, not a guess from the value (finding K3).
+        set_.push_back(f.initially_set ? 1 : 0);
+    }
 }
 
 Result<std::size_t> Record::locate(std::string_view f, FieldKind want) const {
@@ -53,6 +58,8 @@ Status Record::set_at(std::size_t i, Value v) {
         default: break;
     }
     values_[i] = std::move(v);
+    // Any successful set raises the flag, whatever the value was -- a legal zero included.
+    if (i < set_.size()) set_[i] = 1;
     return {};
 }
 

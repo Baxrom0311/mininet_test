@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 170
+    open findings: 169
 
 ## Settled by a reading, and NOT a finding
 
@@ -2247,8 +2247,23 @@ should not spend it again.
 
 ### K3 — op_pk_nfd_is_set is a per-field set flag, not "the value differs from zero"
 
-- **Module:** process
-- **Status:** open, VERIFIED
+- **Module:** process, packet
+- **Status:** closed 2026-12-18, VERIFIED -- `Record` carries a flag per field, declared by the
+  format (`FieldDef::initially_set`), raised by `set_at` (the single funnel every setter goes
+  through) and lowered by a strip or a destructive get. `op_pk_nfd_is_set` and `op_pk_fd_is_set`
+  read it. `value_is_set` is deleted, and that it compiled with no other caller is itself the proof
+  that nothing else depended on the value-derived definition. Regression tests: the four `[k3]`
+  cases in `sim/modules/packet/tests/test_format.cpp`; removing the one line that raises the flag
+  fails eight of their assertions.
+
+  **The Observable below overstated our exposure, and the correction matters.** Nothing in this
+  tree called `op_pk_nfd_is_set` in production code -- only the KP's own tests did. Our `tcp` module
+  tracks which options a segment carries in a `set_options` bitmask of its own, which is not a field
+  of `tcp/tcp_seg_v2.pk.m` at all, so window scaling worked here by a different mechanism than the
+  reference's and was never broken. **So this was a defect in the primitive with no live
+  consequence in our tree**, and the three observables are what would have broken on porting the
+  176 + 30 call sites, not what did break. `set_options` is now a redundant workaround; removing it
+  in favour of the real mechanism is worth doing and is not done here.
 - **Reference:** `x25/x25_funcs.ex.c:288-293`, `:393-397`; `tcp/tcp_conn_v3.pr.c:3440-3447`, `:921`, `:6227-6245`; `ip/ip_rte_support.ex.c:1563`, `:12202-12214`; `ip/ip_dispatch.pr.c:9143`; and the format files themselves carry a per-field `set`/`unset` token after the size -- 377 `unset` and 699 `set` across `*/*.pk.m`
 - **Ours:** `sim/modules/process/src/kp.cpp:116-126`, `:519-523`, `:584-588`
 - **What differs:** The reference keeps a boolean per field, set by any setter and cleared by a

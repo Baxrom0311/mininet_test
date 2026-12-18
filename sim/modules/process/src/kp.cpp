@@ -113,17 +113,6 @@ KpResult<double> value_to_double(const packet::Value& v) {
     }
 }
 
-bool value_is_set(const packet::Value& v) {
-    switch (v.index()) {
-        case 0: return std::get<0>(v) != 0;
-        case 1: return std::get<1>(v) != 0;
-        case 2: return std::get<2>(v) != 0.0;
-        case 3: return !std::get<3>(v).empty();
-        case 4: return !std::get<4>(v).empty();
-        case 5: return std::get<5>(v) != nullptr;
-    }
-    return false;
-}
 
 std::uint64_t value_bits(const packet::FieldDef& fd, const packet::Value& v) {
     if (fd.bits != 0) return fd.bits;
@@ -499,7 +488,10 @@ KpResult<packet::Packet> op_pk_nfd_get_pkt(packet::Packet& pk, std::string_view 
     auto inner = pk.get_packet(field);
     if (!inner) return kp_fail(map_err(inner.error().code));
     if (!inner->valid()) return kp_fail(KpError::NotFound);
+    // A destructive get hands the nested packet to the caller and leaves the field empty, which is
+    // a strip: the value goes back to nil AND the field reads unset (finding K3).
     (void)pk.rec_mut().set_at(*i, packet::default_value(packet::FieldKind::Packet));
+    pk.rec_mut().clear_set(*i);
     return *inner;
 }
 KpResult<void*> op_pk_nfd_get_ptr(const packet::Packet& pk, std::string_view field) {
@@ -517,9 +509,12 @@ KpResult<packet::Packet> op_pk_nfd_access_pkt(const packet::Packet& pk, std::str
 }
 KpResult<packet::Value> op_pk_nfd_access(const packet::Packet& pk, std::string_view field) { return op_pk_nfd_get(pk, field); }
 KpResult<bool> op_pk_nfd_is_set(const packet::Packet& pk, std::string_view field) {
-    auto v = op_pk_nfd_get(pk, field);
-    if (!v) return kp_fail(v.error());
-    return value_is_set(*v);
+    // The per-field flag, not a guess from the value. Finding K3: this used to recompute "is set"
+    // as "differs from zero", so a legal 0, 0.0, "" or empty byte string read back as unset.
+    if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
+    auto i = field_index(pk, field);
+    if (!i) return kp_fail(i.error());
+    return pk.rec().is_set(*i);
 }
 KpResult<bool> op_pk_nfd_exists(const packet::Packet& pk, std::string_view field) {
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
@@ -530,8 +525,11 @@ KpStatus op_pk_nfd_strip(packet::Packet& pk, std::string_view field) {
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
     auto i = field_index(pk, field);
     if (!i) return kp_fail(i.error());
-    auto s = pk.rec_mut().set_at(*i, packet::default_value(pk.format()->fields()[*i].kind));
+    auto s = pk.rec_mut().set_at(*i, packet::initial_value(pk.format()->fields()[*i]));
     if (!s) return kp_fail(map_err(s.error().code));
+    // A strip puts the field back to how the format declares it: the declared default (finding K1
+    // -- this used to reset to a bare zero regardless) and unset (finding K3).
+    pk.rec_mut().clear_set(*i);
     return {};
 }
 KpResult<std::uint64_t> op_pk_nfd_size(const packet::Packet& pk, std::string_view field) {
@@ -577,14 +575,17 @@ KpResult<std::uint64_t> op_pk_fd_size(const packet::Packet& pk, std::size_t inde
 KpStatus op_pk_fd_strip(packet::Packet& pk, std::size_t index) {
     if (!pk.valid() || !pk.format()) return kp_fail(KpError::InvalidFormat);
     if (index >= pk.format()->fields().size()) return kp_fail(KpError::NotFound);
-    auto s = pk.rec_mut().set_at(index, packet::default_value(pk.format()->fields()[index].kind));
+    auto s = pk.rec_mut().set_at(index, packet::initial_value(pk.format()->fields()[index]));
     if (!s) return kp_fail(map_err(s.error().code));
+    // See op_pk_nfd_strip: the declared default (K1) and unset (K3).
+    pk.rec_mut().clear_set(index);
     return {};
 }
 KpResult<bool> op_pk_fd_is_set(const packet::Packet& pk, std::size_t index) {
-    auto v = op_pk_fd_get(pk, index);
-    if (!v) return kp_fail(v.error());
-    return value_is_set(*v);
+    // See op_pk_nfd_is_set: the flag, not the value (finding K3).
+    if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
+    if (pk.format() == nullptr || index >= pk.format()->fields().size()) return kp_fail(KpError::NotFound);
+    return pk.rec().is_set(index);
 }
 
 namespace {
@@ -678,7 +679,9 @@ KpResult<packet::Packet> op_pk_fd_get_pkt(packet::Packet& pk, std::size_t index)
     auto v = pk.rec().at(index);
     if (v.index() != 5 || !std::get<5>(v) || !std::get<5>(v)->valid()) return kp_fail(KpError::NotFound);
     packet::Packet inner = *std::get<5>(v);
+    // See op_pk_nfd_get_pkt: a destructive get is a strip of that field (finding K3).
     (void)pk.rec_mut().set_at(index, packet::default_value(packet::FieldKind::Packet));
+    pk.rec_mut().clear_set(index);
     return inner;
 }
 KpResult<void*> op_pk_fd_access_ptr(const packet::Packet& pk, std::size_t index) { return op_pk_fd_get_ptr(pk, index); }

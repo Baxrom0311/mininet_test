@@ -45,28 +45,48 @@ struct FieldDef {
     // value until written, and the get fails -- that this slot cannot express; that is finding K2,
     // and it needs a per-field written flag, which is also what K3 needs.
     std::optional<FieldDefault> initial;
+    // Whether the field starts SET. The reference's format files declare this per field, as a
+    // `set` or `unset` token after the size: 778 `set` and 475 `unset` across `*/*.pk.m`. It is
+    // genuinely independent of the value -- `tcp/tcp_seg_v2.pk.m` declares `Window Scaling Option`
+    // as `integer, 32, unset, NONE` while `fc/fc_node_mac_frame.pk.m` declares a field `set` with
+    // no default at all. A field that declares a default starts set, because the default IS its
+    // value; `h323/h225_ras_pkt.pk.m` shows exactly that pairing (`32, -1, set`). See finding K3
+    // and `netlab/packet/record.hpp`.
+    bool initially_set = false;
 
     static FieldDef uint_(std::string n, unsigned bits, std::optional<std::uint64_t> init = {}) {
         FieldDef d{std::move(n), FieldKind::UInt, bits, {}};
-        if (init) d.initial = FieldDefault{std::in_place_index<0>, *init};
+        if (init) {
+            d.initial = FieldDefault{std::in_place_index<0>, *init};
+            d.initially_set = true;
+        }
         return d;
     }
     static FieldDef int_(std::string n, unsigned bits, std::optional<std::int64_t> init = {}) {
         FieldDef d{std::move(n), FieldKind::Int, bits, {}};
-        if (init) d.initial = FieldDefault{std::in_place_index<1>, *init};
+        if (init) {
+            d.initial = FieldDefault{std::in_place_index<1>, *init};
+            d.initially_set = true;
+        }
         return d;
     }
     static FieldDef real(std::string n, std::optional<double> init = {}) {
         FieldDef d{std::move(n), FieldKind::Double, 64, {}};
-        if (init) d.initial = FieldDefault{std::in_place_index<2>, *init};
+        if (init) {
+            d.initial = FieldDefault{std::in_place_index<2>, *init};
+            d.initially_set = true;
+        }
         return d;
     }
     static FieldDef string(std::string n, unsigned bits = 0, std::optional<std::string> init = {}) {
         FieldDef d{std::move(n), FieldKind::String, bits, {}};
-        if (init) d.initial = FieldDefault{std::in_place_index<3>, std::move(*init)};
+        if (init) {
+            d.initial = FieldDefault{std::in_place_index<3>, std::move(*init)};
+            d.initially_set = true;
+        }
         return d;
     }
-    static FieldDef bytes(std::string n, unsigned bits = 0) { return {std::move(n), FieldKind::Bytes, bits, {}}; }
+    static FieldDef bytes(std::string n, unsigned bits = 0) { return {std::move(n), FieldKind::Bytes, bits, {}, false}; }
     static FieldDef packet(std::string n) { return {std::move(n), FieldKind::Packet, 0, {}}; }
 };
 

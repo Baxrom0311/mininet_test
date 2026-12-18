@@ -85,7 +85,11 @@ std::string signature(const packet::Format& f) {
         s += fd.name;
         s += ':';
         s += kind_name(fd.kind);
-        s += '(' + std::to_string(fd.bits) + ")=" + default_text(fd) + " ";
+        s += '(' + std::to_string(fd.bits) + ")=" + default_text(fd);
+        // The declared initial set state is part of the agreement too (finding K3): two modules
+        // declaring the same field with different `set`/`unset` tokens would make a receiver's
+        // `op_pk_nfd_is_set` depend on which of them registered the format first.
+        s += fd.initially_set ? "/set " : "/unset ";
     }
     return s;
 }

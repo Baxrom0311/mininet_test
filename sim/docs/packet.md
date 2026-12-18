@@ -31,6 +31,7 @@ Depends only on `core` (SimTime). Behaviour requirements only were taken from th
   of a shared name to the same rule and pins the ones still disagreeing.
 
 - **Declared defaults.** A `FieldDef` carries `std::optional<FieldDefault> initial` — the value the
+- A field also carries a **set flag**, and it is not derived from the value. The reference's format files declare it per field as a `set` or `unset` token after the size (778 `set`, 475 `unset` across `*/*.pk.m`); any setter raises it, a strip or a destructive get lowers it, and a field that declares a default starts set because the default is its value. A legal zero therefore reads back as SET -- `tcp/tcp_seg_v2.pk.m` declares `Window Scaling Option` `unset` and `tcp_conn_v3.pr.c:3440-3447` writes a shift of exactly 0 at the default receive buffer, which `:6227` must still see as set. Recomputing the flag from the value was finding K3.
   field holds before anything writes it — and `Record`'s constructor uses it. This mirrors the
   reference, whose format files declare one per attribute or field: read one with
   `strings -n 1 ip/ip_encap_req_v4.ic.m` and each record comes out as
