@@ -347,11 +347,15 @@ bool Rsvp::path_state_build(PathState& ps, const PathObject& lsp) {
 
         if (h.hop_type != MPLSC_Node_Specification_Loose) {
             r::RouteHop hop;
-            // The L bit is LOOSE on every entry the reference builds, including one derived from
-            // a strict configured hop, "so that subsequent hops look up the routing table in
-            // order to determine the outgoing interface" (rsvp.pr.c:4030-4033). That is finding
-            // M18 and is not changed here: this keeps writing the configured hop type.
-            hop.L = r::STRICT_HOP;
+            // The L bit is LOOSE on every entry the reference builds, including one derived from a
+            // strict configured hop. The strict arm (rsvp.pr.c:3929-3945) does not call CSPF -- it
+            // builds a one-element path vector holding the configured address -- but it then falls
+            // into the SAME insertion loop as the CSPF arms, and that loop ends in an
+            // unconditional `next_er_hop->L = LOOSE_HOP` (:4034), "so that subsequent hops look up
+            // the routing table in order to determine the outgoing interface, even if the next hop
+            // address is known" (:4031-4033). The only other writer of `L` from a hop type,
+            // `rsvp_next_igp_hop_get`, sits inside `#if 0` (:4336-:4470) and is dead. Finding M18.
+            hop.L = r::LOOSE_HOP;
             hop.hop_address = h.hop_ip_address;
             hop.node_name = h.node_name;
             ps.explicit_route.hops.push_back(hop);

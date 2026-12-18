@@ -1883,21 +1883,31 @@ should not spend it again.
   including empty Traffic Out and Delay series at the ingress and a full set at every transit hop,
   where the reference produces two at the ingress, three at the egress and none in between.
 
-### M18 — the ERO is consumed hop-by-hop, the egress is decided by node name, and the L bit is wrong
+### M18 — the ERO is consumed hop-by-hop and the egress is decided by node name
 
 - **Module:** mpls
-- **Status:** open, unverified
-- **Reference:** `rsvp.pr.c:7950-7958`, `:9832-9849`, `:10195-10204`, `:4033`
-- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp:673-676`, `:697-701`, `:337`
+- **Status:** open, unverified -- NARROWED 2026-12-18: the L-bit third of this entry is closed
+- **Reference:** `rsvp.pr.c:7950-7958`, `:9832-9849`, `:10195-10204`; L bit at `:4034`
+- **Ours:** `sim/modules/mpls/src/proc_rsvp.cpp`, the Resv and label paths
 - **What differs:** The reference never modifies the ERO: each node scans the whole list for an
   entry whose address is local and takes the one after it, and it answers with a label when the
-  SESSION'S DESTINATION is one of its own, not when the ERO runs out. It also sets the L bit to
-  loose on every entry it builds, including entries from strict configured hops, "so that
-  subsequent hops look up the routing table". Ours erases the front entry on a NAME match, treats
-  an empty ERO as being the egress, and writes the configured hop type.
-- **Observable:** The ERO on the wire is full length at every hop there and shrinks by one here;
-  the L bit of every strict-configured hop is 1 there and 0 here; and an LSP whose configured
-  route does not end at the session destination terminates at a different node in the two models.
+  SESSION'S DESTINATION is one of its own, not when the ERO runs out. Ours erases the front entry
+  on a NAME match and treats an empty ERO as being the egress.
+- **Observable:** The ERO on the wire is full length at every hop there and shrinks by one here,
+  and an LSP whose configured route does not end at the session destination terminates at a
+  different node in the two models.
+- **The L bit, closed 2026-12-18, VERIFIED:** the reference set LOOSE on every entry it built,
+  strict configured hops included, and we wrote the configured hop type. The strict arm
+  (`:3929-3945`) does not call CSPF -- it builds a one-element path vector holding the configured
+  address -- but it falls into the SAME insertion loop as the CSPF arms, which ends in an
+  unconditional `next_er_hop->L = LOOSE_HOP` (`:4034`), "so that subsequent hops look up the
+  routing table in order to determine the outgoing interface, even if the next hop address is
+  known" (`:4031-4033`). The apparent counter-example, `rsvp_next_igp_hop_get`, which does write
+  `L` from a hop type, sits inside `#if 0` (`:4336-:4470`) and never runs; `:9857` is the only live
+  reader and therefore never takes its STRICT_HOP branch. Sequenced deliberately BEFORE the
+  ERO-consumption work above: `L` becomes load-bearing on the transit route query when that lands,
+  so fixing it first means the later change inherits the reference's behaviour rather than
+  silently changing transit next-hop selection.
 
 ### M19 — the record-route object records the upstream neighbour's address, not this node's
 

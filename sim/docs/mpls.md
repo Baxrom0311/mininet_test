@@ -6,9 +6,15 @@
 > wins.
 
 > **CSPF path selection is a permanent, deliberate deviation.** The reference picks at random among
-> candidate paths (`cspf_support.ex.c:355`, a biased uniform draw); ours is a deterministic Dijkstra.
-> Reproducing the draw would make a result depend on the partitioning, which `sim/CONTRACT.md`
-> forbids. See M25.
+> candidate paths (`ospf/cspf_support.ex.c:355`, a biased uniform draw); ours is a deterministic
+> Dijkstra. Reproducing the draw would make a result depend on the partitioning, which
+> `sim/CONTRACT.md` forbids. See M25. (The file is under `ospf/`, not `mpls/` -- there is no
+> `mpls/cspf_support.ex.c`, and the register's M25 entry pointed at the wrong directory.)
+
+> **Every ERO entry carries a LOOSE L bit**, including one built from a strict configured hop. That
+> is the reference's own rule and not an approximation: its strict arm feeds the same insertion
+> loop as its CSPF arms, and the loop writes `LOOSE_HOP` unconditionally, so that a downstream hop
+> consults the routing table even when it already knows the next hop's address. See M18.
 
 Library `netlab_mpls`, namespace `netlab::mpls`, module `sim/modules/mpls`.
 
