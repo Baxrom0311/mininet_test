@@ -14,9 +14,20 @@ using packet::FormatDef;
 
 namespace {
 // A field the reference model fills with a pointer: we carry a dense id instead, 0 == NIL.
-FieldDef handle(std::string n) { return FieldDef::int_(std::move(n), 64); }
+// A handle attribute. Every one of these in the nine reference ICI files is declared `@OPC_NIL@`
+// or `@0@` -- a DECLARED nil default, so the attribute has a value and `op_ici_attr_get` answers
+// it. That is why the default is here and not at the call sites: an undeclared field would read as
+// unset and the get would fail (finding K2). A future attribute the reference declares `@@` must
+// use num()/FieldDef::int_ directly, and sim/tools/opnet/ici_default_check.py checks that.
+FieldDef handle(std::string n) { return FieldDef::int_(std::move(n), 64, 0); }
 // A field that carries an address of either family as canonical text; "" == invalid / NIL.
 FieldDef inet_addr(std::string n) { return FieldDef::string(std::move(n)); }
+// The same, declared with OPC_NIL as its default -- which for this representation is "". The
+// distinction matters and it is not cosmetic: a field the reference declares `@OPC_NIL@` HAS a
+// value and reads as set, while one declared `@@` has none and the get fails for it (findings K1
+// and K2). `rip/udp_command_inet.ic.m` declares `src_addr@structure@OPC_NIL@` and, three lines
+// above it, `rem_addr@structure@@` -- so the two are genuinely different states in one file.
+FieldDef inet_addr_nil(std::string n) { return FieldDef::string(std::move(n), 0, std::string{}); }
 // A plain model-data integer: no wire width, unrestricted range (pseudo field).
 FieldDef num(std::string n) { return FieldDef::int_(std::move(n), 0); }
 // The same, with the default the reference's ICI file declares for the attribute. Read one with
@@ -75,7 +86,7 @@ FormatDef udp_command_inet() {
                 inet_addr("interface received"),
                 num("local_minor_port"),
                 num("inet_support", 1),
-                inet_addr("src_addr"),
+                inet_addr_nil("src_addr"),
                 FieldDef::int_("src_mac_addr", 64, -1),
                 num("incoming_intf_index", -50),
                 num("routing instance", -1),
@@ -89,7 +100,7 @@ FormatDef inet_encap_req() {
                 inet_addr("dest_addr"),
                 num("multicast_major_port"),
                 num("Type of Service", 0),
-                inet_addr("src_addr"),
+                inet_addr_nil("src_addr"),
                 handle("RSVP Packet Route Info"),
                 num("multicast_minor_port", 0),
                 num("TTL", 32),
@@ -172,8 +183,8 @@ FormatDef tpal_req() {
                 handle("Session ID"),
                 num("flags"),
                 handle("Application ID"),
-                FieldDef::string("Remote Address"),
-                FieldDef::string("Service"),
+                inet_addr_nil("Remote Address"),
+                inet_addr_nil("Service"),
                 num("Remote Port"),
                 num("Local Port"),
                 FieldDef::string("Protocol"),
@@ -196,7 +207,7 @@ FormatDef tpal_ind() {
                 handle("Session ID"),
                 handle("Application ID"),
                 num("flags", 0),
-                FieldDef::string("Remote Address"),
+                inet_addr_nil("Remote Address"),
                 num("Remote Port", 0),
                 num("Sess Type", 0),
                 num("Application Type", -1),
@@ -212,9 +223,9 @@ FormatDef tpal_serv_reg() {
     return {std::string(tpal_serv_reg_name),
             {
                 FieldDef::string("Protocol"),
-                FieldDef::string("Service Name"),
+                inet_addr_nil("Service Name"),
                 num("Port", 0),
-                FieldDef::real("Popularity"),
+                FieldDef::real("Popularity", 0.0),
                 // tpal/tpal_serv_reg.ic.m declares `Server Type@integer@@` -- an empty
                 // default, i.e. no value until written (finding K2). It reads as 0 either way
                 // today; not declaring one keeps the claim honest.

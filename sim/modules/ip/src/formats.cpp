@@ -74,7 +74,12 @@ FieldDef num(std::string n, std::int64_t init) { return FieldDef::int_(std::move
 inline constexpr std::int64_t kSrcAddrUnspecified = -16843010;
 // A structure attribute is carried as a handle into the owning module's pool, never as a pointer
 // value (sim/CONTRACT.md: a pointer must not influence results).
-FieldDef handle(std::string n) { return FieldDef::int_(std::move(n), 64); }
+// A handle attribute. Every one of these in the nine reference ICI files is declared `@OPC_NIL@`
+// or `@0@` -- a DECLARED nil default, so the attribute has a value and `op_ici_attr_get` answers
+// it. That is why the default is here and not at the call sites: an undeclared field would read as
+// unset and the get would fail (finding K2). A future attribute the reference declares `@@` must
+// use num()/FieldDef::int_ directly, and sim/tools/opnet/ici_default_check.py checks that.
+FieldDef handle(std::string n) { return FieldDef::int_(std::move(n), 64, 0); }
 
 FormatDef ici(std::string_view name, std::vector<FieldDef> f) {
     FormatDef d;
