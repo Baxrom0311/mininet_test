@@ -285,9 +285,12 @@ TEST_CASE("saturated-BSS throughput, measured against the published DCF analysis
     // the ten-station point sits 0.036 below the analysis against the 0.040 band below. The band
     // was not widened; section 6.1 of the document says why, and says this is the least
     // headroom on the branch.)
-    // Within one or two percent of the analysis at every station count, INCLUDING the analysis's
-    // own slight rise from two stations to five - at n = 2 the window is too small for the pair
-    // and they collide more often than their share of the medium would suggest.
+    // Within one or two percent of the analysis at two and ten stations. NOT at five: the
+    // analysis rises slightly from two stations to five and this model falls, so the five-station
+    // point is the one that disagrees, and it disagrees in shape and not only in size. ns-3.46,
+    // run as an independent oracle on the same scenario (sim/docs/validation.md, 19 December
+    // 2026), reproduces the analysis's rise, so the rise is not an artefact of the analysis's
+    // approximations. Section 6.1 of sim/docs/wireless.md carries the figures.
     //
     // That agreement is the point of this test, and it was not there until the backoff code was
     // fixed. A frozen backoff timer used to be re-armed while the medium was still busy, so it
@@ -304,6 +307,8 @@ TEST_CASE("saturated-BSS throughput, measured against the published DCF analysis
         double throughput;
         int simultaneous;
         int midframe;
+        int events;          // collision EVENTS, not overlapping pairs
+        double p_collision;  // colliding attempts over all attempts - Bianchi's p
     };
     std::vector<Result> results;
     for (const int n : {2, 5, 10}) {
@@ -347,6 +352,33 @@ TEST_CASE("saturated-BSS throughput, measured against the published DCF analysis
             }
         }
         std::sort(air.begin(), air.end());
+
+        // Group the transmissions that START in the same slot. A collision EVENT is one such
+        // group of two or more, and the number of attempts it consumed is its size - which is
+        // what Bianchi's p is a probability over. The pairwise counter below cannot give this:
+        // it charges a three-station collision two pairs, so summing it over-counts attempts
+        // and summing events under-counts them. Section 6.1 of sim/docs/wireless.md quotes the
+        // analysis's p of 0.057, 0.178 and 0.287 and, until this was written, nothing in the
+        // suite measured ours to compare.
+        int events = 0;
+        std::uint64_t colliding_attempts = 0;
+        for (std::size_t i = 0; i < air.size();) {
+            std::size_t j = i + 1;
+            while (j < air.size() && (air[j].first - air[i].first).ps() < 1'000'000) ++j;
+            if (j - i >= 2) {
+                ++events;
+                colliding_attempts += j - i;
+            }
+            i = j;
+        }
+        // Every delivered MSDU is one successful attempt; every member of a collision event is
+        // one failed attempt. Frames abandoned at the retry limit are counted as neither, which
+        // biases p DOWN - so a p that is already too high is too high by at least this much.
+        const std::uint64_t delivered_frames = bits / 8184;
+        const double attempts = static_cast<double>(delivered_frames + colliding_attempts);
+        const double p_collision =
+            attempts > 0.0 ? static_cast<double>(colliding_attempts) / attempts : 0.0;
+
         int simultaneous = 0, midframe = 0;
         for (std::size_t i = 0; i + 1 < air.size(); ++i) {
             if (air[i + 1].first >= air[i].second) continue;  // no overlap at all
@@ -358,7 +390,7 @@ TEST_CASE("saturated-BSS throughput, measured against the published DCF analysis
             else
                 ++midframe;
         }
-        results.push_back({n, thr, simultaneous, midframe});
+        results.push_back({n, thr, simultaneous, midframe, events, p_collision});
 
         // THE assertion. Zero, at every station count, with no tolerance.
         CHECK(midframe == 0);
@@ -373,10 +405,26 @@ TEST_CASE("saturated-BSS throughput, measured against the published DCF analysis
     for (const auto& r : results)
         UNSCOPED_INFO("n = " << r.stations << ": " << r.throughput << " bit/s, "
                              << (r.throughput / ceiling) << " of the ceiling, "
-                             << r.simultaneous << " simultaneous starts");
+                             << r.simultaneous << " simultaneous starts, " << r.events
+                             << " collision events, p = " << r.p_collision);
     CHECK(results[0].throughput / ceiling == Approx(0.871).margin(0.04));
     CHECK(results[1].throughput / ceiling == Approx(0.877).margin(0.04));
     CHECK(results[2].throughput / ceiling == Approx(0.844).margin(0.04));
     // And the fall from five stations to ten, which the analysis also has.
     CHECK(results[1].throughput > results[2].throughput);
+
+    // The collision probability itself, against the same analysis's 0.057, 0.178 and 0.287. This
+    // is the quantity the throughput follows from, and measuring it is what separates "we charge
+    // too much for a collision" from "we collide too often". The run is deterministic, so these
+    // are exact and the margins are real guards rather than slack.
+    //
+    // Two and ten stations agree closely - 0.0552 and 0.2825, within 3 % of the analysis - and
+    // their margins are tight. FIVE stations measure 0.1930 against 0.178, 8.4 % high, and the
+    // margin is widened only enough to admit that known disagreement; it is the defect this test
+    // exists to keep visible, not slack. Section 6.1 of sim/docs/wireless.md carries the figures
+    // and the arithmetic showing that the per-collision COST is right and only the frequency is
+    // wrong; findings W1 and W7 are where the extra collisions should be looked for.
+    CHECK(results[0].p_collision == Approx(0.057).margin(0.010));
+    CHECK(results[1].p_collision == Approx(0.178).margin(0.025));
+    CHECK(results[2].p_collision == Approx(0.287).margin(0.020));
 }
