@@ -4317,3 +4317,113 @@ only the per-port MAC differs. What those devices need from us is a MAC, not a s
 `EthBuilder` makes are held to them by a test. The other twenty-seven are recorded in
 `node-models.md` and nowhere else, and the promoted attributes -- 84 on the ethernet gateway, 87
 on the layer-3 switch -- are counted but not extracted field by field.
+
+## 30. A third-party oracle: ns-3.46 on the saturated 802.11b DCF (measured 2026-12-19)
+
+The twenty-nine sections above compare this simulator with the reference. This one compares it with
+a simulator that is neither: ns-3.46, run over the same scenario so that the *shape* of a curve can
+be checked when no reference capture exists. `sim/CONTRACT.md` permits exactly this and nothing
+more - "Running them is not copying them." No ns-3 source was read into or copied into this tree.
+The driver is written against ns-3's public API and lives outside the repository, in
+`~/netlab-oracles/ns3/wlan-dcf-saturation/`, beside the OPNET captures; its `README.md` carries the
+build recipe, since `libns3-dev` ships no example programs and `wifi-bianchi.cc` cannot be run.
+
+### Why this case
+
+`sim/docs/wireless.md` section 6.1 was the only place in the project where a published analysis and
+this simulator disagreed and the document resolved the disagreement **in our favour by argument**:
+the analysis charges `T_data + DIFS` for a collision and the standard charges an EIFS, so the gap
+was recorded as the approximation showing. That argument had never been tested, and section 6.1
+also says the ten-station point has the least headroom of any test on the branch. A third
+implementation of the same standard is the cheapest way to find out which side is right.
+
+### Matching the scenario
+
+Taken from `sim/modules/wireless/tests/test_dcf.cpp`: n saturated stations and one sink, ad-hoc
+(no AP, no beacons), basic access, no fragmentation, 802.11b DSSS long preamble, 11 Mbit/s data,
+1023-octet MSDU, 10 000 000-bit buffers, measured over a window that ends exactly where the offered
+load ends. The UDP payload is 995 octets so that the IP datagram - the MSDU the MAC is handed - is
+1023, and ns-3 throughput is converted back to MSDU bits before comparison. All senders sit on a
+1 m circle around the sink so their received power is identical and the capture effect cannot let
+one of two overlapping frames through, which is the property our own test secures by keeping every
+station within a metre of the others.
+
+The contention parameters were printed from the live objects rather than assumed, and agree
+exactly: slot 20 us, SIFS 10 us, CW [31, 1023]. `n = 1` is run as a control: a single station still
+pays a mean backoff of 15.5 slots, so it must come out near 0.86 and not near 1.0.
+
+### The one parameter that cannot be equalised
+
+Measured through `WifiPhy::CalculateTxDuration` over the live sniffer stream: ns-3's data PPDU is
+1059 octets / 963.0 us, which agrees with our 956.4 us once the 8-octet LLC/SNAP header is
+accounted for, but **its ACK is 203.0 us - sent at 11 Mbit/s** where ours goes at the minimum
+mandatory rate, 304 us. `ConstantRateWifiManager`'s `ControlMode` governs RTS/CTS and not the ACK,
+and `AddBasicMode` cannot fix it either: ns-3 requires a control answer to share the **modulation
+class** of the frame it answers, and 1 and 2 Mbit/s are DSSS where 5.5 and 11 Mbit/s are HR/DSSS.
+
+That is not cosmetic. The ACK's length sits inside the EIFS a station defers after a frame it could
+not decode, so ns-3's EIFS is 263 us where ours is 364 - the per-collision cost differs by 101 us.
+Every absolute share is therefore incomparable, and the comparison below is made on **each model's
+own two-station point**, which cancels it.
+
+### The measurement
+
+Ten seeds, a ten-second measured window each. ns-3's standard error on the mean is 7-9 kbit/s,
+about 0.15 %, so the ordering below is not noise: the rise from two stations to five is 3.4 sigma.
+
+Both builds are named, as section 1 requires. ns-3 is the Debian `libns3.46` shared objects,
+driven by `dcf_sat.cc` compiled `-O2` with no sanitizers - a release build, since nothing here is
+timed in wall-clock terms and only simulated quantities are compared. Our figures were re-measured
+on 19 December 2026 on the same unoptimised Debug build with ASan and UBSan that `ctest` uses
+(`netlab_wireless_tests "saturated-BSS throughput*" -s`) and reproduce `sim/docs/wireless.md`
+section 6.1 to six digits: 0.859557, 0.841732, 0.808063 against the recorded 0.8596, 0.8417 and
+0.8081. That matters here: the comparison is of simulated throughput, which the optimisation level
+cannot move, so the thirty-fold speed difference between the builds is irrelevant to it.
+
+| stations | ns-3.46 mean | share of ceiling | ns-3 rel. n=2 | Bianchi rel. n=2 | ours rel. n=2 |
+|---|---|---|---|---|---|
+| 1 | 5 329 339 bit/s | 0.8598 | 0.9409 | - | - |
+| 2 | 5 664 310 bit/s | 0.9139 | 1.0000 | 1.0000 | 1.0000 |
+| 5 | 5 700 238 bit/s | 0.9196 | **1.0063** | **1.0069** | **0.9793** |
+| 10 | 5 499 239 bit/s | 0.8872 | 0.9709 | 0.9690 | 0.9401 |
+
+### What it settles, and what it does not
+
+**ns-3 and Bianchi agree with each other to within 0.2 percentage points on every step**, which is
+the first thing worth recording: a real standard-compliant simulator that does charge an EIFS lands
+on an analysis that charges none. The collision cost is not what separates them.
+
+Against that pair, our five-to-ten slope is right (-4.00 % against -3.53 % and -3.76 %) and our
+two-to-five step is **wrong in sign** (-2.07 % against +0.63 % and +0.69 %). The EIFS cannot
+explain a wrong sign: the rise is the same size whether a collision costs a bare DIFS (Bianchi) or
+a 263 us EIFS (ns-3), so a 364 us EIFS does not invert it. The disagreement is localised to the
+five-station point and to the backoff process rather than to the deference arithmetic.
+
+### Which mechanism: measured, not inferred
+
+The oracle localises the disagreement to a station count; it does not say whether five stations
+collide too often here or lose too much per collision. The test's overlap counter could not answer
+that either, because it charged a three-station collision two overlapping pairs, so summing it
+over-counts attempts while summing events under-counts them. `test_dcf.cpp` now groups
+transmissions that start in the same slot into collision **events**, charges each event its own
+size in attempts, and reports the probability directly:
+
+| stations | measured p | analysis p | ratio | measured bit/s | analysis eq. fed our p | ratio |
+|---|---|---|---|---|---|---|
+| 2 | 0.0552 | 0.057 | 0.968 | 5 327 780 | 5 348 267 | 1.0038 |
+| 5 | **0.1930** | **0.178** | **1.084** | 5 217 300 | 5 291 346 | 1.0142 |
+| 10 | 0.2825 | 0.287 | 0.984 | 5 008 608 | 5 049 385 | 1.0081 |
+
+The last two columns are Bianchi's throughput equation fed **our own measured p**, with our
+timings and `T_c = T_data + EIFS`; it reproduces our measured throughput to under 1.5 % at every
+point. So the per-collision cost accounting is right - which is the second independent reason to
+stop blaming the EIFS - and the collision probability is the outlier. It agrees with the analysis
+at two stations (0.968x) and at ten (0.984x) and is **8.4 % high at five**, which is exactly where
+the throughput curve bends the wrong way.
+
+That is as far as measurement takes it. Which line of code produces the extra five-station
+collisions is a reading job, and findings W1 and W7 are where it should start: both are about the
+backoff, and W7 - the absent tie-break that lets a backoff expiring into a reception win - is
+already VERIFIED against the reference.
+
+None of this closes `wireless.md` open item 2: ns-3 is not the reference simulator.

@@ -471,10 +471,53 @@ The three numbers moved when the fidelity review made the EIFS real. Before it t
 ten stations with 256 simultaneous starts in a four-second run is most of the 3.9 points the
 ten-station figure lost. The test's band was deliberately NOT widened: at ten stations the model
 now sits 0.036 below the analysis against a 0.040 band, so **this is the test with the least
-headroom on the branch**, and a change that makes a collision costlier still will break it. That
-is the right failure to have: the analysis charges `T_data + DIFS` for a collision and the
-standard charges an EIFS, so the gap is the approximation showing, not a defect - but neither
-figure is the reference simulator's, which is open item 2. Open item 13 records the difference.
+headroom on the branch**, and a change that makes a collision costlier still will break it.
+
+That gap used to be explained here as the approximation showing rather than a defect, on the
+grounds that the analysis charges `T_data + DIFS` for a collision where the standard charges an
+EIFS. **An independent oracle run on 19 December 2026 refutes that explanation for one of the
+three points.** ns-3.46, driven over the same scenario and compared on each model's own
+two-station point so that every absolute timing difference cancels, reproduces the analysis to
+within 0.2 percentage points at every station count - including the rise from two stations to
+five, which it has and this model does not:
+
+| step | ns-3.46 | Bianchi | this model |
+|---|---|---|---|
+| 2 -> 5 stations | **+0.63 %** | **+0.69 %** | **-2.07 %** |
+| 5 -> 10 stations | -3.53 % | -3.76 % | -4.00 % |
+| 2 -> 10 stations | -2.91 % | -3.10 % | -5.99 % |
+
+So the five-to-ten slope agrees with both references and the per-collision cost is not what is
+wrong. The two-to-five step is, and it is wrong in **sign**, not in size. The collision cost
+cannot account for a wrong sign either: the analysis charges no EIFS at all and ns-3 charges one
+of 263 us, and the rise is the same size in both, so a 364 us EIFS is not what inverts it.
+
+The oracle does not by itself say which mechanism is at fault, so `test_dcf.cpp` was given the
+measurement that does. It now groups transmissions starting in the same slot into collision
+**events** and reports the probability over attempts, against the analysis's own 0.057, 0.178 and
+0.287. The older counter could not: it charged a three-station collision two overlapping pairs, so
+summing it over-counted attempts. Measured, on the same run:
+
+| stations | measured p | analysis p | ratio |
+|---|---|---|---|
+| 2 | 0.0552 | 0.057 | 0.968 |
+| 5 | **0.1930** | **0.178** | **1.084** |
+| 10 | 0.2825 | 0.287 | 0.984 |
+
+**The five-station point is the outlier here too, and in the direction that explains the
+throughput.** Feeding each measured `p` back through the analysis's own throughput equation with
+this model's timings and `T_c = T_data + EIFS` reproduces the measured throughput to within 0.4 %,
+1.4 % and 0.8 % - so the per-collision cost accounting is right, and what is wrong is that five
+stations collide about 8 % more often here than they should. Findings W1 and W7 are the entries
+that can do that: both are about the backoff, and W7 - the missing tie-break that lets a backoff
+expiring into a reception win - is VERIFIED.
+
+The oracle does **not** close open item 2: ns-3 is a third-party simulator and not the reference,
+and no statistic of this module has yet been compared with the reference's. What it closes is the
+question of whether the shape of our degradation curve could be taken on trust. It could not.
+`~/netlab-oracles/ns3/wlan-dcf-saturation/` holds the driver, the recipe, the ten-seed run and the
+one parameter the two models cannot be made to agree on; `sim/docs/validation.md` section 30
+carries the method. Open item 13 records the EIFS difference.
 
 ## 7. Integration
 
@@ -710,7 +753,9 @@ whose results looked wrong and going back to check.
    poller did not consume any queued request during this session, including requests already
    waiting from other agents - so no statistic of this module has been compared with the
    reference's and there is no `validation.md` section for it. Section 6.1's comparison is
-   against a published analysis. This is the largest single gap in the module's evidence and the
+   against a published analysis and, since 19 December 2026, against an independent third-party
+   oracle (ns-3.46, `validation.md` section 30) - which is not the same thing as the reference and
+   does not close this item. This is still the largest single gap in the module's evidence and the
    first thing the next session should attempt.
 3. **Closure is planar range.** `earth_line_of_sight` is a flag nothing reads; there is no
    terrain, diffraction, multipath, fading or shadowing.
