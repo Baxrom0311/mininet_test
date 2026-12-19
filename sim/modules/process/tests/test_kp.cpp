@@ -448,6 +448,95 @@ TEST_CASE("subqueue KPs on a queue module, priority insertion by packet priority
     CHECK(net.object_count() > qm + 2);  // two subqueue objects were created
 }
 
+TEST_CASE("U4 a dimensioned global statistic is one series per index, and each is reachable") {
+    // The reference registers a global with a dimension index exactly as it registers a local one
+    // -- oms_dim_stat_support.ex.c:366 is `op_stat_reg (name, next_dim_index, stat_type)` in the
+    // `else` arm whose `if` is the LOCAL case with the same index. We stored `dim_index` on every
+    // record and ignored it on lookup, so a model registering one name across several indices got
+    // one interleaved mixture and no way to ask for a single index. OSPF writes four names across
+    // sixteen areas (ospf/src/stats.cpp:87-93), so sixty-four series were kept and unreachable.
+    Network net({.seed = 1});
+    auto a = add_scripted(net, "a");
+    const ObjId m1 = add_proc(net, "n1", "a", "a");
+    const ObjId m2 = add_proc(net, "n2", "a", "a");
+    REQUIRE(m1 != m2);  // two distinct modules, so each series below really is a cross-module merge
+    a->on_init = [&](Process& p) {
+        // Two indices of one name, plus the undimensioned series of the SAME name, which is the
+        // case that forces `kAnyStatIndex` to differ from `kStatIndexNone`.
+        auto g0 = *op_stat_reg("G.Area", 0, OPC_STAT_GLOBAL);
+        auto g1 = *op_stat_reg("G.Area", 1, OPC_STAT_GLOBAL);
+        auto gn = *op_stat_reg("G.Area", OPC_STAT_INDEX_NONE, OPC_STAT_GLOBAL);
+        REQUIRE(op_stat_valid(g0));
+        REQUIRE(op_stat_valid(g1));
+        // Registration is per (name, index), so asking again for index 0 is the same handle and
+        // index 1 is a different one.
+        REQUIRE(*op_stat_reg("G.Area", 0, OPC_STAT_GLOBAL) == g0);
+        REQUIRE_FALSE(g0 == g1);
+        REQUIRE_FALSE(g0 == gn);
+        const double who = p.module().objid() == m1 ? 1.0 : 2.0;
+        REQUIRE(op_stat_write(g0, who));
+        REQUIRE(op_stat_write(g1, who + 10.0));
+        REQUIRE(op_stat_write(gn, who + 100.0));
+    };
+    REQUIRE(net.run_until(sec(1)));
+    REQUIRE(net.errors().empty());
+
+    // Unchanged: a bare lookup still merges every index, which is what every caller before this
+    // meant and what the determinism digests hash. Six samples, two modules times three series,
+    // ordered by (time, module objid, write order).
+    CHECK(net.global_stat("G.Area") ==
+          std::vector<Sample>{{SimTime{}, 1.0},  {SimTime{}, 11.0},  {SimTime{}, 101.0},
+                              {SimTime{}, 2.0},  {SimTime{}, 12.0},  {SimTime{}, 102.0}});
+
+    // New: each index is its own series, and each still merges across the two modules.
+    CHECK(net.global_stat("G.Area", 0) ==
+          std::vector<Sample>{{SimTime{}, 1.0}, {SimTime{}, 2.0}});
+    CHECK(net.global_stat("G.Area", 1) ==
+          std::vector<Sample>{{SimTime{}, 11.0}, {SimTime{}, 12.0}});
+    // And the undimensioned series of the same name is reachable without picking up the other two.
+    CHECK(net.global_stat("G.Area", kStatIndexNone) ==
+          std::vector<Sample>{{SimTime{}, 101.0}, {SimTime{}, 102.0}});
+    // An index nobody registered is empty rather than a merge.
+    CHECK(net.global_stat("G.Area", 7).empty());
+
+    // The name list is unchanged -- one name. The key list is what a harness walking every SERIES
+    // needs, and the two now say different things on purpose.
+    CHECK(net.global_stat_names() == std::vector<std::string>{"G.Area"});
+    CHECK(net.global_stat_keys() ==
+          std::vector<std::pair<std::string, int>>{{"G.Area", kStatIndexNone},
+                                                   {"G.Area", 0},
+                                                   {"G.Area", 1}});
+
+    // And the written results carry one vector per series, with the same `" [i]"` suffix a
+    // dimensioned LOCAL statistic already got ("G.Dim [3]" in the case below). This is the half of
+    // U4 that was real data loss rather than an awkward API: a reduction per area could not be
+    // recovered from a run directory at all, because the samples arrived interleaved in one vector
+    // with nothing marking which area each came from.
+    const auto dir = std::filesystem::temp_directory_path() / ("netlab_u4_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(dir);
+    auto w = results::RunWriter::create(dir, results::RunMeta{.run_id = 1, .seed = 1});
+    REQUIRE(w);
+    REQUIRE(net.write_results(*w));
+    REQUIRE(w->close());
+    auto run = results::RunReader::open(dir);
+    REQUIRE(run);
+    auto v0 = run->open_vector(std::string(Network::kGlobalOwner), "G.Area [0]");
+    auto v1 = run->open_vector(std::string(Network::kGlobalOwner), "G.Area [1]");
+    auto vn = run->open_vector(std::string(Network::kGlobalOwner), "G.Area");
+    REQUIRE(v0);
+    REQUIRE(v1);
+    REQUIRE(vn);
+    // Two rows each, one per module, and no opening row -- a global statistic is attached to no
+    // object, so there is nothing whose value at the run's start a row could carry.
+    CHECK(v0->size() == 2);
+    CHECK(v1->size() == 2);
+    CHECK(vn->size() == 2);
+    CHECK(v0->at(0).second == 1.0);
+    CHECK(v1->at(0).second == 11.0);
+    CHECK(vn->at(0).second == 101.0);
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("statistics: local/global merge, scalars, annotation, results written to a run directory") {
     Network net({.seed = 1});
     std::vector<Event> log;

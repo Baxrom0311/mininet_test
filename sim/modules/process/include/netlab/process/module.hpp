@@ -480,7 +480,15 @@ public:
     // Samples of an object statistic (op_stat_obj_reg) registered by `module` against `object`.
     const std::vector<Sample>* object_stat(ObjId module, ObjId object, std::string_view name,
                                            int index = kStatIndexNone) const;
-    std::vector<Sample> global_stat(std::string_view name) const;  // merged by (time, module, order)
+    // Every module that registers the name contributes to one network-wide series, merged by
+    // (time, module, write order). With an explicit `index` only the series registered with that
+    // dimension index is returned; the default merges every index, which is what every caller
+    // before finding U4 meant and what the determinism digests hash.
+    std::vector<Sample> global_stat(std::string_view name, int index = kAnyStatIndex) const;
+    // The global series as (name, dimension index) pairs, sorted and deduplicated across modules.
+    // A harness that walks every global SERIES wants this; `global_stat_names()` walks every
+    // global NAME, which for a dimensioned statistic is fewer.
+    std::vector<std::pair<std::string, int>> global_stat_keys() const;
     std::vector<std::string> global_stat_names() const;
     std::vector<ScalarRecord> scalars() const;  // module order
     results::Result<void> write_results(results::RunWriter& w) const;

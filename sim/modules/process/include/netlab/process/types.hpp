@@ -152,6 +152,10 @@ struct Stathandle {
 };
 enum class StatScope : std::uint8_t { Local, Global };
 inline constexpr int kStatIndexNone = -1;
+// "Any index", for a lookup that should not filter on the dimension index at all. It must differ
+// from `kStatIndexNone`, which is a real index -- the one an undimensioned statistic carries -- so
+// a lookup cannot use that to mean both "the undimensioned series" and "every series".
+inline constexpr int kAnyStatIndex = -2;
 
 // Queue positions: negative values are symbolic, non-negative values are explicit indices.
 enum class QPos : std::int32_t { Head = -1, Tail = -2, Prio = -3 };
