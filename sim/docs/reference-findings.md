@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 160
+    open findings: 159
 
 ## Settled by a reading, and NOT a finding
 
@@ -522,8 +522,10 @@ should not spend it again.
 ### F3 — the FRAD's global Residual Error Rate divides by the wrong total, and disagrees with our own switch
 
 - **Module:** framerelay
-- **Status:** open, VERIFIED
-- **Reference:** `frms_support_v2.ex.c:189`, `frms_frad_conn_v2.pr.c:1070`, `:1466`
+- **Status:** closed 2026-12-19, VERIFIED
+- **Reference:** `frms_support_v2.ex.c:189`, and its comment at `:180-188`;
+  `frms_frad_conn_v2.pr.c:1070` (destroyed, bumped right after `op_pk_destroy`), `:1466` (sent,
+  bumped only after the `op_pk_send` a discarded frame never reaches)
 - **Ours:** `sim/modules/framerelay/src/access.cpp:381-386`
 - **What differs:** The reference computes `1 - ((frames_sent - frames_dest)/frames_sent)`, that
   is destroyed over sent, with a destroyed frame in the numerator and NOT in the denominator. Ours
@@ -534,6 +536,15 @@ should not spend it again.
   series is deliberately unbounded above 1 and its comment says so; ours is a fraction of offered
   traffic. `framerelay.md` FR-D3 claims "this module's formula is the same", which is true of the
   switch and false of the FRAD.
+- **Closed:** `FrAccess::write_global_rer` now computes `1 - ((sent - destroyed) / sent)` and
+  returns early on `rer_sent_ == 0`, which is `FrSwitch::write_rer`'s existing form and the
+  reference's. The published policing case now asserts the global series directly: 55 samples,
+  the last of them 55/45 = 1.2222, and explicitly **above 1** -- the reference's comment at
+  `:180-188` says the series is a lower bound on loss, "assuming that all the frames that are not
+  yet delivered will not be destroyed", not a fraction of the offered traffic. With the fix
+  reverted the measured value is 0.55, exactly as the Observable above predicted.
+  `framerelay.md` FR-D3 now states the formula and records that it was true of one writer only.
+  `netlab_framerelay_tests` is 117407 assertions in 92 cases.
 
 ### F2 — the switch's discard ladder measures a buffer that still holds the frame on the wire
 

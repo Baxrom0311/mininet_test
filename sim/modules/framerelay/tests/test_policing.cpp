@@ -1,5 +1,6 @@
 // Rate enforcement driven from a live network, above CIR, over several measurement intervals,
 // with the marked / tagged / dropped counts asserted exactly against the arithmetic.
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <numeric>
@@ -8,6 +9,7 @@
 
 using namespace netlab::framerelay;
 using namespace netlab::framerelay::testing;
+using Catch::Approx;
 
 namespace {
 
@@ -87,6 +89,17 @@ TEST_CASE("a source above CIR is tagged and then dropped, exactly where the arit
     CHECK(de_count == 15);
     // No congestion anywhere on this run, so no FECN and no BECN.
     CHECK(std::none_of(far.rx.begin(), far.rx.end(), [](const Rx& x) { return x.fecn || x.becn; }));
+
+    // The network-wide Residual Error Rate is destroyed over SENT, not over offered: 55/45, not
+    // 55/100. The reference divides by the frames that were sent and keeps a destroyed frame out
+    // of the denominator, so the series is deliberately unbounded above 1 -- it is a lower bound
+    // on loss and not a fraction of the offered traffic (frms_support_v2.ex.c:180-189). Finding
+    // F3. The switch drops nothing on this run - asserted just above - so every sample in the
+    // global series is this FRAD's, one per discard (FR-D8).
+    const auto rer = r.net.network().global_stat(stat_name::kResidualErrorRate);
+    REQUIRE(rer.size() == 55);
+    CHECK(rer.back().value == Approx(55.0 / 45.0));
+    CHECK(rer.back().value > 1.0);
 }
 
 TEST_CASE("the first interval of a run has the full allowance", "[framerelay][policing]") {
