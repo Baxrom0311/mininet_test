@@ -467,11 +467,13 @@ TEST_CASE("the end-to-end delay variation is the deviation from the running mean
     CHECK(delay[0].value == Approx(0.002 + 20e-6));
     CHECK(delay[1].value == Approx(0.002 + 40e-6));
     CHECK(delay[2].value == Approx(0.002 + 60e-6));
-    // The first sample has no history, then the deviation from the running mean.
+    // The reference adds the sample to the accumulator and only then measures the deviation
+    // against a mean that INCLUDES it (finding U2), so sample k is (k-1)/k of the deviation from
+    // the previous mean. The first sample is still 0, because there x_1 - m_1 = 0.
     CHECK(variation[0].value == Approx(0.0));
-    CHECK(variation[1].value == Approx(std::abs(delay[1].value - delay[0].value)));
-    const double mean_after_two = (delay[0].value + delay[1].value) / 2.0;
-    CHECK(variation[2].value == Approx(std::abs(delay[2].value - mean_after_two)));
+    CHECK(variation[1].value == Approx(std::abs(delay[1].value - delay[0].value) / 2.0));
+    const double mean_after_three = (delay[0].value + delay[1].value + delay[2].value) / 3.0;
+    CHECK(variation[2].value == Approx(std::abs(delay[2].value - mean_after_three)));
 }
 
 TEST_CASE("the configuration round-trips through the attribute store the model reads") {

@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 159
+    open findings: 158
 
 ## Settled by a reading, and NOT a finding
 
@@ -1579,8 +1579,10 @@ should not spend it again.
 ### U2 — the per-flow delay-variation sample uses the mean before the sample; the reference includes it
 
 - **Module:** results
-- **Status:** open, unverified
-- **Reference:** `ip/ip_dispatch.pr.c:12099-12100`; `utilities/oms/oms_stat_support.ex.c:215-241`
+- **Status:** closed 2026-12-19, VERIFIED
+- **Reference:** `ip/ip_dispatch.pr.c:12098` (`oms_stat_sample_add`) then `:12099`
+  (`oms_stat_point_deviance_obtain`), which takes the average at
+  `utilities/oms/oms_stat_support.ex.c:231` -- after the add
 - **Ours:** `sim/modules/ip/src/forwarding.cpp:968-972`
 - **What differs:** Add-then-measure against measure-then-add. Writing m_k for the running mean of
   the first k samples, the reference writes |x_k - m_k| and we write |x_k - m_(k-1)|. Since `x_k -
@@ -1590,6 +1592,16 @@ should not spend it again.
 - **Observable:** `IP.End-to-end Delay Variation` sample 2 is half of ours, sample 3 two thirds,
   sample 10 nine tenths. The series converges but never coincides, and the early samples -- what a
   short validation case is made of -- are off by up to 2x.
+- **Closed:** `forwarding.cpp` now increments the count and folds the sample into the mean before
+  writing the deviation. Measured on the module's three-datagram acceptance case, with the fix
+  reverted against applied: sample 2 is 20 us against 10 us (exactly 2x) and sample 3 is 30 us
+  against 20 us (3/2x) -- the (k-1)/k arithmetic above, confirmed by measurement rather than
+  derived. Three assertions fail before the fix.
+- **The reference's own inconsistency is left alone, deliberately.** `oms_qm.ex.c:2911-2919` uses
+  the opposite order for queueing-delay jitter. This finding is about
+  `IP.End-to-end Delay Variation`, which `ip_dispatch` writes, so matching `ip_dispatch` is
+  matching the statistic that bears the name. The queueing-delay series is a separate question and
+  is not touched here. `netlab_ip_tests` is 16616 assertions in 116 cases.
 
 ### U3 — a model-computed variance divides by n there and by n-1 here
 
