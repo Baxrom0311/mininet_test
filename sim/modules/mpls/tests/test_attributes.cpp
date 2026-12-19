@@ -110,14 +110,17 @@ TEST_CASE("the TE bandwidth counter is a single scalar per interface") {
     CHECK(te.available(1) == Approx(1.5e6));
     // An unconfigured interface refuses.
     CHECK_FALSE(te.reserve(9, 1.0));
-    // The per-flow limit caps a single reservation.
-    TeIfaceInfo capped;
-    capped.link_bandwidth = 10e6;
-    capped.max_reservable = 10e6;
-    capped.max_per_flow = 2e6;
-    te.configure(2, capped);
-    CHECK_FALSE(te.reserve(2, 3e6));
-    CHECK(te.reserve(2, 2e6));
+    // There is no per-flow limit. A single reservation that fits the interface's remaining
+    // reservable bandwidth is admitted however large a share of it it takes, because the TE
+    // admission check has no such case (`ip/ip_te_support.ex.c:295-328` handles Bandwidth and
+    // Delay and refuses everything else). Only the interface budget bites. M22.
+    TeIfaceInfo roomy;
+    roomy.link_bandwidth = 10e6;
+    roomy.max_reservable = 10e6;
+    te.configure(2, roomy);
+    CHECK(te.reserve(2, 9e6));
+    CHECK(te.available(2) == Approx(1e6));
+    CHECK_FALSE(te.reserve(2, 2e6));
 }
 
 TEST_CASE("the resource-class mask is built from the names and the conformance predicate is the model's") {
