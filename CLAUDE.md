@@ -58,9 +58,13 @@ Add `-DNETLAB_BUILD_UI=ON` for the Qt interface and its four suites; the default
 the configure never calls `find_package(Qt6)`, so the simulator still builds on a machine with no
 Qt at all. UI tests run headless under `QT_QPA_PLATFORM=offscreen`.
 
-Two ctest suites are long (`netlab_validate_suite` ~700 s, the collisions gate ~1200 s). Exclude
-them with `-E "collisions|ospf_convergence"` while iterating, and run them before merging anything
-that touches a module or a reference file.
+Two ctest suites are long (`netlab_validate_suite` ~756 s, `netlab_validate_case_eth_coax_collisions`
+~1158 s; a whole run is ~3150 s). Exclude them with `-E "collisions|validate_suite"` while
+iterating, and run them before merging anything that touches a module or a reference file.
+**There is no `ospf_convergence` test** -- `ctest -N` lists 40 names and none matches it, so the
+regex that stood here until 2026-12-19 excluded only the collisions gate and left the 756 s suite
+in every "quick" run. `ospf-convergence` is a *case inside* `netlab_validate_suite`, and the only
+way to skip it is to skip that whole suite.
 
 ## Two things worth knowing before you debug
 
