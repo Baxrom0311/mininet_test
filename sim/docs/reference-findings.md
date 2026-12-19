@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 163
+    open findings: 162
 
 ## Settled by a reading, and NOT a finding
 
@@ -1227,16 +1227,30 @@ should not spend it again.
 ### E3 — a configured Hold Time of 0 becomes three hello periods there and stays 0 here
 
 - **Module:** eigrp
-- **Status:** open, unverified
-- **Reference:** `eigrp.pr.c:1392-1395`, `:1558-1560`
-- **Ours:** `sim/modules/eigrp/src/config.cpp:99-103`; `include/netlab/eigrp/constants.hpp:181`
+- **Status:** closed 2026-12-19, VERIFIED
+- **Reference:** `eigrp.pr.c:1392-1395` (the -1 fold inside `eigrp_intf_info_read`), `:1557-1559`
+  (the second fold in the caller), `:1407-1413` (the `hello >= hold` warning, which precedes it)
+- **Ours:** `sim/modules/eigrp/src/config.cpp:99-103`; `include/netlab/eigrp/constants.hpp:163-164`
 - **What differs:** The reference defends against two encodings of "3 Hello Times": -1 inside
   `eigrp_intf_info_read`, and a second fix-up in the caller, `if (hold_time == 0.0) hold_time =
   hello_period * 3;`, commented as the symbol-map entry. We implement only the -1 sentinel, so a
   row carrying 0 passes through.
 - **Observable:** With `Hold Time = 0` the reference gives that interface 15 s and a stable
-  adjacency; we schedule the hold timer at `now + 0`, so every neighbour on it is declared down
-  the instant its first Hello is processed -- a permanent flap instead of a working adjacency.
+  adjacency; we left it at 0.
+- **Closed:** The second fold now runs in `AsEngine::interfaces_init`, after `resolve_iface`
+  returns. The position matters: the reference writes its `hello >= hold` log entry at `:1407-1413`
+  against the UNFIXED value and only then folds at `:1557-1559`, so folding inside `resolve_iface`
+  -- which is where our warning is written, `config.cpp:124-126` -- would have suppressed an entry
+  the reference writes. The new test asserts the entry is still there, which is what pins it.
+
+  **The Observable above was wrong about where the damage lands, and the test records the measured
+  truth instead.** A neighbour record carries the hold time the NEIGHBOUR advertised
+  (`tables.hpp:39`), so this router's own adjacencies survive a local 0; what the 0 corrupts is the
+  value it puts in the Parameters TLV of every Hello it sends, and the PEER arms its hold timer
+  from that. With the fix reverted, the peer ends a 60 s two-router run holding **zero**
+  neighbours while this router still holds one. Two assertions fail before the fix and all seven
+  pass after; `netlab_eigrp_tests` is 2563 assertions in 129 cases.
+  The register's `constants.hpp:181` was `trace::failure_recovery`; the constants are at `:163-164`.
 
 ### E4 — an empty AS(es) list excludes the interface in the reference and includes it here
 
