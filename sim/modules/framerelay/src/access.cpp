@@ -379,10 +379,24 @@ void FrAccess::write_pvc_rer(PvcState& p) {
 }
 
 void FrAccess::write_global_rer() {
-    if (!op_stat_valid(g_rer_)) return;
-    const std::uint64_t total = rer_sent_ + rer_destroyed_;
-    if (total == 0) return;
-    (void)op_stat_write(g_rer_, static_cast<double>(rer_destroyed_) / static_cast<double>(total));
+    if (!op_stat_valid(g_rer_) || rer_sent_ == 0) return;
+    // `frms_stat_rer_value_obtain` (frms_support_v2.ex.c:189) is
+    // `1 - ((frames_sent - frames_destroyed) / frames_sent)`: destroyed over SENT, with a
+    // destroyed frame in the numerator and not in the denominator. `num_frames_destroyed` is
+    // bumped in the discard path (frms_frad_conn_v2.pr.c:1070, right after `op_pk_destroy`) and
+    // `num_frames_sent` only after the `op_pk_send` at the end of `frms_send_frame_to_network`
+    // (:1466), which a discarded frame never reaches. The series is therefore deliberately
+    // unbounded above 1, and the reference's own comment at :180-188 says why: it is a LOWER
+    // bound on loss -- "assuming that all the frames that are not yet delivered will not be
+    // destroyed" -- not a fraction of the offered traffic.
+    //
+    // Dividing by `sent + destroyed` made this a fraction of what was offered, which is a
+    // different quantity and never exceeds 1. `FrSwitch::write_rer` already used the reference's
+    // form, so until this was fixed the two halves of this module disagreed with each other while
+    // writing to the same global statistic. Finding F3.
+    const double sent = static_cast<double>(rer_sent_);
+    const double destroyed = static_cast<double>(rer_destroyed_);
+    (void)op_stat_write(g_rer_, 1.0 - ((sent - destroyed) / sent));
 }
 
 void FrAccess::offer_to_network(PvcState& p, std::size_t index, packet::Packet frame) {

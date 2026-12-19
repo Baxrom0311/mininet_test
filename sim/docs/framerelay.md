@@ -534,7 +534,15 @@ The module adds no `op_*` or `OPC_*` name of its own: every one it uses is alrea
   global sent/destroyed pair for the whole network. A counter shared across partitions would make
   sample values depend on the interleaving, which `sim/CONTRACT.md` forbids, so each module writes
   its own running ratio. Per-PVC rates are identical to the reference's; the global series differs
-  whenever more than one module drops frames.
+  whenever more than one module drops frames. **The formula itself is the reference's**, in both
+  writers: `1 - ((sent - destroyed) / sent)`, destroyed over SENT, with a destroyed frame in the
+  numerator and not in the denominator (`frms_support_v2.ex.c:189`). That makes the series
+  deliberately unbounded above 1, which the reference's own comment at `:180-188` explains -- it is
+  a lower bound on loss, "assuming that all the frames that are not yet delivered will not be
+  destroyed", and not a fraction of the offered traffic. Until finding F3 was closed on 2026-12-19
+  only `FrSwitch::write_rer` used that form; `FrAccess::write_global_rer` divided by
+  `sent + destroyed`, so the two writers of this one statistic disagreed with each other and this
+  paragraph was true of one of them.
 * **FR-D4 — no segmentation.** A payload that will not fit in `Maximum Frame Size` is refused and
   counted (`frames_oversize`), not fragmented. **The reference does fragment** — it holds a
   segmentation buffer per connection, cuts an oversize packet into maximum-payload pieces and
