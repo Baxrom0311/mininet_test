@@ -279,7 +279,26 @@ void StdManager::init_enter() {
             (void)kp::op_intrpt_schedule_self(now, kCodeFirst);
             break;
     }
-    if (end_ != SimTime::max()) (void)kp::op_intrpt_schedule_self(end_, kCodeEnd);
+    schedule_end();
+}
+
+void StdManager::schedule_end() {
+    if (end_ == SimTime::max()) return;
+    (void)kp::op_ev_cancel_if_pending(end_ev_);
+    if (auto h = kp::op_intrpt_schedule_self(end_, kCodeEnd)) end_ev_ = *h;
+}
+
+// The reference schedules the spawn unconditionally and then, when it lands exactly on the end of
+// the application, cancels the ending interrupt and schedules it again -- its own comment says
+// "The interrupt can be then cancelled and scheduled again so this ending interrupt occurs last".
+// Four managers carry that block verbatim: gna_ftp_mgr.pr.c:319-328, gna_email_mgr.pr.c:312-321
+// and :415-424, gna_print_mgr.pr.c:287-296, gna_rlogin_mgr.pr.c:523-531. Without it the manager
+// dies first and the request is never spawned, so an interarrival that divides the application
+// duration produces one session fewer than the reference's. Finding P6.
+void StdManager::schedule_next(SimTime at, int code) {
+    if (at > end_) return;
+    (void)kp::op_intrpt_schedule_self(at, code);
+    if (at == end_) schedule_end();
 }
 
 void StdManager::dispatch() {
@@ -367,7 +386,7 @@ void StdManager::spawn_ftp() {
     const double gap = positive_outcome(interarrival_, -1);
     if (gap > 0) {
         const SimTime at = now + SimTime::from_seconds(gap);
-        if (at <= end_) (void)kp::op_intrpt_schedule_self(at, kCodeFirst);
+        schedule_next(at, kCodeFirst);
     }
 }
 
@@ -423,7 +442,7 @@ void StdManager::spawn_email(bool send) {
     const double gap = positive_outcome(inter, -1);
     if (gap > 0) {
         const SimTime at = now + SimTime::from_seconds(gap);
-        if (at <= end_) (void)kp::op_intrpt_schedule_self(at, send ? kCodeFirst : kCodeSecond);
+        schedule_next(at, send ? kCodeFirst : kCodeSecond);
     }
 }
 
@@ -452,7 +471,7 @@ void StdManager::spawn_print() {
     const double gap = positive_outcome(interarrival_, -1);
     if (gap > 0) {
         const SimTime at = now + SimTime::from_seconds(gap);
-        if (at <= end_) (void)kp::op_intrpt_schedule_self(at, kCodeFirst);
+        schedule_next(at, kCodeFirst);
     }
 }
 
@@ -568,7 +587,20 @@ void TransactionMgr::open_enter() {
     ici_ = open->req_ici;
     const SimTime now = kp::op_sim_time().value_or(SimTime{});
     death_ = a.application_duration >= 0 ? now + SimTime::from_seconds(a.application_duration) : SimTime::max();
-    if (death_ != SimTime::max()) (void)kp::op_intrpt_schedule_self(death_, kCodeEnd);
+    schedule_end();
+}
+
+void TransactionMgr::schedule_end() {
+    if (death_ == SimTime::max()) return;
+    (void)kp::op_ev_cancel_if_pending(end_ev_);
+    if (auto h = kp::op_intrpt_schedule_self(death_, kCodeEnd)) end_ev_ = *h;
+}
+
+// gna_rlogin_mgr.pr.c:523-531 only. See StdManager::schedule_next and the Database note below.
+void TransactionMgr::schedule_next(SimTime at, int code) {
+    if (at > death_) return;
+    (void)kp::op_intrpt_schedule_self(at, code);
+    if (at == death_) schedule_end();
 }
 
 void TransactionMgr::dispatch() {
@@ -638,7 +670,15 @@ void TransactionMgr::transaction_enter() {
     const double gap = positive_outcome(interarrival_, -1);
     if (gap > 0) {
         const SimTime at = now + SimTime::from_seconds(gap);
-        if (at <= death_) (void)kp::op_intrpt_schedule_self(at, kCodeTransaction);
+        if (kind_ == Kind::RemoteLogin) {
+            schedule_next(at, kCodeTransaction);
+        } else if (at <= death_) {
+            // Database keeps the old behaviour on purpose: gna_database_mgr.pr.c has no
+            // cancel-and-reschedule block and no "occurs last" comment -- its only two
+            // op_ev_cancel calls are on the data and close handles -- so a transaction falling
+            // exactly on the end of the application is lost there as well. Finding P6.
+            (void)kp::op_intrpt_schedule_self(at, kCodeTransaction);
+        }
     }
 }
 

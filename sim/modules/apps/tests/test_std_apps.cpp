@@ -184,6 +184,67 @@ TEST_CASE("Email send and receive groups", "[apps][email]") {
     CHECK(sc.stat(sc.client.app, "Client Email.Download Response Time (sec)", 0).size() == 1);
 }
 
+TEST_CASE("a request falling exactly on the end of the application is still spawned",
+          "[apps][ftp][print][database]") {
+    // The reference schedules the spawn unconditionally and then, when it lands exactly on the end
+    // of the application, cancels the ending interrupt and schedules it again so that -- in its own
+    // words -- "this ending interrupt occurs last". Four managers carry that block verbatim
+    // (gna_ftp_mgr.pr.c:319-328, gna_email_mgr.pr.c:312-321 and :415-424, gna_print_mgr.pr.c:287-296,
+    // gna_rlogin_mgr.pr.c:523-531) and gna_database_mgr.pr.c deliberately does not. We discarded the
+    // ending interrupt's handle, so it was always delivered first and the boundary request was lost:
+    // an interarrival that divides the application duration produced one session fewer than the
+    // reference's, in every total that counts sessions. Finding P6.
+    SECTION("FTP: six requests from t = 100 to t = 200 at 20 s, the last one on the boundary") {
+        Options o = options({ftp_app("ftp", "constant (20)", "constant (50000)", 1.0)},
+                            {profile_for("ftp", 100)}, {"P"});
+        o.services = {ServiceRow{"All Services", true, 1000000, 0.0}};
+        AppScenario sc(o);
+        sc.run(400);
+        CHECK(sc.net().errors().empty());
+        std::vector<double> at;
+        for (const auto& s : sc.stat(sc.client.app, "Client Ftp.Traffic Sent (bytes/sec)", 0))
+            if (s.value > 0) {
+                CHECK(s.value == 512);
+                at.push_back(s.time.seconds());
+            }
+        REQUIRE(at.size() == 6);  // 100, 120, 140, 160, 180, 200 -- five before the fix
+        CHECK_THAT(at.front(), WithinAbs(100.0, 1e-9));
+        CHECK_THAT(at.back(), WithinAbs(200.0, 1e-9));
+    }
+    SECTION("Print: three jobs at 50 s over a 100 s instance") {
+        AppDefinition d;
+        d.name = "print";
+        d.kind = AppKind::Print;
+        d.symbolic_server = default_symbolic_server(AppKind::Print);
+        d.print.interarrival = "constant (50)";
+        d.print.file_size = "constant (3000)";
+        AppScenario sc(options({d}, {profile_for("print", 100)}, {"P"}));
+        sc.run(400);
+        CHECK(sc.net().errors().empty());
+        const auto size = sc.values(sc.client.app, "Client Print.File Size (bytes)", 0);
+        CHECK(size.size() == 3);  // 100, 150, 200 -- two before the fix
+    }
+    SECTION("Database keeps losing it, because the reference's database manager does too") {
+        // This is the arm that pins the asymmetry: gna_database_mgr.pr.c has no
+        // cancel-and-reschedule block and no "occurs last" comment, and its only two op_ev_cancel
+        // calls are on the data and close handles. A transaction on the boundary is lost there.
+        AppDefinition d;
+        d.name = "db";
+        d.kind = AppKind::Database;
+        d.symbolic_server = default_symbolic_server(AppKind::Database);
+        d.database.transaction_mix = 1.0;
+        d.database.interarrival = "constant (10)";
+        d.database.size = "constant (32768)";
+        Options o = options({d}, {profile_for("db", 20)}, {"P"});
+        o.segment_bits = 1e6;
+        AppScenario sc(o);
+        sc.run(300);
+        CHECK(sc.net().errors().empty());
+        const auto size = sc.values(sc.client.app, "Client DB Query.Transaction Size (bytes)", 0);
+        CHECK(size.size() == 2);  // 100 and 110; the one at 120 is on the boundary and is lost
+    }
+}
+
 TEST_CASE("Database transactions: query and entry mixes", "[apps][database]") {
     // acceptance test 18
     auto db_app = [](double mix) {

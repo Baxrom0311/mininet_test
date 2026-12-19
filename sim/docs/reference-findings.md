@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 161
+    open findings: 160
 
 ## Settled by a reading, and NOT a finding
 
@@ -2585,7 +2585,7 @@ should not spend it again.
 ### P6 — a request scheduled exactly at the end of the application is lost; the reference re-orders the kill interrupt
 
 - **Module:** apps
-- **Status:** open, VERIFIED
+- **Status:** closed 2026-12-19, VERIFIED
 - **Reference:** `gna_ftp_mgr.pr.c:327-328`; `gna_email_mgr.pr.c:320-321`, `:423-424`; `gna_print_mgr.pr.c:295-296`; `gna_rlogin_mgr.pr.c:531-532` -- all commented "so this ending interrupt occurs last". `gna_database_mgr.pr.c` deliberately does NOT.
 - **Ours:** `sim/modules/apps/src/std_apps.cpp:366-371`, `:421-427`, `:451-456`, `:637-642`
 - **What differs:** When the next request falls exactly on the end of the application, the
@@ -2599,6 +2599,20 @@ should not spend it again.
   *.Traffic Sent` total. Our own `gna_profile_mgr` already implements the same trick
   (`src/profile.cpp:163-170`), which confirms our kernel's equal-time ordering behaves as the
   reference's does.
+- **Closed:** `StdManager` and `TransactionMgr` both gained `schedule_next(at, code)` and
+  `schedule_end()`, and the four `if (at <= end_)` / `if (at <= death_)` sites now go through
+  them. `schedule_next` schedules unconditionally for `at < end_`, and at `at == end_` it also
+  cancels and re-arms the ending interrupt, which is exactly the reference's sequence -- at equal
+  time and the same source our event key makes insertion order decide, so a cancel-and-reinsert
+  puts the kill last. The idiom is copied from our own `ProfileMgr::schedule_end`
+  (`src/profile.cpp:135-138`), which already did this.
+- **The asymmetry is deliberate and is pinned by a test.** `gna_database_mgr.pr.c` carries no such
+  block -- `grep "this ending interrupt occurs last"` returns two hits in email, one in rlogin, one
+  each in ftp and print, and **zero** in database -- so `Kind::Database` keeps the old
+  `if (at <= death_)` line and the new case asserts it still produces 2 transactions where the
+  others gained one. Measured: FTP 6 requests at a 20 s interarrival over a 100 s instance (was 5),
+  Print 3 jobs at 50 s (was 2), Database still 2. Two assertions fail with the fix reverted.
+  `netlab_apps_tests` is 1689 assertions in 82 cases.
 
 ### P7 — Client Http.Object Response Time is not dimensioned by object group
 
