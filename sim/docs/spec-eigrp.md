@@ -2057,9 +2057,27 @@ runs depends on the caller:
 it; `eigrp_summary_update`'s path always does, and the update path does unless
 `opnet_summary_replace_no_upward` asks for the reference's behaviour. Deviation 19.36.
 
-`eigrp_summary_update(updated, deleted)` is the wrapper every handler calls after it has built its
-lists; it merges the summary indices it touches into `updated` so they are advertised together with
-the components. **VERIFIED** `[as.c]`.
+`eigrp_summary_update(updated, deleted)` appends every summary index it touches to its **first**
+argument, and its own comments say why: "Summary route has been updated. It needs to be advertised
+to the neighbors" (`[as.c]` `:5553`, `:5594`, and the header block at `:5510`). It has exactly
+**four** callers, and only two of them pass the list that is actually advertised. The query
+(`:727`) and reply (`:418`) handlers pass `updated_routes_lptr`, so there the aggregate goes out
+with its components. The hold-timeout (`:1416`) and link-failure (`:1515`) handlers pass a scratch
+`summary_lptr` and free it (`:1436`, `:1553`) without it ever reaching
+`eigrp_triggered_updates_and_queries_send`, so there the aggregate is recomputed and thrown away.
+The update handler and the redistribution handler never call the wrapper at all; they merge
+`eigrp_summary_dest_update`'s result directly. The header block at `:5493` names
+`Node_Failure_Recovery` among the callers, and `eigrp_as_down_node_process` does not call it.
+
+An earlier version of this paragraph said the wrapper is what "every handler calls" and that it
+merges into `updated` "so they are advertised together with the components", and marked that
+**VERIFIED**. Both halves were wrong and the mark was unearned: the sentence described the
+wrapper's body, which had been read, but asserted a property of its call sites, which had not.
+The reply handler's `list_size = op_prg_list_size (updated_routes_lptr)` at `:415`, taken under
+the comment "Record the number of updated routes (without summary routes)" and then never read
+again, is the clearest sign the reference's author knew that list grows with summaries.
+**VERIFIED** `[as.c]` -- all four call sites, both frees and the dead store read by hand on
+2026-12-19.
 
 The model's stated intent is that a summary is always advertised **as an internal EIGRP route**,
 even when every component it summarises is external — and that is what the comment in
