@@ -21,7 +21,22 @@ bool TeResources::reserve(std::int32_t index, double bandwidth) {
     TeIfaceInfo* i = iface(index);
     if (i == nullptr) return false;
     if (bandwidth <= 0) return true;  // no reservation at all
-    if (i->max_per_flow > 0 && bandwidth > i->max_per_flow) return false;
+    // There is NO per-flow gate on the traffic-engineering path. `ip_te_resource_avail_check`
+    // (`ip/ip_te_support.ex.c:295-328`) switches on exactly two resource types, Bandwidth and
+    // Delay, and answers `default: FRET (OPC_COMPCODE_FAILURE)` for anything else -- it compares
+    // the request against `avail_bw` and nothing more.
+    //
+    // The reference's `Maximum Bandwidth Per Flow` is real, but it lives somewhere else and means
+    // something else. It is read at exactly one site in the installation
+    // (`rsvp/rsvp_support.ex.c:1241`), where the ABSOLUTE bit/s it resolves to is computed and then
+    // thrown away -- only `max_reservable_bandwidth_per_flow_percent` is stored (`:1282`). That
+    // percentage is consumed by classical-RSVP QUEUE admission in `ip/ip_output_iface.pr.c:1867`,
+    // which compares a Tspec's bucket rate against a percentage of the PHYSICAL LINK rate and
+    // answers `IP_IFACE_INSUFF_WEIGHT`. So the cap applies to an RSVP queue's weight on the output
+    // interface, not to a TE reservation, and it is a fraction of the link rate rather than of the
+    // reservable pool. We had put it in the TE reservation path, which is the wrong check in the
+    // wrong module against the wrong base. Finding M22. When classical-RSVP queue admission is
+    // modelled it belongs there, as a percentage.
     if (i->reserved + bandwidth > i->max_reservable) return false;
     i->reserved += bandwidth;
     return true;

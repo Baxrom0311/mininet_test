@@ -2785,6 +2785,15 @@ as the percentage and returns `percentage * link_bw / 100`; otherwise it reads t
 absolute bit rate and returns it, deriving `bw_percent = bw / link_bw * 100`. **The return value is
 always a bit rate, and the percentage only ever leaves through the out-parameter.**
 
+A fourth VERIFIED fact, added 2026-12-18 with M22: **the per-flow limit is never consulted by
+traffic-engineering admission control.** The absolute bit rate the resolver returns for it is
+computed and discarded -- only `max_reservable_bandwidth_per_flow_percent` is stored (`:1282`) --
+and the one consumer is classical-RSVP QUEUE admission in `ip/ip_output_iface.pr.c:1867`, which
+compares a Tspec's bucket rate against that percentage of the *physical link* rate and answers
+`IP_IFACE_INSUFF_WEIGHT`. `ip_te_resource_avail_check` (`ip/ip_te_support.ex.c:295-328`) switches on
+Bandwidth and Delay and refuses every other resource type, so an LSP's reservation meets the overall
+reservable budget and nothing else. Reading this table as a TE constraint is the mistake M22 records.
+
 Three VERIFIED facts to copy: enabling MPLS on an interface silently **disables classical RSVP on
 it** when RSVP-TE is in use; both limits are stored in the interface's RSVP info as *percentages*,
 so the stored quantity is a fraction of the link rate whichever way the user wrote it; and the

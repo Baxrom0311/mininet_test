@@ -31,9 +31,11 @@ struct TeIfaceInfo {
     double link_bandwidth = 0;       // bit/s
     double max_reservable = 0;       // bit/s, resolved from `Maximum Reservable BW`
     double max_reservable_pct = 0;   // the same limit as a percentage of the link rate
-    double max_per_flow = 0;         // bit/s, resolved from `Maximum Bandwidth Per Flow`
-    double max_per_flow_pct = 0;
     double reserved = 0;             // bit/s currently reserved
+    // No per-flow limit: `Maximum Bandwidth Per Flow` is not a traffic-engineering constraint in
+    // the reference. It is a classical-RSVP queue-admission percentage, applied in
+    // `ip/ip_output_iface.pr.c:1867` against the physical link rate; the TE admission check
+    // (`ip/ip_te_support.ex.c:295-328`) has no case for it at all. See M22.
     bool rsvp_enabled = false;
     bool mpls_enabled = false;
 };

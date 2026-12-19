@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 164
+    open findings: 163
 
 ## Settled by a reading, and NOT a finding
 
@@ -1967,9 +1967,11 @@ should not spend it again.
 ### M22 — a per-flow bandwidth limit is enforced that TE admission control does not have
 
 - **Module:** mpls
-- **Status:** open, VERIFIED
-- **Reference:** `ip_te_support.ex.c:281-333`; `Maximum Bandwidth Per Flow` resolved at `rsvp_support.ex.c:1238-1282`, read only by `ip_output_iface.pr.c:1867-1879`
-- **Ours:** `sim/modules/mpls/src/node.cpp:20-28`
+- **Status:** closed 2026-12-18, VERIFIED
+- **Reference:** `ip/ip_te_support.ex.c:295-328`; `Maximum Bandwidth Per Flow` resolved at
+  `rsvp/rsvp_support.ex.c:1241`, the absolute value discarded and only the percentage stored at
+  `:1282`, consumed by `ip/ip_output_iface.pr.c:1867`
+- **Ours:** `sim/modules/mpls/src/node.cpp`, `TeResources::reserve`
 - **What differs:** The budget comparison itself agrees -- `reserved + bw <= max_reservable` is
   `avail_bw >= bw`. The extra per-flow gate does not exist on the TE path at all: the attribute it
   reads is classical-RSVP queue admission, not traffic engineering.
@@ -1977,6 +1979,20 @@ should not spend it again.
   remaining reservable bandwidth is admitted there and rejected here, adding one to `RSVP.Number
   of Rejected Requests` and triggering a switchover the reference never performs. Only bites on a
   configured value, since the shipped default is -1.
+- **Closed:** the gate and the two fields that fed it are removed. The reading that settles it is
+  not that the cap is imaginary but that it is somewhere else and means something else:
+  `ip_te_resource_avail_check` switches on exactly two resource types, Bandwidth and Delay, and
+  answers `default: FRET (OPC_COMPCODE_FAILURE)` for anything else; `Maximum Bandwidth Per Flow` is
+  read at ONE site in the whole installation, which computes the absolute bit/s and throws it away,
+  keeping only `max_reservable_bandwidth_per_flow_percent`; and that percentage is compared against
+  a Tspec's bucket rate times a percentage of the PHYSICAL LINK rate by classical-RSVP queue
+  admission, which answers `IP_IFACE_INSUFF_WEIGHT`. So the check belonged to an output interface's
+  RSVP queue weight, not to a TE reservation, and to a fraction of the link rate rather than of the
+  reservable pool. We had it in the wrong module, on the wrong quantity, against the wrong base.
+  When classical-RSVP queue admission is modelled it belongs there, as a percentage. Nothing in
+  this tree ever set the field -- one test section was its only writer -- so no figure moves; that
+  section now asserts a 90 % single reservation is admitted and the interface budget alone refuses
+  the next one.
 
 ### M23 — the three RSVP state-count statistics are sampled only at the refresh tick
 
