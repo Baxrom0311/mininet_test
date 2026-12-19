@@ -109,7 +109,21 @@ void AsEngine::interfaces_init(const std::vector<IfaceInit>& ifaces, const std::
         f.eigrp_used = !init.loopback && init.runs_eigrp && for_this_as;
         const ResolvedIface r = resolve_iface(row, as_id(), init.loopback, log);
         f.hello_period = r.hello_period;
-        f.hold_time = r.hold_time;
+        // The reference defends against BOTH encodings of "3 Hello Times". The symbol map carries
+        // -1, and `eigrp_intf_info_read` folds that inside the read (eigrp.pr.c:1392-1395), which
+        // `resolve_iface` reproduces. A row that reaches the CALLER still holding 0.0 is folded a
+        // second time there, by eigrp.pr.c:1557-1559, under a comment saying 0.0 is what selecting
+        // that symbol leaves behind. Without this the hold time stays 0, and the damage is at the
+        // PEER, not here: a neighbour record carries the hold time the NEIGHBOUR advertised, so
+        // this router's own adjacencies survive, but the 0 goes out in the Parameters TLV of
+        // every Hello it sends and the peer arms its hold timer from that. Measured: the peer
+        // ends the run with zero neighbours. Finding E3.
+        //
+        // It sits AFTER `resolve_iface` deliberately. The reference's `hello >= hold` warning
+        // (eigrp.pr.c:1407-1413, ours at config.cpp:124-126) is written BEFORE the second fold, so
+        // a Hold Time of 0 is reported and then corrected; folding inside `resolve_iface` would
+        // suppress a log entry the reference writes.
+        f.hold_time = r.hold_time == 0.0 ? kDefaultHoldTimeFactor * f.hello_period : r.hold_time;
         f.split_hor_flag = r.split_horizon;
         if (init.loopback) {
             f.delay = kLoopbackIfaceDelay;

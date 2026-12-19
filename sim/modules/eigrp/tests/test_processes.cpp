@@ -363,6 +363,56 @@ TEST_CASE("an interface takes its configuration row by name, not by position",
     CHECK(d1->best_cost == (1000.0 + 77.0) * 256.0);
 }
 
+TEST_CASE("a Hold Time of 0 is three hello periods, so the adjacency survives",
+          "[eigrp][process][config]") {
+    // "3 Hello Times" reaches the model as -1 through the symbol map and as 0.0 when the row was
+    // written without naming the symbol. The reference folds the first inside the attribute read
+    // (eigrp.pr.c:1392-1395) and the second in the caller (eigrp.pr.c:1557-1559); we used to fold
+    // only the first. Finding E3.
+    Topology topo;
+    NodeConfig cfg = no_sim_efficiency();
+    AsConfig as;
+    as.process_id = 100;
+    cfg.processes.push_back(as);
+    IfaceConfig row;
+    row.name = "IF0";
+    row.runs_eigrp = true;
+    row.hold_time = 0.0;  // NOT kHoldTimeThreeHelloTimes: the other encoding of the same symbol
+    cfg.interfaces.push_back(row);
+    topo.add("A", {nif("10.0.0.1")}, 100, cfg);
+    topo.add("B", {nif("10.0.0.2")}, 100, no_sim_efficiency());
+    topo.connect("A", 0, "B", 0, SimTime::from_ms(1));
+    REQUIRE(topo.run(sec(60)).has_value());
+
+    AsEngine* a = topo.engine("A");
+    REQUIRE(a != nullptr);
+    CHECK(a->interfaces().at(0).hello_period == kDefaultHelloInterval);
+    CHECK(a->interfaces().at(0).hold_time == kDefaultHoldTimeFactor * kDefaultHelloInterval);
+    // The observable, and the reason this matters: with a hold time of 0 the hold timer was armed
+    // at `now + 0`, so B was declared down as its first Hello was processed and A ended the run
+    // holding no neighbour at all. Twelve hello periods have passed by 60 s, so an adjacency that
+    // survives here is a working one and not one that has simply not been tested yet.
+    REQUIRE(a->interfaces().at(0).neighbours.size() == 1);
+    CHECK(a->interfaces().at(0).neighbours.front().address == Ipv4Address{10, 0, 0, 2});
+    // And the side that actually loses the adjacency is B's. A's neighbour record for B carries
+    // B's OWN advertised hold time, so A survives either way; what a hold time of 0 corrupts is
+    // the value A puts in the Parameters TLV of every Hello it sends, and B arms its hold timer
+    // from that. So B is where the flap shows.
+    AsEngine* b = topo.engine("B");
+    REQUIRE(b != nullptr);
+    REQUIRE(b->interfaces().at(0).neighbours.size() == 1);
+    CHECK(b->interfaces().at(0).neighbours.front().hold_time ==
+          kDefaultHoldTimeFactor * kDefaultHelloInterval);
+
+    // And the ordering. The reference writes the `hello >= hold` entry against the UNFIXED value,
+    // because :1407-1413 precedes :1557-1559, so the entry is still written. A fix placed inside
+    // `resolve_iface` would satisfy the assertions above and silently drop this entry.
+    const std::vector<std::string> logs = topo.net().logs();
+    CHECK(std::any_of(logs.begin(), logs.end(), [](const std::string& l) {
+        return l.find(to_string(LogKind::HelloGreaterThanHold)) != std::string::npos;
+    }));
+}
+
 TEST_CASE("the configuration log entries of 16.2 and 18.2 are written", "[eigrp][process]") {
     Topology topo;
     NodeConfig cfg = no_sim_efficiency();
