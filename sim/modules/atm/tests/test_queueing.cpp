@@ -239,13 +239,49 @@ TEST_CASE("a CLP=1 cell is given up sooner than a CLP=0 cell") {
     PortQueues q(cfg);
     q.add_vc(1, ServiceCategory::Ubr);
     q.add_vc(2, ServiceCategory::Ubr);
+    q.add_vc(3, ServiceCategory::Ubr);
 
     for (int i = 0; i < 5; ++i) REQUIRE(q.enqueue(1, f.cell(0, 32, kPtUserDataLast), SimTime{}).outcome ==
                                         EnqueueOutcome::Queued);
     REQUIRE(q.used_cells() == 5);  // 50 %
-    // Above the CLP=1 threshold but below the CLP=0 one: the tagged cell is the one that goes.
-    CHECK(q.enqueue(2, f.cell(0, 33, kPtUserDataLast, Clp::Low), SimTime{}).outcome == EnqueueOutcome::DroppedEpd);
-    CHECK(q.enqueue(2, f.cell(0, 33, kPtUserDataLast, Clp::High), SimTime{}).outcome == EnqueueOutcome::Queued);
+    // Above the CLP=1 threshold but below the CLP=0 one: the tagged PDU is the one that goes.
+    // Both PDUs are MULTI-cell, because the reference never EPD-tests a single-cell one -- it
+    // marks a cell that is both SOP and EOP as EOP and gates the test on SOP (finding A4). Each
+    // starts on its own VC, so the dropped PDU's mid-PDU state cannot reach the other.
+    CHECK(q.enqueue(2, f.cell(0, 33, kPtUserData, Clp::Low), SimTime{}).outcome ==
+          EnqueueOutcome::DroppedEpd);
+    CHECK(q.enqueue(3, f.cell(0, 34, kPtUserData, Clp::High), SimTime{}).outcome ==
+          EnqueueOutcome::Queued);
+}
+
+TEST_CASE("a single-cell PDU is enqueued above the EPD threshold, where a multi-cell one is not") {
+    QFix f;
+    PortQueueConfig cfg;
+    cfg.capacity_cells = 10;
+    cfg.thresholds.clp0_epd = 0.5;
+    cfg.thresholds.clp1_epd = 0.4;
+    cfg.thresholds.clp0_ppd = 1.0;
+    cfg.thresholds.clp1_ppd = 1.0;
+    cfg.thresholds.efci = 1.0;
+    PortQueues q(cfg);
+    q.add_vc(1, ServiceCategory::Ubr);
+    q.add_vc(2, ServiceCategory::Ubr);
+
+    for (int i = 0; i < 5; ++i) REQUIRE(q.enqueue(1, f.cell(0, 32, kPtUserDataLast), SimTime{}).outcome ==
+                                        EnqueueOutcome::Queued);
+    REQUIRE(q.used_cells() == 5);  // 50 %, i.e. at the CLP=0 EPD threshold
+
+    // A PDU of one cell is marked EOP, not SOP, so the reference's EPD test never sees it and its
+    // LAST_CELL arm enqueues unconditionally (ams_atm_sw_v3.pr.c:2425). This is every bare TCP
+    // acknowledgement over IP-over-ATM. Finding A4.
+    CHECK(q.enqueue(2, f.cell(0, 33, kPtUserDataLast), SimTime{}).outcome == EnqueueOutcome::Queued);
+    CHECK(q.dropped_epd() == 0);
+    CHECK(q.used_cells() == 6);
+
+    // And the narrowing is a narrowing, not a removal: a MULTI-cell PDU starting at the same
+    // occupancy is still given up at its first cell.
+    CHECK(q.enqueue(2, f.cell(0, 33, kPtUserData), SimTime{}).outcome == EnqueueOutcome::DroppedEpd);
+    CHECK(q.dropped_epd() == 1);
 }
 
 TEST_CASE("EFCI is set on the way in once the queue passes its threshold") {
