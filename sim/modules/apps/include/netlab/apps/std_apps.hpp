@@ -105,6 +105,11 @@ private:
     void spawn_print();
     std::string pick_server();
     void create_client(const char* model, ClientMem mem);
+    // Schedules the next request, and when it falls exactly on the end of the application also
+    // cancels and re-schedules the ending interrupt so the request is processed first. The
+    // reference does this in four of its five standard managers; finding P6.
+    void schedule_next(SimTime at, int code);
+    void schedule_end();
 
     enum class Action : std::uint8_t { None, Spawn, End };
 
@@ -114,6 +119,7 @@ private:
     Action action_ = Action::None;
     int code_ = 0;
     SimTime end_{};
+    Evhandle end_ev_{};  // kept so the ending interrupt can be re-ordered behind a spawn (P6)
     DistAttr interarrival_, interarrival2_, size_, size2_, group_size_, group_size2_;
     double mix_ = 1.0;
     int live_clients_ = 0;
@@ -150,6 +156,12 @@ private:
 
     enum class Ev : std::uint8_t { None, Established, Transaction, Response, SendClose, Closed };
 
+    // As StdManager's, but only Remote Login uses it: gna_database_mgr.pr.c deliberately has no
+    // such block, so a Database transaction falling on the end of the application is lost there
+    // too and must stay lost here. Finding P6.
+    void schedule_next(SimTime at, int code);
+    void schedule_end();
+
     Kind kind_;
     const process::FsmDef* table_;
     NamAppl* appl_ = nullptr;
@@ -158,6 +170,7 @@ private:
     std::int64_t session_ = tpal::kSessionNil;
     std::optional<packet::Ici> ici_;
     SimTime death_{};
+    Evhandle end_ev_{};
     DistAttr interarrival_, size_, second_;
     double mix_ = 1.0;
     bool closing_ = false;
