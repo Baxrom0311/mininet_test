@@ -113,7 +113,6 @@ RteEntryPtr replacement_route_find(LocalSystemInfo& local, const RteEntry& old_r
 
 std::size_t unfeasible_routes_process(LocalSystemInfo& local, std::vector<MpPrefix>& withdrawn,
                                       int withdrawing_peer_id) {
-    std::vector<MpPrefix> really_gone;
     std::size_t replaced = 0;
     for (const MpPrefix& prefix : withdrawn) {
         std::size_t pos = 0;
@@ -121,7 +120,6 @@ std::size_t unfeasible_routes_process(LocalSystemInfo& local, std::vector<MpPref
         if (old == nullptr) continue;
         // Only the peer that owned the best route can withdraw it.
         if (old->local_adv_receive_peer_id != withdrawing_peer_id) continue;
-        really_gone.push_back(prefix);
         RteEntryPtr replacement = replacement_route_find(local, *old);
         // The three cases, as the reference picks them: no replacement is a plain delete; a
         // replacement with the SAME admin distance is an in-place update, which leaves IP's entry
@@ -150,9 +148,25 @@ std::size_t unfeasible_routes_process(LocalSystemInfo& local, std::vector<MpPref
             ++replaced;
         }
     }
-    // Afterwards the list holds only the prefixes that really were in the Loc-RIB, which is what
-    // gets advertised onward as withdrawals (9.11).
-    withdrawn = std::move(really_gone);
+    // The list is deliberately NOT pruned. `bgp_unfeasible_routes_process` (bgp.pr.c:2567-2678)
+    // only ever reads it -- `op_prg_list_size` and `op_prg_list_access`, never a remove -- and
+    // the reference states twice why. At bgp.pr.c:2930-2934, where the per-connection MRAI purge
+    // is run: "We want to use the whole list of withdrawn routes, rather than the purged version
+    // of it constructed below." And at bgp_support.ex.c:1536-1540, on the difference between
+    // resetting and cancelling: cancelling a pending MRAI timer "should happen for all withdrawn
+    // routes, even if they did not make it to the local RIB (but made it into the MRAI delayed
+    // hash for this connection)".
+    //
+    // `new_routes_propagate` below already implements that correctly and says so in its own
+    // comment -- it purges with the whole list and prunes per connection afterwards. Pruning here
+    // was what starved it: a prefix this peer advertised but that never became the Loc-RIB best
+    // left the list before the purge could see it, so a pending delayed advertisement of that
+    // prefix to another peer was never cancelled. Finding B1.
+    //
+    // A stale comment in the reference at bgp.pr.c:2592-2594 claims the route "will be removed
+    // from the list and added on only if the route existed in the local table"; no code in that
+    // function does it, and this implementation read as though someone had implemented the
+    // comment instead of the code.
     return replaced;
 }
 

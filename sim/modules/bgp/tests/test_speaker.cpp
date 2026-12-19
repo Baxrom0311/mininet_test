@@ -174,10 +174,12 @@ TEST_CASE("9.11 a withdrawal with no replacement removes the prefix") {
     CHECK_FALSE(f.ip_updates[0].add);
     CHECK(withdrawn.size() == 1);
 
-    // A prefix the Loc-RIB does not hold is dropped from the list, so nothing is advertised.
+    // B1: a prefix the Loc-RIB does not hold changes nothing in the Loc-RIB, but it STAYS on the
+    // list. The reference never removes from it (bgp.pr.c:2567-2678), because the MRAI purge
+    // downstream has to see every withdrawn prefix, Loc-RIB best or not.
     std::vector<MpPrefix> unknown = {mp("172.16.0.0/16")};
     CHECK(unfeasible_routes_process(f.local, unknown, peer.peer_id) == 0);
-    CHECK(unknown.empty());
+    CHECK(unknown.size() == 1);
 }
 
 TEST_CASE("9.11 only the peer that owned the best route can withdraw it") {
@@ -191,7 +193,9 @@ TEST_CASE("9.11 only the peer that owned the best route can withdraw it") {
     std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16")};
     CHECK(unfeasible_routes_process(f.local, withdrawn, b.peer_id) == 0);
     CHECK(f.local.loc_rib.size() == 1);
-    CHECK(withdrawn.empty());
+    // B1: the Loc-RIB is untouched because the wrong peer withdrew, but the prefix stays on the
+    // list so the per-connection MRAI purge still runs over it.
+    CHECK(withdrawn.size() == 1);
 }
 
 TEST_CASE("9.7 propagation skips the peer the route came from and any peer that is not established") {
@@ -583,6 +587,39 @@ TEST_CASE("9.11 the prune keeps only this peer's prefixes and resets their MRAI 
     const auto it = elems.find(mp("192.168.0.0/16"));
     REQUIRE(it != elems.end());
     CHECK(it->second.earliest_mrai_compliant_time == f.clock + sec(30.0));
+}
+
+TEST_CASE("B1 a withdrawal reaches the MRAI purge through the real pair of functions") {
+    // The case above proves the purge is right when `new_routes_propagate` is handed the whole
+    // list. This one goes through `unfeasible_routes_process` first, which is how a real child
+    // report arrives (bgp_proc.cpp:496-506) -- and which used to prune the list to nothing before
+    // the purge could see it. Finding B1.
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& source = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& other = f.add_peer({.remote_as = 65003, .address = "10.0.0.3", .mrai = 30.0});
+    ConnAddrFamilyInfo* af = other.af(AddrFamily::Ipv4);
+    REQUIRE(af != nullptr);
+    REQUIRE(af->mrai.size() == 0);
+
+    // A prefix that never became the Loc-RIB best at all, so the old pruned list was empty here.
+    std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16")};
+    CHECK(unfeasible_routes_process(f.local, withdrawn, source.peer_id) == 0);
+    REQUIRE(withdrawn.size() == 1);
+
+    (void)new_routes_propagate(f.local, &withdrawn, 0, source.peer_id);
+
+    // The purge left an element behind, so that peer's first LATER advertisement of the prefix is
+    // held for a full interval (bgp_support.ex.c:1413-1428).
+    REQUIRE(af->mrai.size() == 1);
+    const auto it = af->mrai.elems().find(mp("192.168.0.0/16"));
+    REQUIRE(it != af->mrai.elems().end());
+    CHECK(it->second.rte_entry == nullptr);
+    CHECK(it->second.earliest_mrai_compliant_time >= f.clock + sec(30.0));
+    // And nothing was advertised as withdrawn, because that peer's Adj-RIB-Out never held it --
+    // the per-connection prune, which is where the reference does its pruning.
+    CHECK_FALSE(other.unreachable_rte_exists);
 }
 
 TEST_CASE("5.5 a withdrawal starts an MRAI interval even for a prefix this peer never had") {
