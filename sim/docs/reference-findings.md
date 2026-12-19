@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 162
+    open findings: 161
 
 ## Settled by a reading, and NOT a finding
 
@@ -2712,8 +2712,11 @@ should not spend it again.
 ### B1 — the withdrawn-prefix list is pruned by us, and the reference's MRAI purge is built around the full list
 
 - **Module:** bgp
-- **Status:** open, unverified
-- **Reference:** `bgp.pr.c:2567-2676`, `:2929-2934`, `bgp_support.ex.c:1531-1540`
+- **Status:** closed 2026-12-19, VERIFIED
+- **Reference:** `bgp.pr.c:2567-2678` (the function; machine-checked to contain no write to
+  `withdrawn_route_list_ptr` -- only `op_prg_list_size` and `op_prg_list_access`), `:2930-2934`
+  (the purge and its comment), `bgp_support.ex.c:1536-1540` (the cancel-vs-reset comment),
+  `:1413-1428` (the element it creates for a prefix that has none)
 - **Ours:** `sim/modules/bgp/src/speaker_core.cpp:116`, `:124`, `:155`, `src/bgp_proc.cpp:504`
 - **What differs:** The reference never removes an element from that list, and says so twice in
   comments: the purge "should happen for all withdrawn routes, even if they did not make it to the
@@ -2723,6 +2726,23 @@ should not spend it again.
   purges that peer's MRAI -- dropping a held advertisement and, where there is no entry, creating
   one -- so the next advertisement is delayed by a full MRAI, 30 s by default. Ours can advertise
   immediately. Where no withdrawn prefix was best, ours skips propagation entirely.
+- **Closed:** `unfeasible_routes_process` no longer builds `really_gone`; the list it is handed is
+  the list it leaves. The striking part is that the rest of our implementation was already right
+  and already said so: `new_routes_propagate` carries the comment "The MRAI store is purged with
+  the WHOLE list first" and then prunes per connection, exactly as the reference does -- it was
+  simply being handed a list pruned one frame up. The two halves of the module contradicted each
+  other, the same shape as finding F3 in framerelay.
+- **Tests:** two existing assertions encoded the defect (`test_speaker.cpp:179` `unknown.empty()`
+  and `:194` `withdrawn.empty()`) and now assert `size() == 1`. A new case drives the real pair --
+  `unfeasible_routes_process` then `new_routes_propagate`, which is how a child report arrives at
+  `bgp_proc.cpp:496-506` -- for a prefix that never was the Loc-RIB best, and asserts an MRAI
+  element is left behind while nothing is advertised. With the fix reverted it fails at
+  `withdrawn.size() == 1`. `netlab_bgp_tests` is 21996 assertions in 189 cases.
+- **`bgp_proc.cpp:504` is left as written.** `if (n == 0 && withdrawn.empty()) return;` now stops
+  short-circuiting a real withdrawal, which is the reference's behaviour -- the per-connection
+  prune inside `new_routes_propagate` is what decides whether an UPDATE actually goes out. It
+  still short-circuits a genuinely empty report. The behaviour change is load-bearing and does not
+  appear in the diff.
 
 ### B2 — a route redistributed before the BGP start time is dropped instead of parked
 
