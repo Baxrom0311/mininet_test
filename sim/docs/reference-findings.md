@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 158
+    open findings: 157
 
 ## Settled by a reading, and NOT a finding
 
@@ -426,13 +426,29 @@ should not spend it again.
 ### A4 — a single-cell AAL5 PDU is EPD-tested here and never there
 
 - **Module:** atm
-- **Status:** open, unverified
-- **Reference:** `ams_aal5_conn_v3.pr.c:272-277`, `ams_atm_sw_v3.pr.c:2382`, `:2425`
+- **Status:** closed 2026-12-19, VERIFIED
+- **Reference:** `ams_aal5_conn_v3.pr.c:272-277` -- the comment reads "A cell that is both the EOP
+  and SOP is marked as EOP", and the code matches it: the EOP test is first and the SOP arm is an
+  `else if (first_cell_flag)`. `ams_atm_sw_v3.pr.c:2382` gates the whole EPD test on
+  `if (FIRST_CELL)`; `:2425` is the `else if (LAST_CELL)` arm a single-cell PDU reaches instead,
+  which clears `PPD_activated` and returns enqueue "to avoid confusion at the receiver".
 - **Ours:** `sim/modules/atm/src/queueing.cpp:103-111`
-- **What differs:** A cell that is both SOP and EOP is marked EOP in the reference, and the last
-  cell of a PDU is always enqueued.
-- **Observable:** Every bare TCP ACK over IP-over-ATM is discarded here at the EPD threshold and
-  delivered there.
+- **What differs:** A cell that is both SOP and EOP is marked EOP in the reference, and because
+  the EPD test is gated on SOP it is never applied to a single-cell PDU at all.
+- **Observable:** Every bare TCP ACK over IP-over-ATM was discarded here at the EPD threshold and
+  delivered there -- as was every short UDP datagram and every 40-byte segment. Dropping pure
+  acknowledgements collapses a sender's window in a way the reference never produces.
+- **Closed:** step 3 of `PortQueues::enqueue` gained a `!last` term, and the `end_of_pdu()` call
+  inside its `last` arm is gone -- a single-cell PDU now falls through to the normal path, whose
+  own `if (last) end_of_pdu();` at the end of the function does the same work.
+- **Tests:** the existing CLP case was rewritten to use multi-cell PDUs on three VCs, because as
+  written it relied on single-cell PDUs being EPD-tested and so asserted the defect. A new case
+  asserts a single-cell PDU is Queued above the threshold while a multi-cell one on the same queue
+  is still DroppedEpd. Four assertions fail with the fix reverted.
+  `netlab_atm_tests` is 3847 assertions in 106 cases.
+- **Deliberately out of scope:** step 5, the genuinely full buffer. The reference's LAST_CELL arm
+  does return enqueue from this function, but the port capacity limit it then meets lives in
+  `oms_qm`, which this reading did not cover. A separate entry should be opened if it matters.
 
 ### A5 — VP switching wins over VC switching in the reference; a VC entry wins in our table
 

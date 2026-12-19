@@ -98,15 +98,25 @@ EnqueueResult PortQueues::enqueue(std::int32_t conn_ref, packet::Packet cell, Si
         v.mid_pdu = true;
         return drop(EnqueueOutcome::DroppedPpd, drop_ppd_);
     }
-    // 3. Early discard starts only at the first cell of a PDU: giving up in the middle is
-    //    partial discard, which is the next test.
-    if (!v.mid_pdu && occ >= epd_t) {
-        if (last) {
-            end_of_pdu();
-        } else {
-            v.epd_active = true;
-            v.mid_pdu = true;
-        }
+    // 3. Early discard starts only at the first cell of a MULTI-cell PDU. Two facts make the
+    //    `!last` term necessary. The reference gates its whole EPD test on `if (FIRST_CELL)`
+    //    (ams_atm_sw_v3.pr.c:2382), and a cell that is both the start and the end of a packet is
+    //    marked EOP and not SOP -- the SOP arm is an `else if (first_cell_flag)`
+    //    (ams_aal5_conn_v3.pr.c:272-277, whose comment says exactly that). So a single-cell PDU
+    //    reaches the `else if (LAST_CELL)` arm at :2425 instead, which clears the partial-discard
+    //    flag and returns enqueue unconditionally, "to avoid confusion at the receiver".
+    //
+    //    Without `!last` every single-cell PDU above the threshold was discarded here: every bare
+    //    TCP acknowledgement over IP-over-ATM, every short UDP datagram, every 40-byte segment.
+    //    Dropping pure ACKs collapses a sender's window in a way the reference never produces.
+    //    Giving up in the MIDDLE is partial discard, which is the next test. Finding A4.
+    //
+    //    Deliberately out of scope: step 5, the genuinely full buffer. The reference's LAST_CELL
+    //    arm does return enqueue from this function, but the port capacity limit it then meets
+    //    lives in `oms_qm`, which this reading did not cover.
+    if (!v.mid_pdu && !last && occ >= epd_t) {
+        v.epd_active = true;
+        v.mid_pdu = true;
         return drop(EnqueueOutcome::DroppedEpd, drop_epd_);
     }
     // 4. Partial discard threshold, mid-PDU and never on the AUU cell.
