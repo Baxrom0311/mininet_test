@@ -1504,7 +1504,7 @@ should not spend it again.
 - **Module:** rng
 - **Status:** open, unverified
 - **Reference:** `oms_dist_support.ex.c:339-358`; call sites `gna_email_mgr.pr.c:185-186`, `gna_video_calling_mgr.pr.c:828`, `gna_database_mgr.pr.c:774`, `gna_rlogin_mgr.pr.c:660`
-- **Ours:** `sim/modules/apps/src/dist.cpp:77-82`; `src/http.cpp:251-252`; `src/media.cpp:545-546`
+- **Ours:** `sim/modules/apps/src/dist.cpp:77-82`; `sim/modules/apps/src/http.cpp:251-252`; `sim/modules/apps/src/media.cpp:545-546`
 - **What differs:** The reference scales arg0 and reloads the distribution, special-casing
   `uniform`/`uniform_int` to scale arg1 too. For constant, exponential, poisson, pareto and gamma
   that is identical to scaling the outcome. It parts for every other two-argument form:
@@ -1581,7 +1581,7 @@ should not spend it again.
 - **Module:** results
 - **Status:** open, unverified
 - **Reference:** `ip/ip_dispatch.pr.c:11939-11946`, `:11948-11949`; `utilities/oms/oms_dim_stat_support.ex.c:381-400`
-- **Ours:** `sim/modules/process/src/module.cpp:746-748`; `src/kp.cpp:941-947`
+- **Ours:** `sim/modules/process/src/module.cpp:746-748`; `sim/modules/process/src/kp.cpp:941-947`
 - **What differs:** The reference registers a statistic purely to test whether it was requested,
   and returns nil when it was not -- its own comment says "The only way to do that is to register
   the statistic and check the validity of the returned stathandle". Every successful registration
@@ -1681,7 +1681,7 @@ should not spend it again.
 - **Module:** results
 - **Status:** open, unverified
 - **Reference:** `utilities/oms/oms_dim_stat_support.ex.c:350`, `:377`, `:381`, `:414`, `:196-200`, `:213-217`
-- **Ours:** `sim/modules/process/src/kp.cpp:970-971`; `src/module.cpp:728-744`
+- **Ours:** `sim/modules/process/src/kp.cpp:970-971`; `sim/modules/process/src/module.cpp:728-744`
 - **What differs:** The reference gates registration on `next_dim_index < max_dim_size`,
   increments the index BEFORE the probe check so an unprobed registration consumes a slot, and
   past the ceiling returns nil and silently discards every write. Our `op_stat_dim_size_get` fails
@@ -2342,7 +2342,7 @@ should not spend it again.
   `sim/tools/opnet/ici_default_check.py` checks all seven declarations against the reference files
   in both directions.
 - **Reference:** `ip/inet_encap_req.ic.m`, `ip/ip_encap_req_v4.ic.m`, `ip/ip_mac_req.ic.m`, `tcp/tcp_command_v3.ic.m`, `ip/ip_qos_info.ic.m` (all readable with `strings -n 1`); `ip/ip_encap_v4.pr.c:471`, `:508-509`
-- **Ours:** `sim/modules/packet/include/netlab/packet/format.hpp:17-33`; `src/record.cpp:7-12`; `sim/modules/ip/src/formats.cpp:89`; `sim/modules/tcp/src/conn.cpp:1415-1427`; `sim/modules/ip/src/encap.cpp:221-261`
+- **Ours:** `sim/modules/packet/include/netlab/packet/format.hpp:17-33`; `sim/modules/packet/src/record.cpp:7-12`; `sim/modules/ip/src/formats.cpp:89`; `sim/modules/tcp/src/conn.cpp:1415-1427`; `sim/modules/ip/src/encap.cpp:221-261`
 - **What differs:** **The reference's `.ic.m` and `.pk.m` files are readable as text** -- each ICI
   record is `@@@<name>@<type>@<default>@<flag>@` -- and nobody on this project had read them;
   `process.md` §1 records decoding the `.pr.m` layout and does not mention these. `inet_encap_req`
@@ -2438,7 +2438,7 @@ should not spend it again.
 - **Module:** process
 - **Status:** closed 2026-12-18, VERIFIED
 - **Reference:** `ip/ip_encap_v4.pr.c:492-498`, `:549`; `ip/ip_dgram_sup.ex.c:231-237`; `wimax/wimax_support.ex.c:3338-3342`; `rip/rip_v3.pr.c:1613`; `eigrp/eigrp_msg_support.ex.c:302`; `ip/ip_dgram_v4.pk.m` declares `data` = packet, size **0**, while `tcp/tcp_seg_v2.pk.m` declares `data` = packet, size **inherited**
-- **Ours:** `sim/modules/process/src/kp.cpp`; `sim/modules/packet/src/packet.cpp`; `src/record.cpp`; `src/format.cpp`
+- **Ours:** `sim/modules/process/src/kp.cpp`; `sim/modules/packet/src/packet.cpp`; `sim/modules/packet/src/record.cpp`; `sim/modules/packet/src/format.cpp`
 - **What differs:** Reference total = sum of declared field sizes + bulk + encapsulated, and a
   packet field contributes its DECLARED size, which may be 0, a number, or inherited. Ours had one
   slot -- either an abstract override or the field sum -- and a packet field was always inherited;
