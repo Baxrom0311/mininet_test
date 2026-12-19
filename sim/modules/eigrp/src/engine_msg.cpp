@@ -418,6 +418,11 @@ void AsEngine::rtp_retransmit(int code) {
         neighbour_remove(intf_index, nbr_index);
         if (!replied.empty()) delayed_replies_send(replied);
         summary_update(summary, deleted);
+        // This path has no reference counterpart at all, which is worth stating because the
+        // other two `summary_update` + merge pairs do. The reference has no RTP (deviation
+        // 19.22): `retrans`, `rtp`, `Acknowl` and `Sequence Number` return zero hits across every
+        // .c file of its eigrp tree, so retransmission exhaustion never declares a neighbour down
+        // there and there is nothing here to reproduce or deviate from.
         merge_unique(updated, summary);
         triggered_updates_and_queries_send(updated, dual);
         dest_delete(deleted);

@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 156
+    open findings: 157
 
 ## Settled by a reading, and NOT a finding
 
@@ -1223,9 +1223,20 @@ should not spend it again.
 ### E1 — updated summary entries are advertised on the failure paths; the reference throws them away
 
 - **Module:** eigrp
-- **Status:** open, unverified
-- **Reference:** `eigrp_as.pr.c:1416`, `:1436`, `:1515`, `:1553`, `:5555`, `:5595`, `:6701`, `:6739`
-- **Ours:** `sim/modules/eigrp/src/engine_fail.cpp:109-111`; `src/engine_core.cpp:475-477`
+- **Status:** open, VERIFIED on the reference side; **our observable is NOT reproduced** -- see
+  "Reachability" below. Do not close this by matching the reference until that is settled.
+- **Reference:** `eigrp_as.pr.c:1416` + the free at `:1436`; `:1515` + the free at `:1553`;
+  `:5553` and `:5594`, the wrapper's own "It needs to be advertised to the neighbors", and the
+  header block at `:5510`; `:415`, the dead `list_size = op_prg_list_size (updated_routes_lptr)`
+  taken under "Record the number of updated routes (without summary routes)" and never read
+  again; `:6705`/`:6739`, where `summary_lptr` is passed to `eigrp_down_route_process` and freed.
+  Machine-checked: `eigrp_summary_update` has exactly **four** call sites -- `:418`
+  (`eigrp_as_reply_process`), `:727` (`eigrp_as_query_process`), `:1416`
+  (`eigrp_as_neighbor_down_process`), `:1515` (`eigrp_as_link_fail_rec`).
+- **Ours:** `sim/modules/eigrp/src/engine_fail.cpp:109-111`;
+  `sim/modules/eigrp/src/engine_core.cpp:489-490`;
+  `sim/modules/eigrp/src/engine_msg.cpp:420-421`;
+  `sim/modules/eigrp/src/engine_redist.cpp:82`
 - **What differs:** `eigrp_summary_update` appends every summary index it touches to its first
   argument. The query and reply handlers pass `updated_routes_lptr`, so there the summaries do go
   out; the two failure handlers pass a separate list and then free it without it ever reaching the
@@ -1235,7 +1246,32 @@ should not spend it again.
   extra route TLVs here -- 224 bits per affected summary per neighbour -- and downstream routers
   see the aggregate's new metric immediately instead of at the next query or reply. `spec-
   eigrp.md:2060-2062` claims the merge happens for all callers and marks it VERIFIED; that is true
-  of the query and reply callers only.
+  of the query and reply callers only. **That paragraph was corrected on 2026-12-19**, so this
+  sentence now records what it used to say rather than what it says.
+- **The reference is wrong here, and we are right.** The wrapper exists to make summaries
+  advertised -- it says so three times in its own comments -- and two of its four callers defeat
+  that by handing it a scratch list. There is no comment at either failure site justifying the
+  hold-back; `:1415` and `:1514` both read only "Update summary entries with updated and deleted
+  destinations". The entry is still mutated, so local state stays right; only the TLV is lost,
+  and since summaries are refreshed by no periodic update in this model a downstream router keeps
+  the stale aggregate metric until the next query or reply happens to touch a component. This is
+  the same defect class as deviation 19.36. So this belongs with O6: closing it is a decision with
+  reasoning, not a match-the-reference edit.
+- **Reachability: our side's observable was looked for on 2026-12-19 and NOT found.** The merge
+  was removed from both failure paths and the whole eigrp suite still passed unchanged -- 2448
+  assertions in 112 cases outside `[summary]`, no difference. Three attempts to build a scenario
+  where the failure-path merge changes what is sent all produced zero messages, because
+  `summary_update` READS its first argument (`engine_summary.cpp:289`, `const Indices snapshot =
+  updated;`) as the list of changed destinations to walk, so handing it an empty scratch list
+  leaves only its `deleted` loop to append anything. A fix, a switch and a test were written and
+  then **withdrawn**, because shipping a behaviour switch whose effect cannot be demonstrated is
+  the defect this register exists to prevent. What is needed next is a scenario, not a patch.
+- **Also established, and not previously recorded:** `engine_msg.cpp:420-421` is in
+  `rtp_retransmit` and has **no reference counterpart at all** -- the reference has no RTP
+  (deviation 19.22; `retrans`, `rtp`, `Acknowl` and `Sequence Number` return zero hits across
+  every `.c` file of its eigrp tree), so retransmission exhaustion never declares a neighbour down
+  there. That site must not be put behind any reference-reproduction switch. A comment now says so
+  in the code.
 
 ### E2 — K1 to K5 are integers in the reference and doubles here
 
@@ -1341,6 +1377,33 @@ should not spend it again.
   duplicate present the two implementations update different route records, so a different cost
   lands at a different position and the successor can change. Both cited sides read; the
   reachability is an inference.
+
+### E8 — the redistribution path defeats deviation 19.36's switch two lines after honouring it
+
+- **Module:** eigrp
+- **Status:** open, VERIFIED by reading both sides; **no test covers it**, see Observable
+- **Reference:** `eigrp_as.pr.c:6660-6666`, `:6781-6787`, `:6827-6833` -- the redistribution
+  handler merges `eigrp_summary_dest_update`'s result directly and **never calls**
+  `eigrp_summary_update`. Machine-checked: that wrapper has exactly four call sites and none is in
+  `eigrp_as_redistribute`.
+- **Ours:** `sim/modules/eigrp/src/engine_redist.cpp:162`, `:166`;
+  `sim/modules/eigrp/src/engine_summary.cpp:289-298`
+- **What differs:** `engine_redist.cpp:162` passes `!dev_.opnet_summary_replace_no_upward` to
+  `summary_dest_update`, which is exactly right for deviation 19.36. Four lines later `:166` calls
+  `summary_update(updated, deleted)`, which walks its first argument -- and `:159` has already put
+  the redistributed destination's id into `updated` -- and recomputes it through
+  `summary_dest_update(*index, false, true)` with `follow_upward` hard-coded `true`
+  (`engine_summary.cpp:297`). So the summary re-selects upward anyway and the switch does nothing
+  on this path. The hard-coded `true` in the wrapper is itself deliberate and tested
+  (`test_summary.cpp:439`, "the summary_update wrapper re-selects upward even for the reference");
+  the defect is that the redistribution path goes through the wrapper at all, which the reference
+  does not.
+- **Observable:** with `opnet_summary_replace_no_upward` set, a redistributed component that
+  becomes more expensive should leave the aggregate advertising its stale metric, as the reference
+  does. Ours re-selects. **Not demonstrated by a test, and that is the open work here**: forcing
+  the flag on as the default and running the whole eigrp suite produces exactly one failure, the
+  19.36 case that asserts the default behaviour, so nothing in the suite exercises redistribution
+  together with a summary and an upward re-selection. Measured 2026-12-19.
 
 ### G1 — the per-interface Multicast Traffic Sent statistics count only PIM control messages
 
