@@ -966,10 +966,16 @@ void deliver_to_higher_layer(ModuleData& md, packet::Packet pk) {
         }
         FlowStats::Flow& flow = md.flows.row_for(d.src, d.dest, fresh);
         (void)op_stat_write(flow.delay, delay);
-        const double deviation = flow.count == 0 ? 0.0 : std::abs(delay - flow.mean);
-        (void)op_stat_write(flow.variation, deviation);
+        // Add THEN measure. `ip_dispatch.pr.c:12098-12099` calls `oms_stat_sample_add` and only
+        // then `oms_stat_point_deviance_obtain`, which takes the average at
+        // `oms_stat_support.ex.c:231` -- so the mean the deviation is measured against INCLUDES
+        // this sample. The result is exactly (k-1)/k of the measure-then-add form, and the first
+        // sample still writes 0 because there x_1 - m_1 = 0. The reference is inconsistent with
+        // itself here: `oms_qm.ex.c` uses the other order for queueing-delay jitter. This is the
+        // end-to-end statistic, so it takes the end-to-end dispatcher's order. Finding U2.
         ++flow.count;
         flow.mean += (delay - flow.mean) / static_cast<double>(flow.count);
+        (void)op_stat_write(flow.variation, std::abs(delay - flow.mean));
     }
 
     // Build the indication ICI and send the datagram up to ip_encap.
