@@ -122,6 +122,27 @@ TEST_CASE("the per-area LSA statistics are written during a run") {
     const auto inst = topo.net().global_stat(stat_name::lsa_installation_rate);
     CHECK(nonzero(orig) > 0);
     CHECK(nonzero(inst) > 0);
+
+    // That "area index 0" was an unverifiable comment until finding U4: a bare lookup merges every
+    // index, so the two lines above would read the same whichever area had written. Asking for the
+    // index is now possible, and it says what the comment claimed.
+    const auto area0 = topo.net().global_stat(stat_name::lsa_origination_rate, 0);
+    CHECK(nonzero(area0) > 0);
+    CHECK(area0.size() == orig.size());  // nothing outside area 0 wrote on this run
+    for (std::size_t i = 1; i < kMaxAreaStat; ++i)
+        CHECK(nonzero(topo.net().global_stat(stat_name::lsa_origination_rate,
+                                             static_cast<int>(i))) == 0);
+
+    // And the four per-area names really are 4 x kMaxAreaStat distinct series, registered and kept
+    // (src/stats.cpp:87-93). Before U4 they were written, stored, and unreachable one at a time.
+    const auto keys = topo.net().global_stat_keys();
+    for (const auto& name : {stat_name::lsa_origination_rate, stat_name::lsa_installation_rate,
+                             stat_name::lsa_ack_rate, stat_name::lsa_rxmt_rate}) {
+        const auto n = std::count_if(keys.begin(), keys.end(),
+                                     [&](const auto& k) { return k.first == name; });
+        INFO("global series for " << name);
+        CHECK(n == static_cast<long>(kMaxAreaStat));
+    }
 }
 
 TEST_CASE("the Retransmission series is written by the DD resend, not by the LSA resend") {

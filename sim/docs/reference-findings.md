@@ -47,7 +47,7 @@ reproduced here; what is reproduced is a citation, a comment, or a numeric const
 
 ## Declared count
 
-    open findings: 157
+    open findings: 156
 
 ## Settled by a reading, and NOT a finding
 
@@ -1636,8 +1636,12 @@ should not spend it again.
 ### U4 — a dimensioned GLOBAL statistic collapses to one undimensioned series here
 
 - **Module:** results
-- **Status:** open, unverified
-- **Reference:** `utilities/oms/oms_dim_stat_support.ex.c:143-146`, `:363-366`
+- **Status:** closed 2026-12-19, VERIFIED
+- **Reference:** `utilities/oms/oms_dim_stat_support.ex.c:363-366` -- the `if`/`else` is LOCAL
+  against GLOBAL and both arms pass `dim_stat_desc_handle_ptr->next_dim_index`:
+  `op_stat_obj_reg (name, module_id, next_dim_index)` against
+  `op_stat_reg (name, next_dim_index, (SimT_Stat_Scope) stat_type)`. The comment above it explains
+  the split is only about `op_stat_obj_reg` not taking a scope, not about the index.
 - **Ours:** `sim/modules/process/src/network.cpp:545-551`, `:520-543`, `:592-596`
 - **What differs:** The reference registers globals with a dimension index exactly like locals.
   Ours keys `global_stat_names` on the name alone, merges every global record with that name
@@ -1645,6 +1649,32 @@ should not spend it again.
 - **Observable:** A model registering one name globally at indices 0..3 produces four series there
   and ONE here, holding all four sub-statistics interleaved by time. Any per-dimension reduction
   is unrecoverable from our output.
+- **Closed, in the half that was real data loss.** `write_results` now opens one vector per
+  `(name, dim_index)` and appends the same `" [i]"` suffix the LOCAL loop three lines above it
+  already used -- that convention is ours and already measured, so the globals follow it instead
+  of a second one being invented. `global_stat` gained an optional index, and `global_stat_keys()`
+  enumerates the series rather than the names. `StatRec::dim_index` was already stored, so nothing
+  had to be recorded differently; it was only ignored on lookup and on write-out.
+- **Scope, machine-checked:** OSPF is the only producer of indexed GLOBAL statistics in the tree.
+  Every `op_stat_reg` call site was checked: every other indexed registration is LOCAL, and BGP's
+  four indexed traffic statistics in particular are all `StatScope::Local` with its two globals
+  undimensioned. No validation case reads an OSPF per-area global vector, so nothing that is
+  compared today is renamed. Sixty-four series (4 names x `kMaxAreaStat` = 16,
+  `ospf/src/stats.cpp:87-93`) become sixty-four vectors instead of four.
+- **Deliberately NOT changed, because it is not measured.** `global_stat_names()` keeps its
+  name-only meaning and `global_stat(name)` still merges every index, so no existing caller and no
+  determinism digest moves. Whether the reference's own `-record_gstats TRUE` capture emits one row
+  per `(name, index)` or one row per name for a dimensioned global is **unmeasured**: answering it
+  needs an OSPF scenario run on the reference install, which this change did not do. Re-keying the
+  name list on the strength of a guess would have been the wrong trade.
+- **Tests:** a process-level case registers one global name at indices 0, 1 and
+  `kStatIndexNone` from two modules and asserts the merged lookup is unchanged, each index is
+  separately reachable, an unregistered index is empty, and the run directory carries
+  `G.Area [0]`, `G.Area [1]` and `G.Area`. The existing ospf per-area case had the comment "Area 0
+  is area index 0", which until now could not be checked -- it now asserts index 0 holds the
+  samples and areas 1..15 are empty, and that each of the four names really has `kMaxAreaStat`
+  keys. With the write-out reverted the run directory has no `G.Area [0]` and the case fails.
+  `netlab_process_tests` 4174 assertions in 99 cases; `netlab_ospf_tests` 2033 in 155.
 
 ### U5 — the dimension ceiling is not enforced, and an unprobed registration still burns a slot there
 

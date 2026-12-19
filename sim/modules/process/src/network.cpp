@@ -517,7 +517,27 @@ const std::vector<Sample>* Network::object_stat(ObjId module_id, ObjId object, s
     return rec ? &rec->samples : nullptr;
 }
 
-std::vector<Sample> Network::global_stat(std::string_view name) const {
+// A global statistic is network-wide: every module that registers the name contributes to one
+// series, which is measured -- a global statistic's hierarchical name is a bare
+// `<group>.<statistic>` with no node path (sim/docs/validation.md, section on name composition).
+// What was missing is the other half of its identity. The reference registers a global with a
+// dimension index exactly as it registers a local one:
+//
+//     *stathandle_ptr = op_stat_reg (stat_name_str, dim_stat_desc_handle_ptr->next_dim_index,
+//                                    (SimT_Stat_Scope) stat_type);
+//
+// -- oms_dim_stat_support.ex.c:366, the `else` arm of a branch whose `if` is the LOCAL case and
+// calls `op_stat_obj_reg` with the same `next_dim_index`. We stored `dim_index` on every
+// `StatRec` and then ignored it here, so a model registering one name across several indices got
+// one interleaved mixture back and no way to ask for a single index. OSPF registers four names
+// across `kMaxAreaStat` = 16 areas (ospf/src/stats.cpp:87-93), so sixty-four series were being
+// written, kept, and left unreachable. Finding U4.
+//
+// `kAnyStatIndex` is deliberately NOT `kStatIndexNone`: `kStatIndexNone` (-1) is a real index,
+// the one an undimensioned statistic carries, so it cannot also mean "every index". A bare
+// `global_stat(name)` keeps its old meaning -- every index merged -- so no existing caller and no
+// determinism digest moves.
+std::vector<Sample> Network::global_stat(std::string_view name, int index) const {
     struct Row {
         SimTime t;
         ObjId module;
@@ -528,6 +548,7 @@ std::vector<Sample> Network::global_stat(std::string_view name) const {
     for (const auto& m : mods_)
         for (const auto& rec : m->stats_) {
             if (rec.scope != StatScope::Global || rec.name != name) continue;
+            if (index != kAnyStatIndex && rec.dim_index != index) continue;
             for (std::size_t i = 0; i < rec.samples.size(); ++i)
                 rows.push_back(Row{rec.samples[i].time, m->self_, i, rec.samples[i].value});
         }
@@ -548,6 +569,23 @@ std::vector<std::string> Network::global_stat_names() const {
         for (const auto& rec : m->stats_)
             if (rec.scope == StatScope::Global) names.insert(rec.name);
     return {names.begin(), names.end()};
+}
+
+// The names above with their dimension indices, which is what a harness needs to walk every global
+// series rather than every global name. Sorted by name then index, and deduplicated across
+// modules, because a network-wide global that three modules write is still one series per index.
+//
+// NOT measured, and so NOT asserted anywhere: whether the reference's own `-record_gstats TRUE`
+// capture emits one row per (name, index) or one row per name for a dimensioned global. Answering
+// that needs an OSPF scenario on the reference install, which this change did not run. Until it is
+// answered, `global_stat_names()` keeps its name-only meaning and nothing is re-keyed on the
+// strength of a guess.
+std::vector<std::pair<std::string, int>> Network::global_stat_keys() const {
+    std::set<std::pair<std::string, int>> keys;
+    for (const auto& m : mods_)
+        for (const auto& rec : m->stats_)
+            if (rec.scope == StatScope::Global) keys.emplace(rec.name, rec.dim_index);
+    return {keys.begin(), keys.end()};
 }
 
 std::vector<ScalarRecord> Network::scalars() const {
@@ -589,10 +627,24 @@ results::Result<void> Network::write_results(results::RunWriter& w) const {
     // module, same conversion - gave 10002 elements opening `0 Undefined` against 10001 opening
     // with the first real sample. A global statistic is attached to no object, so there is no
     // object whose value at the run's start the row could carry.
-    for (const auto& name : global_stat_names()) {
-        auto v = w.open_vector(std::string(kGlobalOwner), name);
+    // One vector per (name, dimension index), with the same `" [i]"` suffix the LOCAL loop above
+    // puts on a dimensioned local statistic -- that convention is already ours and already
+    // measured, so the globals now follow it rather than inventing a second one. Walking
+    // `global_stat_names()` here wrote one vector per NAME, so OSPF's four per-area statistics
+    // came out as four vectors holding sixteen areas' samples interleaved by time and any
+    // per-area reduction was unrecoverable from the output. Finding U4.
+    //
+    // OSPF is the only producer of indexed globals in the tree -- machine-checked across every
+    // `op_stat_reg` call site: every other indexed registration is LOCAL, and BGP's four indexed
+    // traffic statistics in particular are all `StatScope::Local` with its globals undimensioned.
+    // No validation case reads an OSPF per-area global vector, so this renames nothing that is
+    // compared today.
+    for (const auto& [name, index] : global_stat_keys()) {
+        std::string vname = name;
+        if (index != kStatIndexNone) vname += " [" + std::to_string(index) + "]";
+        auto v = w.open_vector(std::string(kGlobalOwner), vname);
         if (!v) return std::unexpected(v.error());
-        for (const auto& s : global_stat(name)) (*v)->record(s.time, s.value);
+        for (const auto& s : global_stat(name, index)) (*v)->record(s.time, s.value);
     }
     for (const auto& s : scalars())
         if (auto r = w.write_scalar(s.owner, s.name, s.value); !r) return r;
